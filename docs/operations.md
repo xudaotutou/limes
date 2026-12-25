@@ -46,7 +46,7 @@ config schema and troubleshooting are in [local-first](local-first.md)):
   local `/config/secrets`), and gives the gateway the internal URL/token and `LIMES_MCP_SESSION_TOKEN`; catalogs are derived files rewritten when DB
   state changes. Locally the console's socket launcher starts/stops/restarts the managed `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, default
   `limes-toolhost:dev`; released as `ghcr.io/xudaotutou/limes-toolhost`) on `limes-console-net` and reports status at `GET /api/toolhost`;
-  `LIMES_TOOLHOST_URL` is only an external override. K8s toolhost lifecycle stays pre-v0.21 (out of scope this iteration).
+  `LIMES_TOOLHOST_URL` is only an external override. K8s toolhost lifecycle and skill delivery stay out of scope; K8s console leasing accepts lease-only config (ignored key source warns once) and the console secret store is the `limes-console-secrets` PVC at `/config/secrets` (init container owns it for uid 1000; back it up with `console.db`).
 
 `serve` remains the env-driven in-container entry; `setup`/`start` are the host bootstrap. The legacy `LIMES_LAUNCHER=local|kiri|docker|podman`
 host-CLI launcher and host-run `serve` still work for compatibility and tests but are not a deployment shape.
@@ -90,7 +90,7 @@ startup error naming the variable (never the value), and config Debug output red
 **No DB rows, no audit action, no folder paths.** Grants are in memory only (at most 64 live, oldest evicted; ids 32 lower-case hex; restart loses
 them). The bridge never reads or writes `console.db`, never touches `audit/`, and holds no console token or provider key; no folder path, destination
 name, grant or bridge token is stored in the DB, audit, logs or launch records. The bridge adds no DB migration and no audit action (`console.db` is
-schema v5 since ADR 0035; its 24 audit actions are unchanged by P2): **Open a folder** enters through the existing upload/create path (the `attach` audit is recorded by Create; staging
+schema v6 since ADR 0035; its 24 audit actions are unchanged by P2): **Open a folder** enters through the existing upload/create path (the `attach` audit is recorded by Create; staging
 uploads themselves are not audited); **Save to folder** fetches artifacts through `GET /api/sessions/{id}/artifacts/{aid}` (audited
 `artifact_download`) and changed files through the workspace download route (unaudited); the bridge's writes into the person's chosen folder happen on
 the host and are **not console audit rows**. The console server remains read-only/no-spawn and never calls the bridge. See [Session files and
@@ -362,7 +362,7 @@ A console session can be created with uploaded files, a **Git repository** or a 
 
 ```text
 $LIMES_HOME/
-  console.db (+ -wal, -shm)                        SQLite WAL (schema v5): launches, console_audit,
+  console.db (+ -wal, -shm)                        SQLite WAL (schema v6): launches, console_audit,
                                                    file_sessions/sources/human_files/artifacts metadata,
                                                    projects, Git source columns (url/ref/commit),
                                                    tools/tool_builds/capability_grants/control_events,
@@ -454,8 +454,8 @@ directory or a launch row) before serving file routes; snapshotting `outputs/` a
   session records grow with sessions; **retention prunes only `ephemeral/`** — sources, repo
   seeds, snapshots, human files and project files are not pruned; staging is TTL-swept or
   `DELETE /api/uploads/{id}`. Back up `console.db` (`.backup`/`VACUUM INTO`, or stop and copy DB
-  + `-wal`/`-shm`), the secret store (`<config>/secrets`), `files/`, `skills/`, `tools/`, `workspaces/`, `human/` and `sessions/` together; on K8s: the
-  console's `/state` PVC, the human claim and the shared session-records claim. `DELETE /api/sessions/{id}` removes
+  + `-wal`/`-shm`), the secret store (`<config>/secrets` locally; `limes-console-secrets` on K8s), `files/`, `skills/`, `tools/`, `workspaces/`, `human/` and `sessions/` together; on K8s: the
+  console's `/state` PVC, the secret-store PVC, the human claim and the shared session-records claim. `DELETE /api/sessions/{id}` removes
   containers/Pods and keeps files and DB rows; `DELETE /api/projects/{id}` removes only the
   project row; deleting a session never deletes a pushed remote branch. A `human_files` row and
   its bytes are a pair — restore both or the row is dangling. Automated pruning of sources/artifacts/tool records is future work; P1a has no human-file delete. **Visibility:**
@@ -488,16 +488,19 @@ Since 2026-12-21 (Phase 1 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.
 | `skills` | ADR 0035 Git-imported skill metadata | `name` PK, `description`, `source` (`git`), `source_url`, `source_ref?`, `commit`, `manifest_sha256`, `enabled`, timestamps; bytes under `<home>/skills/<name>/` |
 | `secrets` | ADR 0035 secret **metadata only** | `id` (`sec_<24 hex>`) PK, `kind`, `label`, `fingerprint` (SHA-256 of the value), timestamps; **never the value** (files under `<secrets_dir>/<id>`, `0600`) |
 | `toolhost` | ADR 0035 managed-toolhost singleton | `id = 1`, `mode` (`managed`/`external`), `url`, `image`, `status`, `detail`, `updated_at` |
-| `meta` | migration flags (`legacy_imported`) | schema version is `PRAGMA user_version = 5` |
+| `meta` | migration flags (`legacy_imported`) | schema version is `PRAGMA user_version = 6` |
+
+`console_audit` is `(seq, ts, user, action, session, ok, detail)`: schema v6 (ADR 0036) adds `detail`, a JSON object string naming the registry target (provider/MCP/skill/secret/toolhost name or id; MCP discovery `source:"discover"` vs manual `source:"api"`) and never a secret value; legacy/session rows keep `''`. `GET,HEAD /api/audit?limit=&before=` reads it newest-first (default 100, max 500, exclusive seq cursor, `next_before`), authenticated like every `/api/*` route; there is no browser Audit view yet.
 
 On every open the console sets `journal_mode=WAL` (verified; WAL refusal is a clear error, no fallback), `synchronous=FULL`, `foreign_keys=ON`,
 `busy_timeout=5000`, `wal_autocheckpoint=1000`. `launches`, `console_audit` and `control_events` reject `UPDATE`/`DELETE` via triggers;
-`console.db-wal`/`-shm` live beside the DB and are part of its state. **Schema v2/v3/v4/v5:** v2 added `human_files` and widened `artifacts.from`
+`console.db-wal`/`-shm` live beside the DB and are part of its state. **Schema v2/v3/v4/v5/v6:** v2 added `human_files` and widened `artifacts.from`
 to `declared`; v3 (P1b) adds nullable `sources.url/ref/commit`, rebuilds `file_sessions` for `mode='repo'` and creates `projects` (rows copied;
 imported sources get `NULL` Git columns); v4 (ADR 0033) adds `tools`, `tool_builds`, `capability_grants` and `control_events` with unique indexes,
 checks and append-only triggers (existing tables untouched; tool tables start empty); v5 (ADR 0035) adds `providers`, `provider_sessions`,
-`mcp_servers`, `mcp_server_sessions`, `skills`, `secrets` and `toolhost` (existing tables untouched; all seven start empty — no file-registry import).
-All steps run in one `BEGIN IMMEDIATE` runner: fresh DB ends at v5; a v1–v4 DB migrates on first open; an **older console refuses a newer DB** (no
+`mcp_servers`, `mcp_server_sessions`, `skills`, `secrets` and `toolhost` (existing tables untouched; all seven start empty — no file-registry import);
+v6 (ADR 0036) adds `console_audit.detail` (`TEXT NOT NULL DEFAULT ''`; existing rows read `''`, append-only triggers unchanged) and the audit read
+API. All steps run in one `BEGIN IMMEDIATE` runner: fresh DB ends at v6; a v1–v5 DB migrates on first open; an **older console refuses a newer DB** (no
 downgrade) — back up before upgrading. The legacy importer is
 unchanged (only `outputs`/`pinned` rows; never creates `declared` rows) and is covered by
 [local-first](local-first.md#legacy-files-imported-once-then-imported).
@@ -506,7 +509,7 @@ unchanged (only `outputs`/`pinned` rows; never creates `declared` rows) and is c
 `files/`, `project.md`), `workspaces/` seeds (including `.git`), `ephemeral/`, snapshot blobs, `tools/candidates/` + `tools/active/`, imported skill
 bytes under `skills/`, pushed remote branches, MCP catalogs, the console **secret store** (`<secrets_dir>/<sec_…>`), config/keys (`config.json`,
 `git.token`), and (P2, local only) transient `host-bridge.json` (not part of a backup). Tool proposals/builds/grants/control events and the person
-registries are DB rows (v5); no secret value, provider key or Git token enters the DB. `human_files` rows are in the DB but bytes are on the human channel (K8s `limes-human-channels`, read-only at `/human`). Full path map:
+registries are DB rows (v6); no secret value, provider key or Git token enters the DB. `human_files` rows are in the DB but bytes are on the human channel (K8s `limes-human-channels`, read-only at `/human`). Full path map:
 [local-first](local-first.md#data-sessions-and-stopping).
 
 **Ownership and security.** `console/db` (the sixth console package) is the only writer; it reaches SQLite through `moonbit-community/sqlite3@0.2.5`

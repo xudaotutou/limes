@@ -388,7 +388,7 @@ Layout:
   changed-since-snapshot confirmation and symlink/traversal refusal. Grants live in bridge
   memory (max 64, oldest evicted; a bridge restart drops them); no folder path, grant or token
   enters `console.db`, audit or logs; the bridge adds no migration and no audit action
-  (`console.db` is schema v5 since ADR 0035; bridge export writes are not console audit rows;
+  (`console.db` is schema v6 since ADR 0035; bridge export writes are not console audit rows;
   snapshot uploads use the existing `attach` audit on create and artifact downloads use
   `artifact_download`). The bridge is not
   a host mount or live sync, does not work in K8s/remote consoles (`host_bridge: null` there),

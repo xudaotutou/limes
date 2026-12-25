@@ -675,3 +675,8 @@ same tool API and needs no additional DB surface. Phase 2 (`session.db`, `usage.
 rules/backup procedure and the rest of ADR 0032 are unchanged. The v3→v4 migration, the new
 tables/constraints/triggers/APIs and the control-event actions are covered by `console/db`
 tests.
+
+## Update 2026-12-25 — schema v6
+
+[ADR 0036](0036-console-audit-detail.md) adds `console_audit.detail` (schema **v6**): a v5 DB
+migrates on open in one transaction; fresh DBs end at v6; older consoles refuse a v6 DB.

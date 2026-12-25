@@ -316,6 +316,11 @@ struct App {
   proposal_scopes : Ref[Array[String]]
   proposal_reasons : Ref[Array[String]]
   proposal_acting : @resource.Signal[String]
+  /// Pending (ungranted) proposal count shown as a sidebar badge while the Proposals view is
+  /// closed. Refreshed by the list poll (and on opening the view); a pending grant must be
+  /// discoverable without the person opening the view.
+  proposal_pending : @resource.Signal[Int32]
+  proposal_badge_polling : Ref[Bool]
   /// ADR 0035 (v0.21.0): person-managed registries. Four right-pane views (Providers, MCP
   /// servers, Skills, Toolhost) share the pane with Tools/Files/Projects/Proposals and are
   /// loaded lazily on open (and on Refresh/after an action). `*_acting` is the in-flight
@@ -1337,6 +1342,9 @@ fn App::load_sessions(self : App) -> Unit {
       self.phase.set("ready")
       self.clear_notice()
       self.start_list_polling()
+      // Pending grants must be visible without opening Proposals: one lightweight list read
+      // on connect (the same read repeats on the list poll while the view is closed).
+      self.poll_proposal_badge()
     },
     fn(message) {
       self.stop_list_polling()
@@ -1386,6 +1394,7 @@ fn App::poll_sessions(self : App) -> Unit {
         self.clear_selection()
         self.say("session " + selected + " is no longer available")
       }
+      self.poll_proposal_badge()
     },
     fn(_message) {
       self.list_polling.val = false
@@ -3720,13 +3729,38 @@ fn main_view(app : App) -> DomNode {
       ),
       // Model-proposed tools (ADR 0033): the person's capability-grant view, beside
       // Tools/Projects in the sidebar.
-      toggle_button(
-        "proposals-toggle",
-        fn(pressed) { proposals_toggle_class(pressed) },
-        fn() { app.show_proposals.get() },
-        fn() { "Proposals" },
-        fn() { app.toggle_proposals() },
-      ),
+      button(
+        id="proposals-toggle",
+        dyn_class=fn() { proposals_toggle_class(app.show_proposals.get()) },
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_dynamic(fn() { aria_bool(app.show_proposals.get()) }),
+          ),
+          (
+            "aria-label",
+            attr_dynamic(fn() {
+              let pending = app.proposal_pending.get()
+              if pending > 0 && !app.show_proposals.get() {
+                "Proposals (" + pending.to_string() + " pending)"
+              } else {
+                "Proposals"
+              }
+            }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_proposals() }),
+      ) <| [
+        text("Proposals"),
+        show(
+          fn() { app.proposal_pending.get() > 0 && !app.show_proposals.get() },
+          fn() {
+            span(id="proposals-pending", class=registry_badge_class("warn")) <| [
+              reactive_text(fn() { app.proposal_pending.get().to_string() }),
+            ]
+          },
+        ),
+      ],
       // ADR 0035 (v0.21.0): person-managed registries. Providers, MCP, Skills and Toolhost
       // sit beside each other in the sidebar; opening one closes the other views.
       toggle_button(
@@ -3961,6 +3995,8 @@ fn main {
         proposal_scopes: Ref([]),
         proposal_reasons: Ref([]),
         proposal_acting: signal(""),
+        proposal_pending: signal(0),
+        proposal_badge_polling: Ref(false),
         show_providers: signal(false),
         providers: signal([]),
         providers_loaded: signal(false),

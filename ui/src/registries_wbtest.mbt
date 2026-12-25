@@ -121,8 +121,20 @@ test "providers: style options, labels and credential facts" {
   assert_eq(provider_style_value("anthropic"), "anthropic")
   assert_eq(provider_style_text(""), "auto")
   assert_eq(provider_style_text("openai"), "openai")
-  assert_eq(provider_credential_text(true), "API key: set")
-  assert_eq(provider_credential_text(false), "API key: not set")
+  assert_eq(provider_credential_text(true, "ok"), "API key: set")
+  assert_eq(provider_credential_text(false, "none"), "API key: not set")
+  assert_eq(
+    provider_credential_text(true, "missing"),
+    "API key: set (value file missing)",
+  )
+  assert_eq(
+    provider_credential_text(true, "symlink"),
+    "API key: set (value file is a symlink)",
+  )
+  assert_eq(
+    provider_credential_text(true, "bogus"),
+    "API key: set (value file unavailable)",
+  )
 }
 
 ///|
@@ -557,8 +569,12 @@ test "mcp: sessions comma list splits, trims, drops blanks and duplicates" {
     mcp_tools_text_value(row[0].tools),
     "[{\"name\":\"a\"},{\"name\":\"b\"}]",
   )
-  assert_eq(mcp_credential_text(true), "credential: set")
-  assert_eq(mcp_credential_text(false), "credential: not set")
+  assert_eq(mcp_credential_text(true, "ok"), "credential: set")
+  assert_eq(mcp_credential_text(false, "none"), "credential: not set")
+  assert_eq(
+    mcp_credential_text(true, "missing"),
+    "credential: set (value file missing)",
+  )
 }
 
 // ---------------------------------------------------------------------------------------

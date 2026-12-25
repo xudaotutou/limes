@@ -297,7 +297,7 @@ and is **not** suitable; give `--state-dir` (or `LIMES_HOME`) a directory inside
 distro's ext4 rootfs (e.g. `/home/you/.limes`, as a WSL path or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. A refused WAL fails
 startup with a clear error; there is no fallback journal mode. `console.db` (+ `-wal`/`-shm`)
-is `0600`, **schema v5** (older versions migrate on open with rows preserved; an older console
+is `0600`, **schema v6** (older versions migrate on open with rows preserved; an older console
 refuses a newer DB, so back up before upgrading); schema, legacy import and backup rules are
 [local-first](local-first.md#console-state-store-sqlite-wal). The agent's `/state` bind is
 read-only, so it cannot write the DB, `files/<session>/` snapshots or the human channel; human

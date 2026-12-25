@@ -1,7 +1,7 @@
 //! LLM provider control plane for the single-person console (ADR 0035).
 //!
 //! The console is the source of truth for which model endpoint a session may use and for
-//! that provider's credential. Providers live in `console.db` (schema v5): metadata,
+//! that provider's credential. Providers live in `console.db` (schema v6): metadata,
 //! per-session overrides and a `credential_ref` naming a secret; the secret value itself
 //! lives only in `<secrets_dir>/<credential_ref>`. A session gateway leases one provider by
 //! session id; the lease is the only place the plaintext key leaves the console, and it
@@ -234,20 +234,6 @@ fn ProviderControl::provider_choose(
 }
 
 ///|
-fn provider_credential_path(
-  secrets_dir : String,
-  credential_ref : String,
-) -> String {
-  if secrets_dir.length() == 0 {
-    ""
-  } else if secrets_dir.has_suffix("/") {
-    secrets_dir + credential_ref
-  } else {
-    secrets_dir + "/" + credential_ref
-  }
-}
-
-///|
 /// Lease one provider for a session. The console is the only process that reads the
 /// credential file; the gateway receives a short-lived plaintext value and holds it only in
 /// memory. A missing, empty or unreferenced secret is an error, never a fallback to an
@@ -271,16 +257,17 @@ pub fn ProviderControl::lease(
         "provider '\{provider.name}' has no credential configured; set one through the console",
       )
   }
-  let path = provider_credential_path(self.secrets_dir, credential_ref)
-  if path.length() == 0 {
+  if self.secrets_dir.trim().length() == 0 {
     return Err(
       "provider '\{provider.name}' needs a credential but no secrets directory is configured",
     )
   }
-  let text = @fs.read_file_to_string(path) catch {
-    @fs.IOError(message) =>
+  // Same validation as the person APIs and MCP discovery: id shape, no symlink, regular file.
+  let text = match secret_read_sync(self.secrets_dir, credential_ref) {
+    Ok(value) => value
+    Err(error) =>
       return Err(
-        "cannot read the credential for provider '\{provider.name}': \{message}",
+        "cannot read the credential for provider '\{provider.name}': \{error}",
       )
   }
   let key = text.trim().to_owned()

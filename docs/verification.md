@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1909 shell checks + 252 Rust tests + 761 MoonBit tests, all offline
+just check   # 1920 shell checks + 252 Rust tests + 771 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,17 +27,17 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**v0.21.2 totals:** **1909** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1920** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 80, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 122 and bridge 382),
-**252** Rust tests, **761** MoonBit tests on main (wasm 116, js **111**, native **534**; console **472**
-= src 88, server 77, core 71, launcher 149, session 41, db 46), **111** UI js tests, **1576**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 85, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 128 and bridge 382; 5 of the mcp-console checks cover secret-file health and 6 deploy checks cover the K8s secret-store PVC/lease/init container),
+**252** Rust tests, **771** MoonBit tests on main (wasm 116, js **111**, native **544**; console **482**
+= src 88, server 82, core 73, launcher 150, session 41, db 48), **111** UI js tests, **1583**
 wire assertions, **125** Node bridge/launcher tests (`node --test
-tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **35** ADRs. The managed toolhost
+tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
 release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
-`/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills and schema
-v5) and were not run in the local loop.
+`/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills, the
+`limes-console-secrets` PVC and schema v6) and were not run in the local loop.
 
 **On this page:** [Offline suites](#offline-suites) · [CI and release jobs](#ci-and-release-jobs) ·
 [The local host bridge (P2)](#the-local-host-bridge-p2) ·
@@ -218,7 +218,14 @@ v5) and were not run in the local loop.
   disabled/duplicate cases over HTTP, Git skill import and explicit MCP discovery
   (`initialize` → `notifications/initialized` → `tools/list`, auth/session/protocol headers,
   pagination, SSE, JSON-RPC/401/no-credential/404 failures, disabled-server discovery, catalog
-  refresh and audit).
+  refresh and audit; post-release checks cover `GET /api/secrets` `available`/`problem` and
+  `credential_health` on providers/MCP servers when the value file is removed. Post-release
+  server tests (`console/server/audit_wbtest.mbt`) cover the schema-v6 `GET,HEAD /api/audit`
+  auth/order/limit/cursor and target `detail` (provider/MCP/skill/secret/toolhost, discovery
+  vs manual edit, no secret values); `console/db` tests cover v5→v6 migration and cursor/limit;
+  `console/core/secrets_test.mbt` covers the shared id/health/read validation. The UI wire test
+  adds Proposals pending-badge/served-refresh and missing-value warnings; the container smoke
+  and K8s deploy tests cover the K8s secret PVC, lease-only validation and ignored-key warning.
 - **Model-proposed tool sedimentation (ADR 0033 Phase 1)**: `console/db` tests cover schema
   v4 (tables, columns, indexes, CHECKs, foreign keys, append-only `control_events` triggers),
   fresh-v5 creation, v1/v2/v3/v4→v5 migrations preserving rows and refusing newer versions, the
@@ -276,7 +283,7 @@ v5) and were not run in the local loop.
   status and the console stays healthy) and the empty person registries with the printed
   token. The console starts the managed `limes-toolhost` container when `LIMES_TOOLHOST_IMAGE`
   is present (labels, network, `/tools` read-only, no host port, fixed command) and records
-  the managed toolhost row; schema v5 registry tables exist. A session created through the
+  the managed toolhost row; schema v6 registry tables exist. A session created through the
   API gets agent + gateway containers on `limes-console-net` sharing a network namespace with
   session labels, gateway console-lease env, agent `LIMES_MCP_CATALOG=...`,
   `LIMES_MCP_SESSION_TOKEN` and the `/skills` mount (never the provider key or secret store);
@@ -356,7 +363,7 @@ v5) and were not run in the local loop.
 - **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
   `console/db` tests run through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1;
   native+wasm; transitive `moonbitlang/async`, declared 0.22.7, resolved 0.22.11) and cover
-  schema v1–v5/`user_version`, the `meta` flag, WAL verification (a refused WAL is a
+  schema v1–v6/`user_version`, the `meta` flag, WAL verification (a refused WAL is a
   clear error, never a silent fallback), append-only triggers on `launches`/`console_audit`,
   launch append/current/all/find-by-`request_id`/log ordering (repeated `request_id` from stop
   copies, newest-row replay), audit order and `ok` encoding, transactional
@@ -365,8 +372,9 @@ v5) and were not run in the local loop.
   (`url`/`ref`/`commit`, `mode='repo'`, bad/mixed rejection), v1→v2 (rows preserved;
   `artifacts.from` accepts `declared`; `human_files`), v2→v3 (nullable Git columns,
   `mode='repo'`, `projects`; v3→v4 adds `tools`/`tool_builds`/`capability_grants`/`control_events`
-  empty; v4→v5 adds the seven ADR 0035 registry tables empty, fresh DB ends at v5, newer schema
-  refused and untouched), tool/build/grant/event APIs and status/constraints (append-only
+  empty; v4→v5 adds the seven ADR 0035 registry tables empty; v5→v6 adds `console_audit.detail`
+  with rows/append-only triggers preserved; fresh DB ends at v6; newer schema refused and
+  untouched), tool/build/grant/event APIs and status/constraints (append-only
   `control_events`, one-live-name/grant), the registry APIs (providers/default/overrides,
   MCP servers/tools/allowlists, skills, secret metadata/refs, toolhost singleton, foreign-key
   and delete-refusal rules), and the legacy import (torn/malformed skipped, `.imported` rename +
@@ -443,10 +451,11 @@ v5) and were not run in the local loop.
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **v0.21.2 MoonBit totals: 761** = wasm 116 + js **111** + native **534** (console **472** =
-  src 88, server 77, core 71, launcher 149, session 41, db 46; gateway 54; forge 8). ADR 0035
+  **MoonBit totals on main: 771** = wasm 116 + js **111** + native **544** (console **482** =
+  src 88, server 82, core 73, launcher 150, session 41, db 48; gateway 54; forge 8). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
-  console packages +32 net).
+  console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
+  K8s lease-only validation (launcher +1) and the shared secret-store validation (core +1).
 - **LLM provider/MCP management (ADR 0035)**: `tests/provider_lease_tests.sh` starts a real
   console with a DB provider and a console-store secret (created through the write-only API), a
   real gateway with no provider key and a mock upstream. It checks that the gateway leases the
@@ -529,7 +538,7 @@ v5) and were not run in the local loop.
   import/delete, toolhost status/actions, Secrets list/create/delete/409, session provider
   read/save/clear, Retention report/confirm/prune, 401 handling, view switching). Counts:
   **111** js package tests (84 + 17 `registries_wbtest.mbt` + 2 `components_wbtest.mbt` + 5
-  `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,576** wire assertions (1,297 + 172
+  `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,583** wire assertions (1,297 + 172
   registry + 13 registry in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12
   session-shell + 43 Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact
   + 3 New-form provider + 4 MCP Discover tools assertions; existing 1,297 green).
@@ -554,7 +563,7 @@ v5) and were not run in the local loop.
   media blocks**, +406 B / +14 / +3 over v0.19.3). v0.21.0 adds a fifth module
   `registries_styles.mbt` (11 styles / 25 helpers; five modules now 260 styles / 251 helpers):
   the generated sheet is **8,678 B** / **291 atomic selector rules** / **22 media blocks**;
-  wire assertions total **1,576** (1,297 + 172 registry + 13 registry in-place/edit-switch +
+  wire assertions total **1,583** (1,297 + 172 registry + 13 registry in-place/edit-switch +
   12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43 Secrets/Retention/provider-gap
   + 7 disabled-provider/retry/artifact + 3 New-form provider assertions).
   Detail: [v0.19.3](releases/v0.19.3.md#verification) and
@@ -675,7 +684,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1909** shell checks in `just check`).
+  assertions (part of the **1920** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test
@@ -685,10 +694,10 @@ offline and without a GUI:
   changed-since-snapshot, success/error, no-bridge hides controls and shows the
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
   assertions. Counts at v0.21.2: **111** js tests (84 + 17 registry + 2 component + 5 session-shell
-  + 3 retention helpers), **1,576** wire assertions (1,297 + 172 registry + 13 registry
+  + 3 retention helpers), **1,583** wire assertions (1,297 + 172 registry + 13 registry
   in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
   Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact + 3 New-form provider
-  + 4 MCP Discover tools assertions; existing 1,297 green); `build/ui/app.js` **1,746,880 B**
+  + 4 MCP Discover tools assertions; existing 1,297 green); `build/ui/app.js` **1,754,697 B**
   (+323,084 over v0.20.0),
   `build/ui/index.html` stays the 1,831 B base layer.
 - **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).**

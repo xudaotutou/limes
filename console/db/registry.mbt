@@ -1,5 +1,5 @@
 ///|
-/// Person-managed registries on schema v5 (ADR 0035): LLM providers, MCP servers and their
+/// Person-managed registries on schema v5+ (ADR 0035): LLM providers, MCP servers and their
 /// per-session allowlists, Git-imported skills, secret metadata and the managed toolhost
 /// singleton.
 ///

@@ -6564,6 +6564,61 @@ assert(proposalGets(pollMark).length === 0 && proposalGets().length === pollGets
 assert(calls.slice(pollMark).some((call) => /\/events\?since=/.test(String(call.url))), "proposals poll: the session events poll ran during the wait");
 assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action stays usable after the repaint");
 
+// 11. Pending grants are discoverable while Proposals is closed: the list poll refreshes a
+//     sidebar badge and aria-label; opening the view hides the badge, refreshes the toolhost
+//     state before reading the list, and a grant that removes the last pending card clears the
+//     badge when the view closes.
+await reset2([probeBase()]);
+proposalsList = [proposalFixture()];
+await wait(5300);
+assert(
+  q2("#proposals-pending")?.textContent === "1" &&
+    q2("#proposals-toggle")?.getAttribute("aria-label") === "Proposals (1 pending)" &&
+    (q2("#proposals-toggle")?.textContent ?? "").includes("Proposals"),
+  "proposals badge: a pending card found by the background poll shows the sidebar badge and count",
+  q2("#proposals-toggle")?.textContent,
+);
+const badgeOpenMark = calls.length;
+click2(q2("#proposals-toggle"));
+await wait(320);
+const badgeOpenCalls = calls.slice(badgeOpenMark);
+const toolhostOpenIndex = badgeOpenCalls.findIndex(
+  (call) => call.method === "GET" && call.url === "/api/toolhost",
+);
+const proposalsOpenIndex = badgeOpenCalls.findIndex(
+  (call) => call.method === "GET" && call.url === "/api/tool-proposals",
+);
+assert(
+  q2("#proposals-view") !== null &&
+    q2("#proposals-pending") === null &&
+    q2("#proposals-toggle")?.getAttribute("aria-label") === "Proposals" &&
+    toolhostOpenIndex >= 0 &&
+    proposalsOpenIndex > toolhostOpenIndex,
+  "proposals badge: opening the view hides the badge and refreshes toolhost state before the list",
+  JSON.stringify(badgeOpenCalls.map((call) => call.method + " " + call.url)),
+);
+const badgeGrantMark = calls.length;
+click2(q2("#proposal-grant-0"));
+await wait(360);
+assert(
+  proposalActionCalls(badgeGrantMark).length === 1 &&
+    proposalGets(badgeGrantMark).length === 1,
+  "proposals badge: granting reloads the list and updates the pending count",
+);
+click2(q2("#proposals-close"));
+await wait(160);
+assert(
+  q2("#proposals-pending") === null &&
+    q2("#proposals-toggle")?.getAttribute("aria-label") === "Proposals",
+  "proposals badge: closing after granting the last pending card leaves no badge",
+  q2("#proposals-toggle")?.textContent,
+);
+// Restore the open pending-card state the CSS section below inspects.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+click2(q2("#proposals-toggle"));
+await wait(280);
+
 // ---------------------------------------------------------------------------------------
 // Luna CSS Style API: every view (Proposals and the migrated shell/session/file/Projects/git
 // views) is rendered with generated atomic classes beside its marker classes; one #luna-css
@@ -11261,6 +11316,55 @@ assert(
 assert(
   callsFor(discoverOkMark, "GET", "/api/mcp-servers").length === 0,
   "mcp discover: success updates in place without reloading the MCP list",
+);
+
+// Missing secret value files are visible in the UI: a DB-only restore leaves has_credential
+// true and a metadata row, but the cards must say the value file is missing instead of "set".
+await reset2([probeBase()]);
+providersList = [
+  providerFixture("missing-key", {
+    has_credential: true,
+    credential_health: "missing",
+  }),
+];
+mcpServersList = [
+  mcpFixture("missing-mcp", {
+    has_credential: true,
+    credential_health: "missing",
+  }),
+];
+secretsList = [
+  {
+    id: "sec_" + "ab".repeat(12),
+    kind: "generic",
+    label: "lost value",
+    fingerprint: "f".repeat(64),
+    available: false,
+    problem: "missing",
+    created_at: 1797812000,
+    updated_at: 1797812000,
+  },
+];
+click2(q2("#providers-toggle"));
+await wait(300);
+assert(
+  q2("#provider-credential-0")?.textContent === "API key: set (value file missing)",
+  "secret health: the provider card warns when the value file is missing",
+  q2("#provider-credential-0")?.textContent,
+);
+click2(q2("#mcp-toggle"));
+await wait(300);
+assert(
+  q2("#mcp-credential-0")?.textContent === "credential: set (value file missing)",
+  "secret health: the MCP card warns when the value file is missing",
+  q2("#mcp-credential-0")?.textContent,
+);
+click2(q2("#secrets-toggle"));
+await wait(300);
+assert(
+  q2("#secret-store-0")?.textContent === "value file: missing",
+  "secret health: the Secrets card says the value file is missing",
+  q2("#secret-store-0")?.textContent,
 );
 
 // New session: the optional Provider select offers only enabled providers, defaults to

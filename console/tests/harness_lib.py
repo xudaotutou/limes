@@ -74,7 +74,7 @@ FAKE_PROVIDER_KEY = "sk-contract-test-do-not-leak-4f2b"
 # the physical SQLite file and its transient WAL/SHM sidecars are not compared.
 CONTROL_DB_FILE = "console.db"
 CONTROL_DB_TABLES = ("launches", "console_audit", "file_sessions", "sources", "artifacts")
-# ADR 0035 schema v5 registry tables: console-managed providers/MCP servers/secrets/skills
+# ADR 0035 registry tables (schema v5+, now v6): console-managed providers/MCP servers/secrets/skills
 # and the toolhost singleton. They enter the transcript only when they hold rows, so cases
 # that never touch a registry keep their existing files snapshot unchanged.
 REGISTRY_DB_TABLES = (

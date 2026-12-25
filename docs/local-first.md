@@ -4,7 +4,7 @@ The Limes console is the MoonBit control plane and browser UI: it reads the sess
 launcher. It is **single-person** — one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
 `LIMES_PERSON_LABEL` (default `person`) labels the person on owner, audit and gateway-ledger fields. Since v0.21.0 ([ADR
 0035](adr/0035-person-console-registries-and-toolhost.md)) the console owns the person-managed **Providers**, **MCP servers**, **Skills** and
-**Toolhost** registries in `console.db` schema v5, plus a console-owned secret store; it leases a provider or MCP credential only to a session
+**Toolhost** registries in `console.db` schema v6, plus a console-owned secret store; it leases a provider or MCP credential only to a session
 gateway, and the value never enters the agent environment, argv, DB, audit or logs.
 
 Since 2026-12-20 the console server **always runs in a container** ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). "Local-first"
@@ -115,8 +115,8 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
   (the create/update answers `409` instead of saving a row that would be missing from `/api/tools`, catalogs and leases); a blank artifact box on edit sends `null` to clear it.
   A non-empty `auth_header` needs a credential to lease: leave the header blank for a public server, or add a token. `GET /api/tools` remains the read-only artifact view (`mcp_servers` rows with
   `artifact` metadata); DB-proposed tools stay on `/api/tool-proposals`.
-- **Secrets** (`Secrets` view and `GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly; an inline write is audited as `secret_set`). Values are written
-  to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint. Deleting a secret
+- **Secrets** (`Secrets` view and `GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly; an inline write is audited as `secret_set` with target detail). Values are written
+  to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint plus `available`/`problem` for the value file. A DB row can outlive its file (DB-only restore or a deleted file): the Secrets card says `value file: missing`, provider/MCP cards say `set (value file missing)` (via `credential_health`), and leases/discovery refuse it through the shared `console/core/secrets.mbt` read validation (id shape, no symlink, regular file) — no value or path in the error. Deleting a secret
   referenced by a provider or MCP server is refused (`409`). Rotating a credential does not delete the old secret automatically.
 - **Skills** (`Skills` view; `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}`). Import clones one Git repository
   (`https://`, `http://` or `file://`; the console's Git token rules apply) and validates skill directories (`SKILL.md` frontmatter with
@@ -474,7 +474,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v5: launches, idempotency, 24-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 24-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -543,7 +543,7 @@ session, takes deliverables out, saves chosen files to a local folder, exports a
 
 - **Sources** — uploads materialized under `<home>/workspaces/<session>/sources/<relpath>`, one Git repository cloned at
   `<home>/workspaces/<session>/` (`.git` included), or a **Project** (repo + person instructions); seed read-only to the agent; metadata in
-  `console.db` (`file_sessions`, `sources`, `projects`; schema v5; legacy `files/<session>/sources.json` imported once).
+  `console.db` (`file_sessions`, `sources`, `projects`; schema v6; legacy `files/<session>/sources.json` imported once).
 - **Human files** — attached to a **running** session on the human channel (`<home>/human/<session>/files/<relpath>`, read-only at
   `/human/files/<relpath>`); not sources, no seed copy, no restart, no auto message; metadata in `console.db` (`human_files`, schema v2). See [Human
   files](#human-files-in-a-running-session-humanfiles).
@@ -614,7 +614,7 @@ the grant.
 ### Projects
 
 A **Project** is a saved `{name, repo_url, ref?, instructions}` template: the repo to clone plus person-authored instructions. Projects are
-persistent console records (`console.db` `projects`, schema v5) managed via `/api/projects` (`GET/POST /api/projects`, `GET/PUT/DELETE
+persistent console records (`console.db` `projects`, schema v6) managed via `/api/projects` (`GET/POST /api/projects`, `GET/PUT/DELETE
 /api/projects/{id}`; bearer auth; exact routes; `Allow` `GET,POST` on the collection and `GET,PUT,DELETE` on an item). The **Projects** view lists,
 creates, deletes and uses projects; the UI has **no edit form** — full-replace `PUT` and item `GET` are API-only.
 
@@ -923,7 +923,8 @@ allowed only for upload content.
 | `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | Person provider registry: list/create (201)/update/delete (204)/set default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref`, mutually exclusive; never returns a secret; audits `provider_create`/`update`/`delete` |
 | `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | Person MCP server registry: `tools` optional/`[]` allowed, optional `artifact`, allowlist `sessions`, inline credential or `credential_ref`; reserved names refused; create/update make no network probe; audits `mcp_server_create`/`update`/`delete` |
 | `POST /api/mcp-servers/{name}/discover` | Person-triggered discovery: bounded `initialize` → `tools/list` (JSON/SSE, pages) with the stored credential; saves tools → 200 `{server, discovered}`; 400 missing credential, 404 unknown, 502 upstream/protocol, 500 save; failures keep the old tools; audits `mcp_server_update` (ok) |
-| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` |
+| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only plus `available`/`problem`; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target detail |
+| `GET,HEAD /api/audit` | Schema-v6 audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; events carry `detail` with the target name/id (`source:"discover"` for MCP discovery); never a secret value |
 | `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | Managed local toolhost / external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
 
@@ -937,7 +938,7 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
 
 ```text
 <home>/
-  console.db (+ -wal, -shm)           SQLite WAL (schema v5): launches, idempotency,
+  console.db (+ -wal, -shm)           SQLite WAL (schema v6): launches, idempotency,
                                       console_audit (24 actions), file_sessions/sources/artifacts
                                       metadata, human_files metadata, projects, tools/tool_builds/
                                       capability_grants/control_events, providers/provider_sessions,
@@ -992,8 +993,8 @@ claim (`limes-human-channels`) and the shared session-records claim. Pushed bran
 ### Kubernetes and `GET /api/host`
 
 Kubernetes storage, claims and mounts are detailed in [architecture](architecture.md#kubernetes) and [k8s/README.md](../k8s/README.md). K8s
-toolhost lifecycle and skill delivery are **not updated in this iteration** (ADR 0035): registries live in `console.db` on the console PVC, while the
-existing provider-key Secret, toolhost example and skills ConfigMap keep their prior shape. The requirements: **`LIMES_LAUNCHER_STATE_PVC`** is the shared session-records claim for file sources and P1b repo seeds (console mounts it at
+toolhost lifecycle and skill delivery remain **out of scope** (ADR 0035): the toolhost example and skills ConfigMap keep their prior shape. K8s
+**does** support console provider leasing (no key Secret needed; setting the internal URL/token pair auto-enables leasing and a still-configured key Secret is ignored with a startup warning) and wires the console secret store as the `limes-console-secrets` RWO PVC at `/config/secrets` (`LIMES_CONSOLE_SECRETS_DIR`), owned/chmodded for uid 1000 by the `limes-console-secrets-perms` init container. The requirements: **`LIMES_LAUNCHER_STATE_PVC`** is the shared session-records claim for file sources and P1b repo seeds (console mounts it at
 `/state/workspaces` and `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`, read-only); `console.db` (+`-wal`/`-shm`) and snapshots
 stay on the console's own `limes-console-state` PVC; human files and `project.md` use the human claim (`limes-human-channels`,
 `LIMES_LAUNCHER_HUMAN_PVC`), read-only at `/human` in the Pod — without it messages and human-file attach are `501` (`human_claim` missing/mismatched)
@@ -1008,7 +1009,7 @@ legacy local launcher also reports `files: false` and refuses with 400; the read
 /api/sessions` (its read-only check runs before JSON parsing), while uploads are still 400. **`host_bridge` is non-null only on a local host entry**
 (Linux `start`, Windows `up`); Kubernetes, remote consoles and `serve` without bridge env return `null`, and no K8s manifest, Secret, env or volume is
 added for the bridge. The bridge is **not** a host mount or live sync: the console container mounts only `/state`, `/config`, `/config/secrets`
-(local) and the runtime socket; K8s keeps its own pre-v0.21 secret/skills wiring.
+(local) and the runtime socket; on K8s the secret store is the `limes-console-secrets` PVC (the store is never mounted into a session Pod), and skill bytes come from the existing ConfigMap path.
 
 ### What is not in P0/P1a/P1b/P2
 
@@ -1062,11 +1063,11 @@ filesystem that refuses WAL is a clear error, no fallback), `synchronous=FULL`, 
 attach, project rows created/updated/deleted, Git source rows saved once, tool proposals/builds/grants/control events written transactionally (one
 live name, unique `(name, version)`, one live grant per tool, scope/session checks), and registry rows created/updated/deleted with foreign keys
 (`credential_ref` → `secrets(id)` `ON DELETE RESTRICT`, one default provider via a partial unique index, per-session overrides/allowlists
-`ON DELETE CASCADE`, singleton `toolhost`). Schema is `PRAGMA user_version = 5`: **v2** added `human_files` and widened `artifacts.from` to
+`ON DELETE CASCADE`, singleton `toolhost`). Schema is `PRAGMA user_version = 6`: **v2** added `human_files` and widened `artifacts.from` to
 `declared`; **v3** added nullable `sources.url/ref/commit`, rebuilt `file_sessions` for mode `repo`, and created `projects`; **v4** added `tools`,
 `tool_builds`, `capability_grants`, `control_events`; **v5** adds `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`,
 `secrets` and `toolhost`. A v1–v4 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
-tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v5; an older console refuses a v5 DB (no downgrade).
+tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v6; an older console refuses a v5 DB (no downgrade).
 `request_id` is not unique (stop copies repeat it; replay uses the newest row). Per-table schema: [operations: Console state
 store](operations.md#console-state-store-sqlite-wal).
 
@@ -1102,8 +1103,9 @@ up together with the secret store and the rest of the state:
   materialized files), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`.
   **The console secret store (`<config>/secrets`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
   `credential_ref` ids, so a DB restore without the secret store leaves providers/MCP servers without credentials (they fail leases clearly; they are
-  not silently recreated). Per-session catalogs regenerate. On K8s: DB/snapshots/`tools/`/`skills/`/catalogs on `limes-console-state`, human
-  files/`project.md` on `limes-human-channels`, repo seeds/session records on the shared session-records claim — back all three up together. Pushed
+  not silently recreated; the APIs/UI report the missing file and leases/discovery refuse it). Per-session catalogs regenerate. On K8s:
+  DB/snapshots/`tools/`/`skills/`/catalogs on `limes-console-state`, secret values on `limes-console-secrets`, human
+  files/`project.md` on `limes-human-channels`, repo seeds/session records on the shared session-records claim — back all of them up together. Pushed
   branches live in the remote; `git.token` is a separate secret. See [operations](operations.md#console-state-store-sqlite-wal).
 
 ### Troubleshooting `console.db`
@@ -1175,7 +1177,7 @@ limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.
 The console reads only `<home>/ephemeral/<session>/work/<manifest_path>` and copies candidates to `<home>/tools/candidates/<tl_id>/`. Limits: manifest
 ≤ 256 KiB, Wasm 1 B–32 MiB, 200 live/64 pending tools, one live name and one row per `(name, version)`; invalid proposals are not stored and append
 `tool_propose_denied`. Pure-compute tools auto-activate (**session** scope; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises **shared**; the model cannot
-widen scope); capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
+widen scope); pending proposals show a count badge on the sidebar **Proposals** button while the view is closed (the session-list poll refreshes it; the list itself is not refetched while the view is open), and opening Proposals refreshes toolhost state before loading so `served` is current. Capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
 grant/reject/revoke, no ranking) or via the API (404/409/400/500). Person actions append `control_events` (six actions, separate from
 `console_audit`):
 
@@ -1355,8 +1357,7 @@ watch`) and MoonBit `console/session` — pinned by shared fixtures and the gold
   `console.db`, audit, catalogs, logs and argv never contain a secret value. The console reads a value only to answer the internal lease endpoints and
   hands the session's gateway one in-memory copy; the gateway injects it upstream and the agent's argv/env never contain it. `serve` and `start` need
   no `provider.key`; the legacy gateway `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path remains only for console-less Compose/manual gateway
-  deployments, and on K8s the legacy `LIMES_LAUNCHER_KEY_SECRET` names a `secretKeyRef` the console does not read (K8s provider/skills wiring is
-  unchanged this iteration). The console never prints a secret value or lease; the audit mount gives the gateway only the ledger directory at `/audit`
+  deployments; on K8s the console can lease providers instead of using `LIMES_LAUNCHER_KEY_SECRET` (lease-only config is accepted; a configured key source under lease is ignored with a startup warning), and registry credentials live in the `limes-console-secrets` PVC. The console never prints a secret value or lease; the audit mount gives the gateway only the ledger directory at `/audit`
   and `LIMES_AUDIT_FILE` (fixed under `/state` by `start`); the agent gets neither. Inside `LIMES_HOME` only `<home>/audit` and its subdirectories may
   be mounted; the agent never mounts the config dir or secret store.
 - **The console container is root-equivalent** (it mounts the runtime socket) and the console token is a root-equivalent bearer credential in the

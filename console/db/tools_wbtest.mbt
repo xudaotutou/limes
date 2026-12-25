@@ -1,5 +1,5 @@
 ///|
-/// Whitebox tests for Phase 1 tool sedimentation (schema v4): the v3→v4 migration,
+/// Whitebox tests for Phase 1 tool sedimentation (schema v4, migrating to v6): the v3→v4 migration,
 /// `tools`/`tool_builds`/`capability_grants`/`control_events`, their constraints and
 /// append-only triggers, the public tool APIs and transitions, counts and rollback.
 
@@ -56,7 +56,7 @@ fn raw_insert_grant_row(
 }
 
 ///|
-test "tools: a v3 database migrates to v4 preserving rows and adding the tool tables" {
+test "tools: a v3 database migrates to v6 preserving rows and adding the tool tables" {
   let home = make_home("migration-v3-v4")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -123,9 +123,9 @@ test "tools: a v3 database migrates to v4 preserving rows and adding the tool ta
     "v3 should not have a tools table: " + before_tools,
   )
   raw_close(raw)
-  // Opening migrates v3→v4 in place.
+  // Opening migrates v3→v4→v5→v6 in place.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
   let log = match db.launch_log_json() {
     Ok(values) => values
     Err(error) => fail(error)
@@ -244,10 +244,10 @@ test "tools: a v3 database migrates to v4 preserving rows and adding the tool ta
     ),
     "event",
   )
-  // Reopen: still v4, migrated rows and the new tool rows persist.
+  // Reopen: still v6, migrated rows and the new tool rows persist.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
   assert_eq(
     expect_some(unwrap_ok(get_tool(home, tool.id), "get"), "tool").status,
     "active",

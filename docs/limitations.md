@@ -125,7 +125,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md),
   [mcp.md](mcp.md#the-tool-loop-closed)); `tests/tool_loop_tests.sh` runs the end-to-end session in
   `just check`. Since v0.21.0 ([ADR 0035](adr/0035-person-console-registries-and-toolhost.md)) the
-  console owns MCP servers and secrets in `console.db` schema v5 + the secret store, and manages
+  console owns MCP servers and secrets in `console.db` schema v6 + the secret store, and manages
   the local toolhost from the dedicated image. What remains:
   - **Publishing is no longer the boundary; capability grants are.** Phase 1
     ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md),
@@ -188,12 +188,12 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     ([mcp.md](mcp.md#phase-2-what-is-deliberately-missing)).
 - **Person-managed registries, secrets and skills have v0.21.0 limits (ADR 0035).**
   - **Registries are the console's, not files:** providers, MCP servers, skills, secret metadata and the
-    toolhost singleton are in `console.db` schema v5; secret values are files in the console secret store
+    toolhost singleton are in `console.db` schema v6; secret values are files in the console secret store
     (`LIMES_CONSOLE_SECRETS_DIR`; local `/config/secrets`), and DB/audit/catalogs hold only
     `credential_ref` ids. The old `LIMES_PROVIDER_CONFIG_FILE`/`LIMES_PROVIDER_SECRETS_DIR`,
     `LIMES_MCP_CONFIG_FILE`/`LIMES_MCP_SECRETS_DIR`, `LIMES_PROVIDER_KEY_FILE`/`provider.key` requirement and
     local `LIMES_LAUNCHER_SKILLS_CONFIGMAP` path are **deleted, not migrated**: there is no import from v4
-    file registries, and a fresh DB ends at `user_version = 5`. Rapid-iteration decision; retrofitting old
+    file registries, and a fresh DB ends at `user_version = 6`. Rapid-iteration decision; retrofitting old
     files is not supported. No multi-user/RBAC; `LIMES_PERSON_LABEL` is attribution only.
   - **Secrets are write-only and single-store.** `GET /api/secrets` returns metadata + fingerprint, never a
     value; there is no reveal, rotation history, versioning or automatic cleanup of secrets orphaned by a
@@ -219,10 +219,12 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     shows `API key: not set` and the first enabled provider still auto-defaults); model calls fail clearly
     with “has no credential configured” until a key is added. Secret values live in the console secret store
     outside `<home>` (`/config/secrets` locally; the `serve` fallback is the sibling `<home>.secrets`).
-  - **Per-session policy is keyed by id.** `provider_sessions` overrides and MCP allowlist entries are not
-    validated against session directories (a stopped session's rows remain until deleted or its provider/server
-    is removed; disabling/deleting a provider clears its overrides, deleting an MCP server clears its allowlist).
-    `GET/PUT /api/sessions/{id}/provider` therefore works for any valid id; only enabled providers are offered or
+  - **Per-session policy is keyed by id and has no per-session cleanup.** `provider_sessions` overrides and
+    MCP allowlist entries are not validated against session directories, and `DELETE /api/sessions/{id}` only
+    stops the containers (session records are kept as evidence; retention prunes only `ephemeral/`). Rows
+    therefore remain for stopped sessions; disabling/deleting a provider clears its overrides, deleting an MCP
+    server clears its allowlist, and an allowlist is edited on the server to remove a session.
+    `GET/PUT /api/sessions/{id}/provider` works for any valid id; only enabled providers are offered or
     accepted as overrides.
   - **Skills come only from Git import.** `POST /api/skills/import` clones one `https`/`http`/`file`
     repository (no SSH; console Git-token rules), validates `SKILL.md` frontmatter (`name`/`description`) at
@@ -353,7 +355,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,746,880 B** at v0.21.2 (v0.20.0:
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,754,697 B** at v0.21.2 (v0.20.0:
   1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
@@ -535,7 +537,7 @@ picker path is unproven live. Limits and boundaries:
   stored in `console.db`, audit or logs. The `0600` `<home>/host-bridge.json` holds only
   `{pid,url,origins,started_at}`. `down` is best-effort on the recorded pid: SIGTERMs it and removes the state
   file without a command-line or pid-reuse check. The bridge adds no migration and no audit action (`console.db`
-  is schema v5 since ADR 0035; its 24 audit actions are unchanged by P2):
+  is schema v6 since ADR 0035; its 24 audit actions are unchanged by P2):
   bridge export writes are host-side and **not** console audit rows (snapshot uploads use existing `attach`;
   artifact downloads `artifact_download`).
 - **No zip/archive, no Git via the bridge, no model access.** No archive bundle or extraction, no Git clone/push
@@ -575,9 +577,11 @@ picker path is unproven live. Limits and boundaries:
     cannot read DB-only state.
   - **Backups are the person's job; the DB is not encrypted.** Use `.backup`/`VACUUM INTO`, or stop the console
     and copy `console.db` with `-wal`/`-shm`; copying only the DB while running can lose committed
-    transactions. Deleting the K8s namespace/kustomization deletes the `limes-console-state` PVC (DB and
-    `files/` snapshots); hostPath session-records dirs survive. Backups are as sensitive as session records
-    and the audit ledger; no per-user ACLs.
+    transactions. On K8s, back up the `limes-console-secrets` PVC together with `limes-console-state`; a DB
+    restored without the secret store leaves `credential_health: missing`/`available: false` and leases and
+    discovery fail clearly until the value files are restored. Deleting the K8s namespace/kustomization
+    deletes both PVCs (DB, `files/` snapshots and secret values); hostPath session-records dirs survive.
+    Backups are as sensitive as session records and the audit ledger; no per-user ACLs.
   - **No automated DB pruning or admin UI.** `launches`, `console_audit` and `control_events` are append-only
     (triggers reject `UPDATE`/`DELETE`) and grow with use; `DELETE` keeps DB rows and snapshot files,
     retention prunes only `ephemeral/`, and pruning is future work. Rejected/revoked tools keep rows and
@@ -587,24 +591,33 @@ picker path is unproven live. Limits and boundaries:
   - **Catalogs, secret values, config, keys, Git token and byte stores stay files.** `config.json`, the
     console **secret store** (`<secrets_dir>/<sec_…>`; local `/config/secrets`), `git.token`/
     `LIMES_GIT_TOKEN[_FILE]`, derived MCP catalogs, `<home>/tools/` bytes and imported `<home>/skills/` bytes
-    are not DB rows; registry metadata and secret metadata (fingerprint only) are (v5). No secret value,
+    are not DB rows; registry metadata and secret metadata (fingerprint only) are (v6). No secret value,
     provider key or Git token enters `console.db`; the Git token never enters sources, launch records, logs,
     argv or session env. The DB and secret store must be backed up and protected together: a DB restored
-    without the store leaves providers/MCP servers without credentials; there is no DB encryption.
-  - **Schema migration to v5.** `user_version = 2` added `human_files` and `artifacts.from = 'declared'`;
+    without the store leaves providers/MCP servers without credentials, which the APIs/UI now report
+    (`credential_health` / `available=false` / `problem`) and lease and discovery calls refuse through the
+    shared `console/core/secrets.mbt` validation (id shape, no symlink, regular file). There is no DB
+    encryption. A metadata row is not deleted automatically when its value file disappears; deleting the
+    secret or fixing/restoring the file is a person action.
+  - **Schema migration to v6.** `user_version = 2` added `human_files` and `artifacts.from = 'declared'`;
     `user_version = 3` added `sources.url/ref/commit`, `file_sessions.mode='repo'` and `projects`;
     `user_version = 4` added `tools`/`tool_builds`/`capability_grants`/append-only `control_events` (the four
     start empty); `user_version = 5` (ADR 0035) adds `providers`, `provider_sessions`, `mcp_servers`,
-    `mcp_server_sessions`, `skills`, `secrets` (metadata only) and `toolhost`, all empty. There is **no import
+    `mcp_server_sessions`, `skills`, `secrets` (metadata only) and `toolhost`, all empty; `user_version = 6`
+    (ADR 0036) adds `console_audit.detail` (`TEXT NOT NULL DEFAULT ''`; existing rows read `''`) and the
+    authenticated read API `GET,HEAD /api/audit` (newest first, `limit` default 100/max 500, exclusive
+    `before` seq cursor, detail JSON projected as `{}` for legacy/malformed rows). There is **no import
     from the removed v4 file registries** (rapid-iteration decision): old `LIMES_PROVIDER_*`/`LIMES_MCP_*`
     files and `provider.key` are ignored/deleted, and providers/MCP servers must be re-added in the console.
-    The v5 tables are the v4 set plus the seven registry tables. v1–v4 migrate on open with rows preserved
-    (imported sources get `NULL` Git columns); a fresh DB ends at v5; migration is forward-only and an older
-    console refuses a newer DB (keep a pre-upgrade backup). The importer is unchanged (only
-    `outputs`/`pinned`; never invents `declared`). `human_files` rows and human-channel bytes back up
-    together; `projects`/Git/tool/registry rows, repo seeds, `project.md`, snapshots, human files, `tools/`,
-    `skills/`, the secret store and remote branches are separate pieces (remote branch, `git.token` and the
-    secret store are not in DB backups).
+    The v5 tables are the v4 set plus the seven registry tables; v6 adds the audit-detail column only. v1–v5
+    migrate on open with rows preserved (imported sources get `NULL` Git columns); a fresh DB ends at v6;
+    migration is forward-only and an older console refuses a newer DB (keep a pre-upgrade backup). The
+    importer is unchanged (only `outputs`/`pinned`; never invents `declared`); the golden contract keeps its
+    legacy columns. `human_files` rows and human-channel bytes back up together; `projects`/Git/tool/registry
+    rows, repo seeds, `project.md`, snapshots, human files, `tools/`, `skills/`, the secret store and remote
+    branches are separate pieces (remote branch, `git.token` and the secret store are not in DB backups).
+    The audit read API has no browser view or filter UI yet (read via `GET /api/audit`/SQLite); audit target
+    detail never contains secret values.
   - **Community SQLite client, sixth package.** `console/db` uses `moonbit-community/sqlite3@0.2.5` (Apache-2.0;
     SQLite **3.49.1**; native+wasm; `moonbitlang/async` 0.22.7→0.22.11), statically linked, allow-listed for
     `.imported`; six packages, eighteen interfaces; no C files or hand-written bindings; `ffi.mbt` has two
@@ -639,8 +652,11 @@ picker path is unproven live. Limits and boundaries:
   Local `setup`/`start` no longer read or write `provider.key`: the config dir holds `config.json`, the
   console-owned `secrets/` store (mounted read-write at `/config/secrets` in the console container only) and
   optional `git.token`; the local gateway leases provider/MCP credentials from the console. Only the gateway
-  gets a lease or key (legacy console-less launches by env; K8s by Secret reference, or inlined into the Pod
-  spec with `LIMES_PROVIDER_KEY_FILE`, unchanged this iteration). Rootless Podman `keep-id`, a non-1000 host
+  gets a lease or key (legacy console-less launches by env; K8s by Secret reference, inlined into the Pod
+  spec with `LIMES_PROVIDER_KEY_FILE`, or console provider lease). On K8s the console secret store is the
+  `limes-console-secrets` PVC (`/config/secrets`); its init container needs permission to run as root with
+  `CHOWN`/`FOWNER`/`DAC_OVERRIDE`, which restricted Pod Security policies may forbid (then pre-own the volume
+  or relax the namespace policy); this path is not live-verified on a cluster yet. Rootless Podman `keep-id`, a non-1000 host
   user and the Linux bootstrap's root/non-root paths remain live-unverified (unit tests assert argv, groups,
   ownership); a mismatch shows as permission errors on the session record, human inbox or P1a human-file
   path.

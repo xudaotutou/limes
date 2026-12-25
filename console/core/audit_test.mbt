@@ -152,3 +152,56 @@ test "audit: the eleven action constants keep their documented wire values" {
   assert_eq(@core.ACTION_PROJECT_UPDATE, "project_update")
   assert_eq(@core.ACTION_PROJECT_DELETE, "project_delete")
 }
+
+///|
+test "audit: optional detail is stored on the row, defaults empty and keeps the legacy line shape" {
+  let home = temp_dir("audit-detail")
+  defer cleanup(home)
+
+  @core.record(
+    home,
+    "person",
+    @core.ACTION_PROVIDER_CREATE,
+    "",
+    true,
+    detail="{\"name\":\"p1\"}",
+  )
+  @core.record(home, "person", @core.ACTION_LAUNCH, "s1", true)
+  match
+    @core.append(
+      home,
+      {
+        ts: 7UL,
+        user: "alice",
+        action: @core.ACTION_SECRET_SET,
+        session: "",
+        ok: false,
+      },
+      detail="{\"id\":\"sec_1\",\"kind\":\"api_key\",\"label\":\"label\"}",
+    ) {
+    Ok(_) => ()
+    Err(error) => fail("append with detail failed: " + error)
+  }
+
+  let rows = audit_rows(home)
+  assert_eq(rows.length(), 3)
+  assert_eq(rows[0].detail, "{\"name\":\"p1\"}")
+  assert_eq(rows[1].detail, "")
+  assert_eq(
+    rows[2].detail,
+    "{\"id\":\"sec_1\",\"kind\":\"api_key\",\"label\":\"label\"}",
+  )
+  // The pure pre-SQLite line serializer is unchanged: detail is a DB column, not part of
+  // the historical JSONL shape.
+  let line = @core.ConsoleAuditEntry::{
+    ts: 42UL,
+    user: "alice",
+    action: "launch",
+    session: "s1",
+    ok: true,
+  }.to_json_line()
+  assert_eq(line.contains("detail"), false)
+  assert_eq(
+    line, "{\"ts\":42,\"user\":\"alice\",\"action\":\"launch\",\"session\":\"s1\",\"ok\":true}",
+  )
+}

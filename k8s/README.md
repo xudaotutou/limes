@@ -7,17 +7,18 @@ overlays set images, endpoint and storage wiring; no Secret or key is written in
 Storage is single-node only (multi-node needs RWX — [Session storage](#session-storage-single-node-hostpath)).
 Installed, it enables file sources (`GET /api/host` reports `files: true`; default
 `deploy/console.yaml` leaves them off — [Files and outputs](#files-and-outputs-file-sources)).
-`console.db` (SQLite WAL, schema v5), snapshots, tool artifacts, imported skills and catalogs
+`console.db` (SQLite WAL, schema v6), snapshots, tool artifacts, imported skills and catalogs
 live on the console's own `limes-console-state` PVC, not the shared claim ([Control-plane
 database](#control-plane-database-consoledb), [Tool sedimentation](#tool-sedimentation-phase-1-adr-0033)).
-**K8s toolhost lifecycle, skill delivery and the secret-store wiring for the v0.21.0 person
-registries are out of scope this iteration** (ADR 0035): the manifests below keep their
-pre-v0.21 provider-key Secret, separately applied toolhost example and skills ConfigMap
-shape; the DB registries work wherever the console runs. General Kustomize/console
-background: [docs/deploy.md](../docs/deploy.md#kustomize-install-k3s-and-magpie).
+The console-owned **secret store** lives on its own `limes-console-secrets` RWO PVC, mounted at
+`/config/secrets` only in the console container (`LIMES_CONSOLE_SECRETS_DIR=/config/secrets`);
+an init container owns/chmods that mount for uid 1000 before the non-root console starts.
+**K8s toolhost lifecycle and skill delivery remain out of scope** (ADR 0035/0036): the
+manifests keep the separately applied toolhost example and skills ConfigMap shape. General
+Kustomize/console background: [docs/deploy.md](../docs/deploy.md#kustomize-install-k3s-and-magpie).
 
 ```sh
-# after the host directories, Namespace and the two Secrets below exist:
+# after the host directories, Namespace and the Secrets below exist:
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
 
@@ -74,7 +75,11 @@ kubectl --context <context> create namespace limes        # ignore AlreadyExists
 kubectl --context <context> -n limes create secret generic limes-console-token \
   --from-literal=token="$(openssl rand -hex 32)"
 
-# 3. the provider key every session gateway reads (data key: provider-key)
+# 3. the provider key every session gateway reads (data key: provider-key).
+#    Required for the default provider-key mode. If you enable console provider leasing
+#    (LIMES_LAUNCHER_MCP_INTERNAL_URL + LIMES_MCP_INTERNAL_TOKEN, which also switches the MCP
+#    lease on), no key source is needed; a still-configured limes-credentials is then ignored
+#    with a startup warning. The console secret store (below) must be writable either way.
 kubectl --context <context> -n limes create secret generic limes-credentials \
   --from-file=provider-key=/secure/limes-provider-key
 
@@ -93,7 +98,13 @@ inbox can be written; `console.db` and snapshots are not there either
 ([Control-plane database](#control-plane-database-consoledb)). A missing Secret leaves a Pod
 in `CreateContainerConfigError`, hence the order.
 `limes-credentials` is only referenced — the console hands the Secret *name* to each session
-Pod's gateway, never the key. A missing git token Secret affects only authenticated clone/push
+Pod's gateway, never the key. Under console provider leasing the gateway receives no key or
+API base; the lease supplies the provider's base URL/wire style at call time. Enabling the
+internal URL/token pair auto-enables leasing even without `LIMES_LAUNCHER_PROVIDER_LEASE=1`,
+so a key Secret left configured is ignored (startup warns once) and provider/MCP credentials
+live in the `limes-console-secrets` PVC (`/config/secrets`, mounted console-only; the
+`limes-console-secrets-perms` init container chowns/chmods it for uid 1000). Back that PVC
+up together with `console.db`. A missing git token Secret affects only authenticated clone/push
 (anonymous and `file://` remotes work; credential-needing remotes fail clearly). Base
 manifests and Secret order: [docs/deploy.md](../docs/deploy.md#console-on-kubernetes).
 
@@ -347,7 +358,7 @@ lifecycle: [operations](../docs/operations.md#local-host-bridge)):
   uploads, one Git repo/clone or a Project, the shared session-storage claim, the human claim
   and `limes-console-state`.
 - **No bridge DB/audit change.** The bridge adds no table, column, migration, audit action or
-  Service; `console.db` is schema v5 since ADR 0035 and its 24 audit actions are unchanged by
+  Service; `console.db` is schema v6 since ADR 0035 and its 24 audit actions are unchanged by
   P2. The container smoke asserts `host_bridge: null` where no bridge exists (K8s/`serve`) and
   the local lifecycle only on `start`/`down`.
 
@@ -362,17 +373,17 @@ on `session-records` and not in a session Pod:
 | table | holds |
 |---|---|
 | `launches` | every launch record (append-only, including stop-marked copies); `record_json` is the exact record JSON |
-| `console_audit` | one row per control action (24 actions: the eleven session/file actions `launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`, `git_push`, `project_create`, `project_update`, `project_delete`, plus ADR 0035's `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`): `ts, user, action, session, ok`, never a secret value |
+| `console_audit` | one row per control action (24 actions: the eleven session/file actions `launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`, `git_push`, `project_create`, `project_update`, `project_delete`, plus ADR 0035's `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`): `ts, user, action, session, ok, detail`, never a secret value; `detail` is the schema-v6 JSON target (provider/MCP/skill/secret/toolhost name/id, `source:"discover"` for MCP discovery), readable via `GET,HEAD /api/audit` ([ADR 0036](../docs/adr/0036-console-audit-detail.md)) |
 | `file_sessions`, `sources`, `artifacts` | file mode (`files`, `repo` or `empty`), source metadata (upload rows plus git rows with `url`/`ref`/`commit`; git rows have `path:""`, `bytes:0`, `sha256:""`) and artifact metadata (`artifacts.from` is `outputs`, `pinned` or `declared`); artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
 | `human_files` | human files attached to a running session: `id` (`hf_…`), `session`, `name`, `bytes`, `sha256`, `created_at`; the bytes live under `<home>/human/<session>/files/<relpath>` on the human-channels claim |
 | `projects` | persistent Projects: `id` (`prj_…`), `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`; a session created from a project carries `project_id` in its launch record (no FK), and the instructions are written to `<home>/human/<session>/project.md` on the human-channels claim |
 | `tools`, `tool_builds`, `capability_grants`, `control_events` | Phase 1 tool sedimentation (ADR 0033): proposed tools (`tl_…`, status `pending`/`active`/`rejected`/`revoked`, scope `session`/`shared`), their build/validation records, capability grants (`auto` for empty permissions, `person` for a person grant; a v4→v5 migration rewrites legacy `operator` rows) and the append-only control-event log (`tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked`). Candidate artifacts live under `<home>/tools/candidates/<tl_id>/` and materialized active artifacts under `<home>/tools/active/<name>/` on `limes-console-state` |
-| `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost` | ADR 0035 person registries (schema v5): provider metadata + per-session overrides, MCP server metadata/optional tools/artifact/allowlists, Git-imported skill metadata, secret **metadata only** (id/kind/label/fingerprint; values are not in the DB), and the toolhost singleton. On K8s the manifests are unchanged this iteration; the registries still work in `console.db` on the console PVC |
+| `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost` | ADR 0035 person registries (schema v6): provider metadata + per-session overrides, MCP server metadata/optional tools/artifact/allowlists, Git-imported skill metadata, secret **metadata only** (id/kind/label/fingerprint; values are not in the DB), and the toolhost singleton; all rows are in `console.db` on `limes-console-state`; secret values are on `limes-console-secrets` |
 
-Secret values live in the console secret store (`LIMES_CONSOLE_SECRETS_DIR`, local
-`/config/secrets`); the K8s manifest does not yet wire a secret-store volume/Secret for the new
-registry credentials (out of scope this iteration — ADR 0035), so use the pre-v0.21
-provider-key Secret or mount a store directory explicitly. Imported skill bytes live under
+Secret values live in the console secret store (`LIMES_CONSOLE_SECRETS_DIR=/config/secrets`
+on its own `limes-console-secrets` PVC; one 0600 file per secret, console container only, never
+mounted into session Pods). The console writes and reads registry credentials there; the
+schema-v6 DB holds metadata/`credential_ref` only. Imported skill bytes live under
 `<home>/skills/` (host-owned); the manifests' skills ConfigMap path is unchanged.
 
 Full schemas, write ownership and walkthrough:
@@ -383,14 +394,15 @@ open of a fresh DB imports them once and renames each `<name>.imported` (malform
 skipped); after that they are inert, new sessions write no JSON facts, and `files/<session>/`
 still holds snapshot bytes on `limes-console-state`.
 
-**Schema v5 and migration.** A fresh database ends at `PRAGMA user_version = 5`. An older one
+**Schema v6 and migration.** A fresh database ends at `PRAGMA user_version = 6`. An older one
 migrates in place on first open: v1→v2 adds `human_files` and widens `artifacts.from` to
 `declared`; v2→v3 adds nullable `sources.url`/`ref`/`commit`, rebuilds `file_sessions` to allow
 `repo`, and creates `projects`; v3→v4 adds `tools`, `tool_builds`, `capability_grants` and
 `control_events` (with the append-only trigger); v4→v5 adds the seven ADR 0035 registry tables
 empty (rows, candidates/active artifacts and snapshot blobs are preserved; there is no import
-from the removed file registries). An older console refuses a v2/v3/v4/v5 database, so back it
-up before downgrading. No manual step: the first console start against the existing
+from the removed file registries); v5→v6 adds `console_audit.detail` (ADR 0036), preserving
+existing rows with `''`. An older console refuses a newer v2/v3/v4/v5/v6 database, so back it
+up before downgrading (a v0.21.2 console refuses a v6 DB). No manual step: the first console start against the existing
 `limes-console-state` PVC migrates it.
 
 The DB is created 0600 with `journal_mode=WAL` (open fails clearly if WAL is refused),
@@ -410,17 +422,19 @@ live on `human-channels` (`/var/lib/limes/human-channels/<session>/files/...` an
 `/state/human/<session>/` (unseen by the Pod); repository seeds are on `session-records`
 (`workspaces/<session>`, including `.git`). Include both host directories, `console.db` (`projects`, tool rows,
 `tools/candidates/` + `tools/active/`, `skills/`; `mcp/` catalogs are derived) and the
-snapshot files; manifests/artifacts carry no secrets. If a console secret store is used on
-K8s, back it up and protect it together with `console.db` (the DB holds only `credential_ref`
-ids; a DB restored without the store leaves providers/MCP servers lacking credentials). `limes-console-state` is a PVC, not a backup; Kubernetes
-does not back it up.
+snapshot files; manifests/artifacts carry no secrets. **Back up the `limes-console-secrets`
+PVC together with `console.db`** (the DB holds only `credential_ref` ids; a DB restored
+without the store leaves providers/MCP servers with missing credential files, reported by
+`credential_health` / `available=false` in the APIs and UI and refused at lease/discovery
+time). `limes-console-state` and `limes-console-secrets` are PVCs, not backups; Kubernetes
+does not back them up.
 
 ### Tool sedimentation (Phase 1, ADR 0033)
 
 A model can propose a validated Wasm tool from its session work copy through the
 `limes_control` MCP server (`tool.propose`, served by the console at `POST /mcp`; the gateway
 adds `x-limes-session-id` only for that control lease). The console validates manifest/digest,
-records the proposal in `console.db` schema v5 and keeps the candidate under
+records the proposal in `console.db` schema v6 and keeps the candidate under
 `/state/tools/candidates/<tl_id>/`; nothing is captured from ordinary commands. Pure-compute
 tools (full permission grammar empty: empty/absent `fs`/`net`/`env.from_host` arrays, empty or
 absent `env.set`, `process.spawn` false, no unknown keys; forge emits the full empty object)
@@ -559,15 +573,18 @@ component for a multi-node RWX swap):
 
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no Secrets access),
-`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v5 with
+`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v6 with
 `-wal`/`-shm`, artifact snapshots under `files/<session>/artifacts/`, tool artifacts under
-`tools/candidates/` + `tools/active/`, imported `skills/`, MCP catalogs, disposable workspaces), the
+`tools/candidates/` + `tools/active/`, imported `skills/`, MCP catalogs, disposable workspaces),
+`PersistentVolumeClaim/limes-console-secrets` (1Gi `ReadWriteOnce` — the console secret store
+at `/config/secrets`), the
 `PersistentVolume`/`PersistentVolumeClaim` pairs `limes-session-records`,
 `limes-usage-ledger` and `limes-human-channels` (static hostPath, `ReadWriteMany`,
 `storageClassName: ""`, reclaim `Retain`; PVs cluster-scoped, claims bound by `volumeName`),
 and `Deployment/limes-console` (one replica, `ClusterIP` `Service` port 18991). The console
 Deployment gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC`,
-`LIMES_LAUNCHER_HUMAN_PVC`, `LIMES_AUDIT_FILE` and the mounts in
+`LIMES_LAUNCHER_HUMAN_PVC`, `LIMES_AUDIT_FILE`, `LIMES_CONSOLE_SECRETS_DIR=/config/secrets`
+and the mounts in
 [Session storage](#session-storage-single-node-hostpath). That storage is single-node only;
 `session-records` holds `workspaces/` (incl. cloned repo with `.git`) and `ephemeral/`,
 `human-channels` `human/<session>/project.md`, while `console.db` and snapshots stay on
@@ -605,15 +622,14 @@ kubectl --context <context> logs -f limes-session -c agent
 ## Upgrades and removal
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
-the console patch re-merges; the PVCs (`console.db` + `-wal`/`-shm`, migrated to v5 on first
-start; `files/` snapshots; `tools/candidates` + `tools/active`; `skills/`; session records,
-workspaces, repo seeds/working copies, usage ledger, human channels with `inbox.jsonl`, human
-files and `project.md`) are kept; PVs, host directories and Secrets (git token, internal MCP
+the console patch re-merges; the PVCs (`console.db` + `-wal`/`-shm`, migrated to v6 on first
+start; `files/` snapshots; `tools/candidates` + `tools/active`; `skills/`; `limes-console-secrets`
+secret values; session records, workspaces, repo seeds/working copies, usage ledger, human
+channels with `inbox.jsonl`, human files and `project.md`) are kept; PVs, host directories and Secrets (git token, internal MCP
 token; no kustomization defines them) are untouched. Launched Pods keep running; the
 separately applied toolhost example is outside the overlays and picks up active-artifact
-changes on the next request. Back up `console.db` (+ the console secret store if used on
-K8s), snapshot blobs, `tools/` and `skills/` before upgrading; an older console refuses a
-v2/v3/v4/v5 database.
+changes on the next request. Back up `console.db`, the `limes-console-secrets` PVC, snapshot blobs, `tools/` and `skills/`
+before upgrading; an older console refuses a v2/v3/v4/v5/v6 database.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster

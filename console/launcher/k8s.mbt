@@ -11,6 +11,35 @@ pub(all) struct K8sLauncher {
 }
 
 ///|
+/// A one-line startup warning when console provider leasing is active but a provider key
+/// source is still configured: the lease wins and the key source is ignored, so a leftover
+/// `limes-credentials` Secret or key file must not appear to be in use. `None` when not
+/// leasing or when no key source is configured. Pure so tests can check the message without
+/// capturing stderr.
+fn provider_key_notice(settings : LauncherSettings) -> String? {
+  if !settings.provider_lease {
+    return None
+  }
+  let sources : Array[String] = []
+  match settings.key_secret {
+    Some(secret) =>
+      sources.push("\{launcher_key_secret_var}=\{debug_quote(secret)}")
+    None => ()
+  }
+  match settings.provider_key_file {
+    Some(path) => sources.push("\{provider_key_file_var}=\{debug_quote(path)}")
+    None => ()
+  }
+  if sources.length() == 0 {
+    None
+  } else {
+    Some(
+      "limes-console: warning: console provider leasing is active; the configured provider key setting(s) \{sources.join(", ")} are ignored and session gateways lease their provider from the console instead (remove them to silence this warning)",
+    )
+  }
+}
+
+///|
 /// Validate the Kubernetes-specific settings. Called by `K8sLauncher::new` at startup
 /// so a bad deployment fails before serving; `from_env` defers this to startup like the
 /// Rust config does.
@@ -60,9 +89,11 @@ pub fn validate_k8s_settings(
       }
     None => ()
   }
-  if settings.provider_key_file is None && settings.key_secret is None {
+  if settings.provider_key_file is None &&
+    settings.key_secret is None &&
+    !settings.provider_lease {
     return Err(
-      "LIMES_LAUNCHER=k8s needs either \{provider_key_file_var} (inlined into the Pod spec at launch time) or LIMES_LAUNCHER_KEY_SECRET (referenced by the Pod and never read by the console); neither is configured",
+      "LIMES_LAUNCHER=k8s needs a provider key source or console provider leasing: configure \{provider_key_file_var} (inlined into the Pod spec at launch time) or LIMES_LAUNCHER_KEY_SECRET (referenced by the Pod and never read by the console), or set LIMES_LAUNCHER_MCP_INTERNAL_URL and LIMES_MCP_INTERNAL_TOKEN so session gateways lease providers from the console (LIMES_LAUNCHER_PROVIDER_LEASE=1 is implied); none is configured",
     )
   }
   Ok(())
@@ -83,6 +114,10 @@ pub async fn K8sLauncher::new(
     return Err(
       "LIMES_LAUNCHER=k8s needs `kubectl`, but \{debug_quote(settings.command)} is not an executable on PATH.\n\nSet LIMES_LAUNCHER_CMD to the kubectl binary (or a wrapper that sets KUBECONFIG), and make sure the console's ServiceAccount may create, get and delete Pods in its namespace. The console only ever runs `kubectl` as a child process; it has no Kubernetes client library.",
     )
+  }
+  match provider_key_notice(settings) {
+    Some(notice) => eprintln(notice)
+    None => ()
   }
   Ok({ settings, home, })
 }

@@ -438,6 +438,67 @@ check "DELETE /api/secrets/{id} removes an unreferenced secret (204)" "204" \
   "$(console_http "$CONSOLE_API" DELETE "/api/secrets/$EXTRA_SECRET" person-token - "$TMP/extra-del.json")"
 check "the deleted standalone secret is gone from GET /api/secrets" "no" \
   "$(console_http "$CONSOLE_API" GET /api/secrets person-token - "$TMP/secrets-after.json" >/dev/null; grep -qF "$EXTRA_SECRET" "$TMP/secrets-after.json" && echo yes || echo no)"
+# Secret-store health: a DB metadata row can outlive its value file (DB-only restore or a
+# deleted file). The APIs must say the value file is missing instead of claiming "set"; the
+# provider/MCP leases/discovery refuse it through the shared read validation.
+HEALTH_SECRET=$(console_secret_id "$CONSOLE_API" person-token generic health-check health-value "$TMP/health-secret.json") || HEALTH_SECRET=""
+check "a standalone secret is reported available while its value file exists" "200|true|" \
+  "$(console_http "$CONSOLE_API" GET /api/secrets person-token - "$TMP/secrets-health-ok.json")|$(python3 - "$TMP/secrets-health-ok.json" "$HEALTH_SECRET" <<'PY2'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("secrets", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("id") == sys.argv[2]), {})
+print("true" if row.get("available") is True else "false", end="|")
+print(row.get("problem", ""), end="")
+PY2
+)"
+rm -f "$HOME.secrets/$HEALTH_SECRET"
+check "a secret whose value file was removed reports available=false and problem=missing" "200|false|missing" \
+  "$(console_http "$CONSOLE_API" GET /api/secrets person-token - "$TMP/secrets-health-missing.json")|$(python3 - "$TMP/secrets-health-missing.json" "$HEALTH_SECRET" <<'PY2'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("secrets", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("id") == sys.argv[2]), {})
+print("true" if row.get("available") is True else "false", end="|")
+print(row.get("problem", ""), end="")
+PY2
+)"
+check "POST a provider referencing the missing secret still stores the ref" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/providers person-token \
+     "{\"name\":\"health-prov\",\"base_url\":\"http://127.0.0.1:18089/v1\",\"credential_ref\":\"$HEALTH_SECRET\"}" "$TMP/health-prov.json")"
+console_http "$CONSOLE_API" GET /api/providers person-token - "$TMP/providers.json" >/dev/null || true
+check "the provider view reports has_credential=true with credential_health=missing" "has_credential|missing" \
+  "$(python3 - "$TMP/providers.json" <<'PY2'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("providers", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("name") == "health-prov"), {})
+print("has_credential" if row.get("has_credential") is True else "no_credential", end="|")
+print(row.get("credential_health", ""), end="")
+PY2
+)"
+check "an MCP server referencing the missing secret reports credential_health=missing" "201|missing" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "{\"name\":\"health-mcp\",\"url\":\"$MOCK_URL/ok\",\"credential_ref\":\"$HEALTH_SECRET\",\"tools\":[]}" "$TMP/health-mcp.json")|$(console_http "$CONSOLE_API" GET /api/mcp-servers person-token - "$TMP/mcp-health.json" >/dev/null; python3 - "$TMP/mcp-health.json" <<'PY2'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("servers", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("name") == "health-mcp"), {})
+print(row.get("credential_health", ""), end="")
+PY2
+)"
+console_http "$CONSOLE_API" DELETE /api/mcp-servers/health-mcp person-token - /dev/null >/dev/null || true
+console_http "$CONSOLE_API" DELETE /api/providers/health-prov person-token - /dev/null >/dev/null || true
+console_http "$CONSOLE_API" DELETE "/api/secrets/$HEALTH_SECRET" person-token - /dev/null >/dev/null || true
+
 check "GET /api/toolhost reports the external LIMES_TOOLHOST_URL override" "200|external|$TOOLHOST_OVERRIDE" \
   "$(console_http "$CONSOLE_API" GET /api/toolhost person-token - "$TMP/toolhost.json")|$(json_field "$TMP/toolhost.json" mode)|$(json_field "$TMP/toolhost.json" url)"
 check "POST /api/toolhost/start is a soft no-op in external mode" "200|external" \

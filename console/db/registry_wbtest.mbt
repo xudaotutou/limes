@@ -1,7 +1,7 @@
 ///|
-/// Whitebox tests for the schema v5 person-managed registries (ADR 0035): providers and
+/// Whitebox tests for the schema v5/v6 person-managed registries (ADR 0035): providers and
 /// defaults, session overrides, MCP servers and allowlists, skills, secret metadata and
-/// references, the toolhost singleton, foreign keys/cascades and the v4→v5 migration.
+/// references, the toolhost singleton, foreign keys/cascades and the v4→v5→v6 migrations.
 
 ///|
 fn[T] unwrap_err(result : Result[T, String], what : String) -> String raise {
@@ -573,7 +573,7 @@ test "registry: toolhost is a singleton row with a managed|external mode" {
 }
 
 ///|
-test "registry: a v4 database migrates to v5 with rows preserved and registry tables empty" {
+test "registry: a v4 database migrates to v6 with rows preserved, registry tables empty and audit detail added" {
   let home = make_home("registry-migration-v4-v5")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -596,7 +596,7 @@ test "registry: a v4 database migrates to v5 with rows preserved and registry ta
   raw_exec_ok(
     raw, "INSERT INTO projects(id, name, repo_url, ref, instructions, created_at, updated_at) VALUES ('prj_a', 'Proj', 'https://example.com/p.git', 'main', 'do it', 50, 60)",
   )
-  // Pre-migration: v5 tables do not exist and the version is 4.
+  // Pre-migration: v5/v6 tables do not exist and the version is 4.
   assert_eq(raw_int_one(raw, "PRAGMA user_version"), 4L)
   check(
     raw_exec_error(raw, "SELECT * FROM providers LIMIT 1").contains(
@@ -605,10 +605,11 @@ test "registry: a v4 database migrates to v5 with rows preserved and registry ta
     "v4 should not have a providers table",
   )
   raw_close(raw)
-  // Opening migrates v4→v5 in place: existing rows survive, all seven registry tables are
-  // created empty (no import from removed operator files).
+  // Opening migrates v4→v5→v6 in place: existing rows survive, all seven registry tables
+  // are created empty (no import from removed operator files), and console_audit gains
+  // the schema-v6 detail default.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
   let log = match db.launch_log_json() {
     Ok(values) => values
     Err(error) => fail(error)
@@ -621,9 +622,10 @@ test "registry: a v4 database migrates to v5 with rows preserved and registry ta
   }
   assert_eq(audits.length(), 1)
   assert_eq(audits[0].user, "person")
+  assert_eq(audits[0].detail, "")
   let project = match db.get_project("prj_a") {
     Ok(Some(value)) => value
-    Ok(None) => fail("project row lost in v4→v5 migration")
+    Ok(None) => fail("project row lost in v4→v5→v6 migration")
     Err(error) => fail(error)
   }
   assert_eq(project.name, "Proj")
@@ -638,10 +640,10 @@ test "registry: a v4 database migrates to v5 with rows preserved and registry ta
     )
   }
   db.close()
-  // Reopening is a no-op at v5.
+  // Reopening is a no-op at v6.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
   assert_eq(
     unwrap_ok(list_providers(home), "providers after reopen").length(),
     0,

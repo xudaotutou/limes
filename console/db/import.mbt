@@ -289,7 +289,7 @@ fn import_audit_text(
     match parse_legacy_audit_line(line) {
       None => ()
       Some((ts, user, action, session, ok)) =>
-        match insert_audit_row(handle, ts, user, action, session, ok) {
+        match insert_audit_row(handle, ts, user, action, session, ok, "") {
           Err(error) => return Err("could not import an audit record: " + error)
           Ok(_) => ()
         }

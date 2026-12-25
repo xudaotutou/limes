@@ -4,7 +4,7 @@
 //
 // | store | written by | answers |
 // |---|---|---|
-// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file, git_push, project_create/update/delete, provider_create/update/delete, mcp_server_create/update/delete, skill_import/delete, secret_set/delete, toolhost_start/stop/restart), when, against which session/project, and whether it worked |
+// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file, git_push, project_create/update/delete, provider_create/update/delete, mcp_server_create/update/delete, skill_import/delete, secret_set/delete, toolhost_start/stop/restart), when, against which session/project or registry target (the schema-v6 `detail` JSON object), and whether it worked |
 // | the gateway's usage.jsonl (audit docs) | the gateway | what a model call cost, hash-chained |
 //
 // They are complementary by construction: the console never sees a provider response and the
@@ -175,7 +175,15 @@ pub fn ConsoleAuditEntry::to_json_line(self : ConsoleAuditEntry) -> String {
 
 ///|
 /// Append one audit entry to the `console_audit` table in `<home>/console.db`.
-pub fn append(home : String, entry : ConsoleAuditEntry) -> Result[Unit, String] {
+///
+/// `detail` is the optional schema-v6 target detail: a small JSON object string (for example
+/// `{"name":"p1"}` or `{"id":"sec_...","kind":"credential","label":"p1 key"}`), never a secret
+/// value. It defaults to `""` for the legacy/session actions and for old rows.
+pub fn append(
+  home : String,
+  entry : ConsoleAuditEntry,
+  detail~ : String = "",
+) -> Result[Unit, String] {
   @db.append_audit(
     home,
     entry.ts.reinterpret_as_int64(),
@@ -183,17 +191,24 @@ pub fn append(home : String, entry : ConsoleAuditEntry) -> Result[Unit, String] 
     entry.action,
     entry.session,
     entry.ok,
+    detail~,
   )
 }
 
 ///|
 /// Record an action, best effort: a failure is a loud warning, never a failed request.
+///
+/// `detail` is the optional schema-v6 target detail JSON object string; callers that target
+/// a person-managed registry object (provider, MCP server, skill, secret, toolhost) pass a
+/// small stable object that identifies it and never contains a credential/secret value.
+/// Session-scoped and legacy actions omit it and keep `""`.
 pub fn record(
   home : String,
   user : String,
   action : String,
   session : String,
   ok : Bool,
+  detail~ : String = "",
 ) -> Unit {
   let entry : ConsoleAuditEntry = {
     ts: now_seconds(),
@@ -202,7 +217,7 @@ pub fn record(
     session,
     ok,
   }
-  match append(home, entry) {
+  match append(home, entry, detail~) {
     Ok(_) => ()
     Err(error) =>
       eprintln(

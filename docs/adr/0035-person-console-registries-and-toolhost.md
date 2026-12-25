@@ -197,3 +197,14 @@ help, current docs and tests. `git.token` remains a config-dir secret for Git op
   self-approval, per-user RBAC, or secret values in the DB.
 - No migration from v4 file registries (rapid-iteration decision); old files/envs are
   deleted. `console.db` fresh at v5 (a v4 DB adds the new empty tables; no registry import).
+
+## Update 2026-12-25 — K8s console secret store and provider lease
+
+K8s secret-store wiring is no longer out of scope: `deploy/console.yaml` adds a dedicated
+`limes-console-secrets` RWO PVC mounted at `/config/secrets` (env
+`LIMES_CONSOLE_SECRETS_DIR=/config/secrets`) and an init container that owns/chmods the mount
+to `1000:1000` `0700` before the non-root console starts. A console provider lease no longer
+requires a provider-key source on K8s (`validate_k8s_settings` accepts lease-only config);
+when a key source is still configured under lease, startup warns once that it is ignored.
+K8s toolhost lifecycle and skill delivery remain out of scope. See
+[ADR 0036](0036-console-audit-detail.md) for the schema-v6 audit detail/read API.

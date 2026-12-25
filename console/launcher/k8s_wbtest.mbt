@@ -354,6 +354,133 @@ async test "k8s start: create failure writes no record; startup validates kubect
 
 ///|
 #cfg(not(platform="windows"))
+async test "k8s settings: provider lease needs no key and warns when a key source is configured" {
+  let fake = install_kubectl("limes-launcher-k8s-lease")
+  let home = new_home(fake, "home")
+  // Lease only: no key file and no Secret is a valid K8s config now.
+  let lease_only = k8s_settings(fake)
+  lease_only.provider_key_file = None
+  lease_only.key_secret = None
+  lease_only.provider_lease = true
+  lease_only.mcp_internal_url = Some("http://limes-console:18991")
+  lease_only.mcp_internal_token = Some("service-token")
+  match validate_k8s_settings(lease_only) {
+    Ok(_) => ()
+    Err(error) => fail("lease-only K8s settings were rejected: \{error}")
+  }
+  @debug.assert_eq(provider_key_notice(lease_only), None)
+  let lease_launcher = match K8sLauncher::new(lease_only, home) {
+    Ok(value) => value
+    Err(error) => fail("lease-only K8s startup failed: \{error}")
+  }
+  let spec = SessionSpec::new("lease task")
+  spec.session = Some("lease-1")
+  match lease_launcher.start(spec) {
+    Ok(_) => ()
+    Err(error) => fail("lease-only K8s start failed: \{error}")
+  }
+  let create = calls_with(fake, "create")[0]
+  let manifest = parse_json(stdin_text(fake, create.number))
+  let containers = k8s_manifest_containers(manifest)
+  let lease_agent = k8s_container(containers, "agent")
+  let lease_gateway = k8s_container(containers, "gateway")
+  check(
+    !env_has(lease_agent, "LIMES_API_KEY"),
+    "lease agent has no provider key",
+  )
+  check(
+    !env_has(lease_gateway, "LIMES_API_KEY"),
+    "lease gateway has no provider key",
+  )
+  @debug.assert_eq(env_value(lease_gateway, "LIMES_PROVIDER_LEASE"), Some("1"))
+  @debug.assert_eq(
+    env_value(lease_gateway, "LIMES_CONSOLE_INTERNAL_URL"),
+    Some("http://limes-console:18991"),
+  )
+  @debug.assert_eq(env_value(lease_gateway, "LIMES_API_BASE"), None)
+  // A leftover Secret is tolerated but ignored, and the startup notice names it.
+  let lease_with_secret = k8s_settings(fake)
+  lease_with_secret.provider_lease = true
+  lease_with_secret.mcp_internal_url = Some("http://limes-console:18991")
+  lease_with_secret.mcp_internal_token = Some("service-token")
+  lease_with_secret.key_secret = Some("limes-credentials")
+  match validate_k8s_settings(lease_with_secret) {
+    Ok(_) => ()
+    Err(error) => fail("lease + Secret K8s settings were rejected: \{error}")
+  }
+  match provider_key_notice(lease_with_secret) {
+    Some(notice) => {
+      check(notice.contains("warning:"), "warning prefix: \{notice}")
+      check(notice.contains("provider leasing"), "names lease mode: \{notice}")
+      check(
+        notice.contains("LIMES_LAUNCHER_KEY_SECRET"),
+        "names the key Secret: \{notice}",
+      )
+      check(
+        notice.contains("limes-credentials"),
+        "names the configured Secret: \{notice}",
+      )
+      check(
+        notice.contains("LIMES_PROVIDER_KEY_FILE"),
+        "names the key file too: \{notice}",
+      )
+      check(
+        notice.contains("ignored"),
+        "says the key source is ignored: \{notice}",
+      )
+      check(!notice.contains("\n"), "one-line warning: \{notice}")
+    }
+    None => fail("configured key source under lease produced no warning")
+  }
+  match K8sLauncher::new(lease_with_secret, home) {
+    Ok(_) => ()
+    Err(error) => fail("lease + Secret startup failed: \{error}")
+  }
+  // A key file alone gets a notice naming the file, not an unconfigured Secret.
+  let lease_with_file = k8s_settings(fake)
+  lease_with_file.provider_lease = true
+  lease_with_file.key_secret = None
+  match provider_key_notice(lease_with_file) {
+    Some(notice) => {
+      check(
+        notice.contains("LIMES_PROVIDER_KEY_FILE"),
+        "names the key file: \{notice}",
+      )
+      check(
+        !notice.contains("LIMES_LAUNCHER_KEY_SECRET"),
+        "does not name an unconfigured Secret: \{notice}",
+      )
+      check(
+        notice.contains("ignored"),
+        "says the key file is ignored: \{notice}",
+      )
+    }
+    None => fail("configured key file under lease produced no warning")
+  }
+  // Without leasing, a key source is still required.
+  let no_lease_no_key = k8s_settings(fake)
+  no_lease_no_key.provider_key_file = None
+  no_lease_no_key.key_secret = None
+  no_lease_no_key.provider_lease = false
+  @debug.assert_eq(provider_key_notice(no_lease_no_key), None)
+  match validate_k8s_settings(no_lease_no_key) {
+    Err(error) => {
+      check(
+        error.contains("LIMES_PROVIDER_KEY_FILE"),
+        "names key file: \{error}",
+      )
+      check(
+        error.contains("LIMES_LAUNCHER_KEY_SECRET"),
+        "names key secret: \{error}",
+      )
+    }
+    Ok(_) => fail("non-lease K8s settings without a key source were accepted")
+  }
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
 async test "k8s status: phases, exit codes, missing and foreign/failing kubectl" {
   let fake = install_kubectl("limes-launcher-k8s-status")
   let _ = write_key(fake)

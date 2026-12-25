@@ -11,8 +11,8 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
 
 | | |
 |---|---|
-| version | `0.21.2`: **MCP `Discover tools`**, on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closed the person-flow gaps (Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes). v0.21.2 adds explicit, person-triggered **MCP discovery** (`POST /api/mcp-servers/{name}/discover` and the **Discover tools** button: `initialize` → `notifications/initialized` → `tools/list`, JSON/SSE, paginated, saved to the server row; bounded and audited; no automatic/background discovery). K8s toolhost lifecycle and skill delivery remain out of scope. [Release notes](docs/releases/v0.21.2.md) |
-| checks | **1909** offline shell checks, **252** Rust tests, **761** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,576** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
+| version | `0.21.2`: **MCP `Discover tools`**, on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closed the person-flow gaps (Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes). v0.21.2 adds explicit, person-triggered **MCP discovery** (`POST /api/mcp-servers/{name}/discover` and the **Discover tools** button: `initialize` → `notifications/initialized` → `tools/list`, JSON/SSE, paginated, saved to the server row; bounded and audited; no automatic/background discovery). K8s toolhost lifecycle and skill delivery remain out of scope. **Post-release on main** (after the v0.21.2 tag): schema **v6** audit target detail and `GET,HEAD /api/audit` (ADR 0036), K8s `limes-console-secrets` PVC + lease-only provider wiring + secret-store permission init container, pending **Proposals** sidebar badge and toolhost-state refresh before the list, credential-file health (`credential_health`/`available`/`problem`) from one shared read validation, and MCP discovery using that validation. Still open: skills enable/disable/update lifecycle, a browser Audit view, managed-toolhost idempotency state and concurrency hardening. [Release notes](docs/releases/v0.21.2.md) |
+| checks | **1920** offline shell checks, **252** Rust tests, **771** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,583** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **36** ADRs — see [Verification](docs/verification.md) |
 | images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components), `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`) and `ghcr.io/xudaotutou/limes-toolhost` (dedicated toolhost: static `limes-toolhost` + `moonrun`, no compiler or key); the `limes-toolhost:dev` local tag is the same Containerfile; the `limes:code-moonbit` builder is dev/CI-only and not published. [Deploying](docs/deploy.md) |
 | licence | Apache-2.0 |
 
@@ -39,13 +39,14 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
   makes no task decision ([ADR 0003](docs/adr/0003-isolation-gateway.md)).
 - **A console, not a second runtime.** The MoonBit console serves the browser UI, reads session
   files through `console/session`, starts sessions through a launcher, and owns control-plane
-  facts in one SQLite WAL database, `<home>/console.db` (schema v5) via the sixth console
+  facts in one SQLite WAL database, `<home>/console.db` (schema v6) via the sixth console
   package `console/db`. Since v0.21.0 the console also owns the person-managed provider, MCP,
   skill and toolhost registries and a console-owned secret store (secret values are files
   outside the DB; `console.db` stores references only), while session records, transcripts,
   the usage ledger, human-channel files, repo seeds, snapshot/tool/skill bytes and catalogs
   stay files ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md),
-  [ADR 0035](docs/adr/0035-person-console-registries-and-toolhost.md)).
+  [ADR 0035](docs/adr/0035-person-console-registries-and-toolhost.md),
+  [ADR 0036](docs/adr/0036-console-audit-detail.md)).
 - **Files in and out.** Uploaded files become read-only sources; a session works in an ephemeral
   copy and keeps outputs, pinned files, declared artifacts, or **human files** attached from the
   composer; **Git repository** and **Project** sources, patch export and person-initiated push
@@ -146,9 +147,12 @@ kubectl logs -f limes-session -c agent
 For a long-lived console deployment, use the Kustomize overlays in `k8s/` and
 `deploy/console.yaml`; state, WAL and the host-bridge boundary follow [Deploying](docs/deploy.md)
 and [k8s/README.md](k8s/README.md). The host bridge is local-only: K8s/remote consoles report
-`host_bridge: null`. **K8s toolhost management and skill delivery are out of scope this
-iteration** (ADR 0035): the K8s overlays keep their prior provider/key, toolhost-example and
-skills shape, while the console's DB registries apply wherever the console runs.
+`host_bridge: null`. **K8s toolhost management and skill delivery are out of scope**
+(ADR 0035): the K8s overlays keep the separately applied toolhost example and skills
+ConfigMap shape, while the console's DB registries apply wherever the console runs. K8s
+supports console provider leasing without a key Secret, and the console secret store is the
+dedicated `limes-console-secrets` PVC mounted at `/config/secrets` (an init container owns and
+chmods it for uid 1000; back it up with `console.db`).
 
 ### Offline development and tests
 
@@ -228,7 +232,7 @@ and never learns a folder path. See
 | area | state |
 |---|---|
 | runtime | loop + `minimal`/`plan` harnesses; model-picked harness at delegation; whole-task delegation; streaming commands and early stops; tree-wide spend ceiling; background tasks/sub-agents; durable journal and resume; async WIT; local bwrap sandbox; provider SPI with mock-tested OpenSandbox client; provider layer (OpenAI/Anthropic shapes, retries, typed errors). Experimental `code`/`verify`/`research`/`code-moonbit` harnesses are opt-in and not bench-gated. |
-| control plane | containerized MoonBit console (six packages incl. `console/db`); socket/K8s/legacy launchers; SQLite WAL `console.db` schema v5 (v1–v4 tables plus person-managed providers, MCP servers, skills, secret metadata and toolhost singleton) with one-time legacy import; single-person auth (`LIMES_PERSON_LABEL`); session list/timeline/composer; model/loop and subtask display; **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets**, **Retention** views over `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`, `/api/retention` (per-session provider override in session detail; write-only credentials, metadata-only secret list/delete, provider `enabled`/`api_tags`/`anthropic_version`); per-session catalogs; read-only `GET /api/tools`, `/api/tool-proposals` and `/mcp` |
+| control plane | containerized MoonBit console (six packages incl. `console/db`); socket/K8s/legacy launchers; SQLite WAL `console.db` schema v6 (v1–v4 tables plus person-managed providers, MCP servers, skills, secret metadata and toolhost singleton) with one-time legacy import; single-person auth (`LIMES_PERSON_LABEL`); session list/timeline/composer; model/loop and subtask display; **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets**, **Retention** views over `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`, `/api/retention` (per-session provider override in session detail; write-only credentials, metadata-only secret list/delete plus value-file health (`available`/`problem`), provider `enabled`/`api_tags`/`anthropic_version`/`credential_health`); per-session catalogs; read-only `GET /api/tools`, `/api/tool-proposals`, `GET /api/audit` (schema-v6 target detail) and `/mcp` |
 | files & host bridge | P0/P0.1/P1a/P1b/P2 of ADR 0031: uploaded sources, `outputs/` and pinned artifacts, declared `outputs/artifacts.json`, human files on `/human/files`, Git repository sources, Projects/`project.md`, patch export, person-initiated push, explicit **Run commands** consent, and the local-only host bridge (**Open a folder…**, **Save to folder…**); no PR/`gh`, SSH, force push, zip bundle, live checkout, host mounts or live sync; P3 connectors pending |
 | tools | Wasm tool loop closed: `limes-forge` builder, manifest/digest verification, model-proposed `tool.propose` + capability grants, **Proposals** UI, directory-serving toolhost, `limes-mcp` bridge, manual `register`/external MCP path; no typed `tools` import, no auto-capture/deopt/executor routing/workspace tools; Phase 2 capability v2/partial grants/secret broker/versioning pending |
 | UI | MoonBit + luna single ES module; all views on the Luna CSS **Style API** with a 1,831 B base/token page layer and one generated `#luna-css` sheet; mounted once and updated fine-grained through shared reactive components (`ui/src/components.mbt`; no root whole-page `render_to`); Proposals, P2 folder panels, and the v0.21.0 Providers / MCP / Skills / Toolhost / Secrets / Retention views plus the session provider control included |
@@ -262,7 +266,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [Deploying](docs/deploy.md) | Compose, Kubernetes, OpenSandbox profiles, toolbox, builder/toolhost/console images |
 | [Operations](docs/operations.md) | day-2 operation: sessions, moving them, files/outputs, host bridge, `console.db`, gateway, tool loop, commands |
 | [MCP](docs/mcp.md) | external and Wasm tool artifacts, DB-managed MCP servers/catalogs, write-only credentials, model-proposed tools, console-managed toolhost, `limes-mcp` |
-| [The console](console/README.md) | MoonBit control plane, API, schema v5 registries/secret store, file store and write ownership, auth, launcher backends |
+| [The console](console/README.md) | MoonBit control plane, API, schema v6 registries/secret store, file store and write ownership, auth, launcher backends |
 | [The browser UI](ui/README.md) | token bootstrap, build, CSS architecture, fine-grained components, Proposals view, P2 folder flows, Providers/MCP/Skills/Toolhost/Secrets/Retention views, tests |
 | [The gateway](gateway/README.md) | the credential sidecar, provider/MCP leases, its two build artifacts, TLS/libc notes, HTTPS smoke |
 | [Console on Windows and Kiri](docs/kiri-local.md) | `tools/limes-launcher`, Kiri socket/paths, limits |
@@ -277,7 +281,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [Architecture and contract](docs/architecture.md) | the four boundaries, control plane, five imports, a turn's flow, the meter |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed, measured, and its limits |
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove and do not |
-| [Verification](docs/verification.md) | what the **1909** shell checks, **252** Rust tests and **761** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
+| [Verification](docs/verification.md) | what the **1920** shell checks, **252** Rust tests and **771** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm experiment |
 | [Limitations](docs/limitations.md) | what is not solved, the measurement that shows it, and deliberate non-goals |
 | [Roadmap](docs/roadmap.md) | release by release, what is next, and what is refused |
@@ -291,8 +295,8 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 |---|---|
 | [Development](docs/development.md) | build loop, toolchains, repository layout, UI/CSS and CI/release workflows |
 | [AGENTS.md](AGENTS.md) | the map an AI agent reads first: layout, build commands, invariants, tests, docs rules |
-| [Release notes v0.21.2](docs/releases/v0.21.2.md) | current release (MCP Discover tools); [v0.21.1](docs/releases/v0.21.1.md) is the closure/patch release and [v0.21.0](docs/releases/v0.21.0.md) the person-registries feature release; earlier notes are in [docs/releases/](docs/releases/) (v0.18.0–v0.20.0) |
-| [ADRs](docs/adr/) | decisions 0001–0035: boundaries, console, tool plane, session files, SQLite store, local host bridge, person-managed registries and toolhost |
+| [Release notes v0.21.2](docs/releases/v0.21.2.md) | current tag (MCP Discover tools) plus a post-release-on-main section (schema v6 audit detail/API, K8s secret store, Proposals badge, secret health); [v0.21.1](docs/releases/v0.21.1.md) is the closure/patch release and [v0.21.0](docs/releases/v0.21.0.md) the person-registries feature release; earlier notes are in [docs/releases/](docs/releases/) (v0.18.0–v0.20.0) |
+| [ADRs](docs/adr/) | decisions 0001–0036: boundaries, console, tool plane, session files, SQLite store, local host bridge, person-managed registries and toolhost, audit target detail/read API (0036) |
 
 ## Licence
 

@@ -14,7 +14,7 @@ toolhost: [ADR 0035](../docs/adr/0035-person-console-registries-and-toolhost.md)
 
 Feature-complete: the API (P0/P0.1/P1a/P1b file surface, Projects, patch export and person push, Phase 1
 model-proposed tool control, and the ADR 0035 person APIs for providers, MCP servers, write-only secrets,
-Git-imported skills and the toolhost), the SQLite WAL store (schema v2/v3/v4/v5), the containerized
+Git-imported skills and the toolhost), the SQLite WAL store (schema v2/v3/v4/v5/v6), the containerized
 `setup`/`start`/`down` bootstrap with the **P2 local host bridge** and a **console-managed local
 `limes-toolhost` container**, env-driven `serve` and the golden contract. `just console*` and the console Containerfiles build this module; the image carries `git` for P1b (a
 console control-plane dependency, never an agent tool). The P2 bridge is host-side: the console only
@@ -31,11 +31,11 @@ depends on the Rust console.
 | package | owns | state |
 |---|---|---|
 | `console/src/` | executable: CLI/help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` (no `provider.key`; creates the secret dir; mounts `/config/secrets`; `down` best-effort stops the owned `limes-toolhost`), banner, listener, signals, env-driven `serve`; **P2 bridge** (`bridge.mbt`) and lifecycle | complete |
-| `console/server/` | **only package importing MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch`/`/push`, `/api/host`) and `projects.mbt` (`/api/projects`); `/mcp` (`tool.propose`) and `/api/tool-proposals`; ADR 0035 person APIs (`registries.mbt`: `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`; `GET,PUT /api/sessions/{id}/provider`); reads from launcher/`db`, streams bytes into launcher, writes no files; DB rows via `console/db`, artifact/secret/skill/toolhost work via `console/launcher/{tools,secrets,skills,toolhost}.mbt`; never calls/spawns the P2 bridge or learns a path | complete |
-| `console/core/` | config (incl. `LIMES_PERSON_LABEL`, `LIMES_CONSOLE_SECRETS_DIR`, `LIMES_TOOLHOST_*`, `LIMES_TOOL_*`; P2 `LIMES_HOST_BRIDGE_URL`/`_TOKEN` both-or-neither/loopback/64-hex validation, redacted Debug), ids, token auth, console audit (24 actions, via `console/db`), quota, retention, DB-backed provider/MCP control over DB rows + the secret store, effective control/catalog helpers | complete |
+| `console/server/` | **only package importing MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch`/`/push`, `/api/host`) and `projects.mbt` (`/api/projects`); `/mcp` (`tool.propose`), `/api/tool-proposals` and the schema-v6 audit read API `GET,HEAD /api/audit` (`audit.mbt`); ADR 0035 person APIs (`registries.mbt`: `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`; `GET,PUT /api/sessions/{id}/provider`); reads from launcher/`db`, streams bytes into launcher, writes no files; DB rows via `console/db`, artifact/secret/skill/toolhost work via `console/launcher/{tools,secrets,skills,toolhost}.mbt`; never calls/spawns the P2 bridge or learns a path | complete |
+| `console/core/` | config (incl. `LIMES_PERSON_LABEL`, `LIMES_CONSOLE_SECRETS_DIR`, `LIMES_TOOLHOST_*`, `LIMES_TOOL_*`; P2 `LIMES_HOST_BRIDGE_URL`/`_TOKEN` both-or-neither/loopback/64-hex validation, redacted Debug), ids, token auth, console audit (24 actions with optional schema-v6 `detail`, via `console/db`), quota, retention, DB-backed provider/MCP control over DB rows + the secret store, shared secret-store read validation `secrets.mbt` (id shape/no symlink/regular file/health), effective control/catalog helpers | complete |
 | `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI profiles, K8s, launch records/file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **file store** (`files.mbt`), **human files** (`human_files.mbt`), **manifest reader** (`artifact_manifest.mbt`), **P1b Git** (`git.mbt`), **Phase 1 tool artifacts** (`tools.mbt`), ADR 0035 **secret store** (`secrets.mbt`: write/read/delete `<secrets_dir>/<sec_…>`, 0600/0700), **Git-imported skills** (`skills.mbt`: clone, `SKILL.md` validation, safe copy, delete, manifest digest) and **managed local toolhost** (`toolhost.mbt`: inspect/start/stop/restart the owned `limes-toolhost` container, labels, external/unsupported modes) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
-| `console/db/` | **sixth package**: SQLite via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), schema v1–v5 + migrations, one-time legacy importer, launches/audit/file-facts/`human_files`/`artifacts`/`projects` APIs, `tools`/`tool_builds`/`capability_grants`/`control_events` (`tools.mbt`), and the ADR 0035 registry APIs (`registry.mbt`: providers, MCP servers, skills, secret metadata, toolhost); only SQLite caller; statically linked | complete |
+| `console/db/` | **sixth package**: SQLite via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), schema v1–v6 + migrations, one-time legacy importer, launches/audit/file-facts/`human_files`/`artifacts`/`projects` APIs, `tools`/`tool_builds`/`capability_grants`/`control_events` (`tools.mbt`), and the ADR 0035 registry APIs (`registry.mbt`: providers, MCP servers, skills, secret metadata, toolhost); only SQLite caller; statically linked | complete |
 | `console/tests/` | black-box 43-case harness (DB-backed: reads `console.db` for launches/audit; human files, projects, Git, push/patch are not golden cases), fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for changes; oracle modes kept) |
 
 Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden mode, and
@@ -43,7 +43,7 @@ Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests at v0.21.2: **472** (src 88, server 77, core 71, launcher 149, session 41, db 46); v0.20.0 was
+Package tests at v0.21.2: **472** (src 88, server 82, core 73, launcher 150, session 41, db 48); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -206,7 +206,7 @@ limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD
   are untouched. `setup`/`serve` are unchanged.
 - **No DB or audit work.** Grants live in bridge memory (max 64, oldest evicted; ids 32 hex; restart drops
   them); the bridge reads no `console.db`, writes no audit row and holds no console/provider token.
-  the bridge adds no migration and no audit action (`console.db` is schema v5 since ADR 0035; its 24
+  the bridge adds no migration and no audit action (`console.db` is schema v6 since ADR 0036; v5 since ADR 0035; its 24
   `console_audit` actions are unchanged by P2). Open a folder enters
   through the existing upload/create path (`attach` audit on Create; staging uploads unaudited); Save to
   folder fetches artifacts through `GET /api/sessions/{id}/artifacts/{aid}` (`artifact_download` audit) and
@@ -219,12 +219,12 @@ limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD
 
 ## Control-plane store: `console.db`
 
-Phase 1 + P1a/P1b + Phase 1 tool sedimentation + ADR 0035 person registries — **schema v5** — of
+Phase 1 + P1a/P1b + Phase 1 tool sedimentation + ADR 0035 person registries — **schema v6** — of
 [ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md),
 [ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md) and
 [ADR 0035](../docs/adr/0035-person-console-registries-and-toolhost.md) live in SQLite WAL. `console/db` (the
 sixth package) calls SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1;
-native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11) and owns schema v1–v5,
+native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11) and owns schema v1–v6,
 migrations and the legacy importer; it is statically linked into the console binary. There are no C files or
 hand-written SQLite bindings in `console/db`; `ffi.mbt` is a thin package-private helper over `@sqlite3` with
 only two libc `extern "C"` calls (`chmod` for the `0600` DB file, a no-op on Windows; `rename` for
@@ -240,18 +240,20 @@ ADR 0035 key-naming exceptions (`console/core/provider.mbt`/`mcp.mbt`, `console/
 [ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md) and
 [docs/limitations.md](../docs/limitations.md).
 
-Tables (schema `user_version = 5`):
+Tables (schema `user_version = 6`):
 
 - `meta(key, value)` — migration flags (`legacy_imported`).
 - `launches(seq, ts, session, request_id, record_json)` — append-only (triggers reject `UPDATE`/`DELETE`);
   indexes on `(session, seq)` and `(request_id, seq) WHERE request_id IS NOT NULL`. `record_json` is the exact
   launch-record JSON; `request_id` is not unique (stop copies repeat it; replay selects the newest row).
-- `console_audit(seq, ts, user, action, session, ok)` — append-only; replaces `console-audit.jsonl`; **24**
+- `console_audit(seq, ts, user, action, session, ok, detail)` — append-only; replaces `console-audit.jsonl`; **24**
   actions: launch, stop, message, `attach`, `artifact_pin`, `artifact_download`, `human_file`, `git_push`,
   `project_create`, `project_update`, `project_delete`, plus `provider_create`/`update`/`delete`,
   `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`,
-  `toolhost_start`/`stop`/`restart`; never a secret value. `secret_set` also covers an inline
-  credential written by a provider/MCP create or update; console startup auto-starting the
+  `toolhost_start`/`stop`/`restart`; never a secret value. `detail` (schema v6, ADR 0036) is a JSON object
+  target string: provider/MCP/skill/secret/toolhost names or ids (never values), `source:"discover"` for MCP
+  discovery vs `source:"api"` for manual edits; legacy/session rows carry `''`. `secret_set` also covers an
+  inline credential written by a provider/MCP create or update; console startup auto-starting the
   toolhost and host-entry `down` are not person actions and write no `toolhost_start`/`stop` row.
 - `file_sessions(session, mode)` (`files`/`empty`/`repo`), `sources(... url, ref, commit)` (uploads or one Git
   row), `human_files(id, session, name, bytes, sha256, created_at; UNIQUE(session, name))`,
@@ -292,13 +294,15 @@ returns the error and leaves the DB unmarked; new sessions never write the legac
 (restore a backup, or remove the DB and rename `.imported` files back, with the console stopped); no automatic
 down-migration.
 
-**Schema v2/v3/v4/v5 (P1a/P1b/tool sedimentation/ADR 0035).** `user_version = 2` adds `human_files` and
+**Schema v2/v3/v4/v5/v6 (P1a/P1b/tool sedimentation/ADR 0035/ADR 0036).** `user_version = 2` adds `human_files` and
 rebuilds `artifacts` so `from` also allows `declared`; `3` adds nullable `sources.url/ref/commit`, rebuilds
 `file_sessions` so `mode` also allows `repo`, and creates `projects`; `4` adds `tools`, `tool_builds`,
 `capability_grants` and `control_events`; `5` adds `providers`, `provider_sessions`, `mcp_servers`,
 `mcp_server_sessions`, `skills`, `secrets` and `toolhost` (all seven start empty; there is **no import from
-the removed file registries**). All migrations run on open inside one `BEGIN IMMEDIATE` transaction and
-preserve rows (imported sources get `NULL` Git columns). A fresh DB runs v1 → … → v5 and ends at v5; an older
+the removed file registries**); `6` adds `console_audit.detail` (`TEXT NOT NULL DEFAULT ''`, ADR 0036) and
+`GET,HEAD /api/audit` reads it. All migrations run on open inside one `BEGIN IMMEDIATE` transaction and
+preserve rows (imported sources get `NULL` Git columns; existing audit rows read `''`). A fresh DB runs
+v1 → … → v6 and ends at v6; an older
 console refuses a newer DB (no downgrade), so keep a pre-upgrade backup if the old binary may be needed. The
 legacy importer is unchanged and imports only `outputs`/`pinned` rows. `human_files` rows are in the DB on
 the console PVC while bytes are on the human channel; `projects`, Git source rows, tool records and the person
@@ -326,7 +330,7 @@ session file store. Writes stay in `console/launcher/files.mbt`, `human_files.mb
 and `git.mbt`; `console/server` streams uploads into the launcher and reads everything else; `console/core`
 config is unchanged (`FileLimits` parses the `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the
 launcher). File-facts **metadata** is in `console.db` (`file_sessions`, `sources` incl. Git columns,
-`human_files`, `artifacts`, `projects`; schema v5, `artifacts.from` may be `declared`, `mode` may be `repo`);
+`human_files`, `artifacts`, `projects`; schema v6, `artifacts.from` may be `declared`, `mode` may be `repo`);
 snapshot bytes remain files, human-file bytes and `project.md` stay on the human channel, repo seeds
 (including `.git`) stay in `workspaces/`, and the legacy JSON files are import-only.
 
@@ -433,7 +437,11 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
   success; never bytes, instructions or tokens), plus the thirteen ADR 0035 person registry actions
   (`provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`,
   `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`; session column empty except a per-session
-  provider override). An artifact download `GET` audits `artifact_download` with `ok` true/false; `HEAD`
+  provider override). Schema v6 (ADR 0036) adds a `detail` JSON object naming the target (provider/MCP/
+  skill/secret/toolhost name or id; MCP discovery `source:"discover"` vs manual `source:"api"`; never a
+  secret value), readable through `GET,HEAD /api/audit?limit=&before=` (newest first, default 100, max 500,
+  exclusive seq cursor, `{"events":[...],"next_before":...}`); there is no browser Audit view yet. An
+  artifact download `GET` audits `artifact_download` with `ok` true/false; `HEAD`
   is metadata only. `human_file` records `ok: true` on success and `ok: false` on a failed attach that reached
   the attach step (malformed body, files-off, unknown session or unreachable K8s human channel is refused
   before the attempt and not audited). `git_push` records `ok: false` for a failed push after auth/scope;
@@ -465,7 +473,8 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, with the local bridge running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote stays `null` |
 | `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | person provider registry: list/create/partial update/delete/default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref` (mutually exclusive); response `has_credential` only; a disabled provider is refused as default/override (409), its overrides are cleared, and GET reports `null`; audits `provider_*` (inline secret also `secret_set`) |
 | `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}`; `POST /api/mcp-servers/{name}/discover` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names and duplicate `artifact.name` across enabled servers refused; create/update make no network probe; **discover** runs a person-triggered bounded `initialize` → `tools/list` (JSON/SSE, `nextCursor` pages) with the stored credential and saves the tools (400 missing credential, 502 upstream, 404 unknown; failure keeps old tools); audits `mcp_server_*` and `mcp_server_update` for discovery (inline secret also `secret_set`) |
-| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` (inline credentials also audit `secret_set`; cleanup after a failed owner write audits `secret_delete`) |
+| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list plus `available`/`problem` for the value file; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target `detail` (inline credentials also audit `secret_set`; cleanup after a failed owner write audits `secret_delete`) |
+| `GET,HEAD /api/audit` | audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; `{"events":[{seq,ts,user,action,session,ok,detail}],"next_before":...}`; auth like every `/api/*` route; no browser view yet |
 | `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | managed local toolhost or external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` + `detail`); audits `toolhost_*` |
 
@@ -526,7 +535,7 @@ yet.
   `exec.jsonl`, `host.pid`/`.lock`; P1a human-file bytes under `human/<session>/files/<relpath>`
   (`0755`/`0644`; read-only `/human/files/<relpath>`; not secret); P1b `project.md` under
   `human/<session>/project.md` (`0644`, person-authored, read-only `/human/project.md`); `console.db` (+
-  `-wal`/`-shm`; schema v5 tables `launches` (optional `project_id`), `console_audit` (24 actions),
+  `-wal`/`-shm`; schema v6 tables `launches` (optional `project_id`), `console_audit` (24 actions),
   `file_sessions` (`files`/`empty`/`repo`), `sources` (uploads or one Git row with `url`/`ref`/`commit`),
   `projects`, `human_files`, `artifacts` (`from` ∈ `outputs`/`pinned`/`declared`),
   `tools`/`tool_builds`/`capability_grants`/append-only `control_events`, `providers`/`provider_sessions`,
@@ -673,7 +682,7 @@ helper whose registry file is no longer a console input. See
   `project.md` on the human channel (not prompt-injected; no live checkout; delete row only). Push is
   person-only (no force; 409s; `git_push` audit); no PR/`gh`, SSH, force, zip or model push.
 - **SQLite WAL `console.db` (Phase 1 + schema v2/v3/v4/v5, ADR 0032/0033/0035).** `console/db` (sixth
-  package, eighteen interfaces) is the only SQLite caller; schema v1–v5, migrations, importer; WAL needs local
+  package, eighteen interfaces) is the only SQLite caller; schema v1–v6, migrations, importer; WAL needs local
   POSIX FS and one writer (one replica; K8s single-node Phase 1); DB/snapshots on `limes-console-state`, human
   bytes/`project.md` on the human claim, seeds on the shared claim. Session records, usage ledger, human
   channel, seeds, remote branches, catalogs, secret values, skill bytes, config/keys and tool bytes stay

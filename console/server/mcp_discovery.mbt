@@ -169,7 +169,7 @@ fn mcp_discovery_select_response(
 /// `authorization` header gets `Bearer <token>` and any other header gets the raw token.
 /// A blank `auth_header` is a public server (any stored credential is ignored, as in the
 /// lease).
-async fn mcp_discovery_auth_headers(
+fn mcp_discovery_auth_headers(
   state : ServerState,
   row : @db.McpServerRow,
 ) -> Result[Map[@http.CaseInsensitiveString, String], (Int32, String)] {
@@ -191,7 +191,7 @@ async fn mcp_discovery_auth_headers(
         )
     }
     let value = match
-      @launcher.secret_read(state.config.secrets_dir, credential_ref) {
+      @core.secret_read_sync(state.config.secrets_dir, credential_ref) {
       Ok(text) => text.trim().to_owned()
       Err(error) =>
         return Err(
@@ -683,7 +683,10 @@ async fn discover_mcp_server_tools(
 /// `tools/list`) and save the discovered tools on success (`200 {server, discovered}`).
 /// Failures leave the row untouched; a missing credential is `400`, an upstream failure is
 /// `502`, and a bad/save error is `500`. The audit action is `mcp_server_update` (`ok`
-/// true/false), because discovery changes the server's stored tool list.
+/// true/false), because discovery changes the server's stored tool list; its schema-v6
+/// detail is `{"name":<server>,"source":"discover","tools":N}` once the probe listed N
+/// tools, or `{"name":<server>,"source":"discover"}` when the probe failed before listing
+/// (manual PUT updates record `{"name":<server>,"source":"api"}`).
 async fn handle_mcp_server_discover(
   state : ServerState,
   req : @moonback.Request,
@@ -702,7 +705,14 @@ async fn handle_mcp_server_discover(
   let tools = match discover_mcp_server_tools(state, row) {
     Ok(value) => value
     Err((status, message)) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, None),
+      )
       return Err(api_error(status, message))
     }
   }
@@ -712,7 +722,14 @@ async fn handle_mcp_server_discover(
   let latest = match @db.get_mcp_server(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, Some(tools.length())),
+      )
       return Err(
         api_error(
           404,
@@ -721,14 +738,28 @@ async fn handle_mcp_server_discover(
       )
     }
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, Some(tools.length())),
+      )
       return Err(api_error(500, "could not read the MCP server: " + error))
     }
   }
   if latest.url != row.url ||
     latest.auth_header != row.auth_header ||
     latest.credential_ref != row.credential_ref {
-    @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+    @core.record(
+      home,
+      who.user,
+      @core.ACTION_MCP_SERVER_UPDATE,
+      "",
+      false,
+      detail=audit_detail_mcp_discover(name, Some(tools.length())),
+    )
     return Err(
       api_error(
         409,
@@ -752,7 +783,14 @@ async fn handle_mcp_server_discover(
   match @db.upsert_mcp_server(home, updated) {
     Ok(_) => ()
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, Some(tools.length())),
+      )
       return Err(
         api_error(500, "could not save the discovered tools: " + error),
       )
@@ -766,11 +804,19 @@ async fn handle_mcp_server_discover(
         api_error(500, "could not read the MCP server allowlist: " + error),
       )
   }
-  let view = match mcp_server_json(updated, allowlist) {
+  let view = match
+    mcp_server_json(state.config.secrets_dir, updated, allowlist) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
-  @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", true)
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_MCP_SERVER_UPDATE,
+    "",
+    true,
+    detail=audit_detail_mcp_discover(name, Some(tools.length())),
+  )
   send_json_value(
     req,
     res,

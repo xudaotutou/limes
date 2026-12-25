@@ -278,6 +278,75 @@ else
   bad "console: deploy/console.yaml enables the session-records file-source mounts by default or no longer documents them as commented examples"
 fi
 
+# ---- console: the console secret store is a dedicated PVC, wired despite the RO root ---
+# The console owns secret values in its own store (LIMES_CONSOLE_SECRETS_DIR, one 0600 file
+# per secret outside $LIMES_HOME). With readOnlyRootFilesystem the default <home>.secrets is
+# unwritable, so the manifest must mount a dedicated RWO PVC at /config/secrets and point the
+# env at it. The manifest also documents the provider-key vs console-lease coupling: setting
+# both internal URL/token automatically enables provider leasing and ignores a configured key
+# source with a startup warning. The Kiri and Kustomize storage patches only add their own
+# env/mounts/volumes and must not override or duplicate this store.
+if grep -qF -- '- { name: LIMES_CONSOLE_SECRETS_DIR, value: "/config/secrets" }' "$CONSOLE" &&
+   grep -qF -- '- { name: console-secrets, mountPath: /config/secrets }' "$CONSOLE" &&
+   grep -qF -- 'claimName: limes-console-secrets' "$CONSOLE" &&
+   grep -qE '^[[:space:]]*name:[[:space:]]*limes-console-secrets[[:space:]]*$' "$CONSOLE" &&
+   grep -qE '^[[:space:]]*readOnlyRootFilesystem:[[:space:]]*true[[:space:]]*$' "$CONSOLE"; then
+  ok "console: secret store is a dedicated limes-console-secrets PVC at /config/secrets (LIMES_CONSOLE_SECRETS_DIR), with readOnlyRootFilesystem kept true"
+else
+  bad "console: deploy/console.yaml does not wire the dedicated limes-console-secrets PVC, /config/secrets mount and LIMES_CONSOLE_SECRETS_DIR (or dropped readOnlyRootFilesystem)"
+fi
+if awk '
+  /^[[:space:]]*initContainers:[[:space:]]*$/ { f=1; next }
+  f && /^[[:space:]]*containers:[[:space:]]*$/ { exit }
+  f { print }
+' "$CONSOLE" | grep -qF -- 'chown 1000:1000 /config/secrets' &&
+   awk '
+  /^[[:space:]]*initContainers:[[:space:]]*$/ { f=1; next }
+  f && /^[[:space:]]*containers:[[:space:]]*$/ { exit }
+  f { print }
+' "$CONSOLE" | grep -qF -- 'chmod 0700 /config/secrets' &&
+   awk '
+  /^[[:space:]]*initContainers:[[:space:]]*$/ { f=1; next }
+  f && /^[[:space:]]*containers:[[:space:]]*$/ { exit }
+  f { print }
+' "$CONSOLE" | grep -qF -- 'mountPath: /config/secrets'; then
+  ok "console: an init container owns the secret-store volume for uid 1000 (chown 1000:1000 + chmod 0700) before the non-root console starts"
+else
+  bad "console: deploy/console.yaml lacks the secret-store permission init container (PVC roots are root-owned; ensure_secrets_dir cannot chmod a foreign directory)"
+fi
+secret_pvc_block=$(awk '
+  /^[[:space:]]*name:[[:space:]]*limes-console-secrets[[:space:]]*$/ { f=1; next }
+  f && /^---[[:space:]]*$/ { exit }
+  f { print }
+' "$CONSOLE")
+if printf '%s\n' "$secret_pvc_block" | grep -qF -- 'accessModes: ["ReadWriteOnce"]' &&
+   printf '%s\n' "$secret_pvc_block" | grep -qF -- 'storage: 1Gi'; then
+  ok "console: limes-console-secrets PVC is ReadWriteOnce 1Gi (same local-path style as limes-console-state)"
+else
+  bad "console: limes-console-secrets PVC is not a ReadWriteOnce 1Gi claim"
+fi
+if grep -qE 'LIMES_CONSOLE_SECRETS_DIR|console-secrets|/config/secrets' "$K8S_CONSOLE_PATCH" "$KIRI_CONSOLE_PATCH"; then
+  bad "console: a single-node storage patch touches the console secret store (base env/mount/volume wiring must survive unchanged)"
+else
+  ok "console: the Kustomize and Kiri single-node storage patches do not override or duplicate the base console secret-store env/mount/volume"
+fi
+if grep -qF 'automatically enables provider leasing' "$CONSOLE" &&
+   grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$CONSOLE" &&
+   grep -qF 'LIMES_MCP_INTERNAL_TOKEN' "$CONSOLE" &&
+   grep -qF 'warns once' "$CONSOLE" &&
+   grep -qF 'ignored' "$CONSOLE"; then
+  ok "console: manifest documents the MCP internal URL/token -> provider-lease coupling and the ignored-key-source warning"
+else
+  bad "console: manifest does not document the MCP internal URL/token provider-lease coupling and ignored-key-source warning"
+fi
+if grep -qF '<home>.secrets' "$CONSOLE" &&
+   grep -qF 'limes-console-secrets' "$CONSOLE" &&
+   grep -qE 'Back (this PVC|the store) up together with console\.db' "$CONSOLE"; then
+  ok "console: manifest documents the unwritable default <home>.secrets and backing up the secret-store PVC with console.db"
+else
+  bad "console: manifest does not document the default <home>.secrets or backing up the secret-store PVC with console.db"
+fi
+
 # ---- the provider key has one canonical data key: provider-key ----------------------
 # The console launcher reads launcher::KEY_SECRET_FIELD (`provider-key`); the standalone Pod
 # and the templates must use the same field, so one Secret serves both.
@@ -783,6 +852,26 @@ check_rendered_pvc() { # render label name storage
   done
 }
 
+check_rendered_console_pvc() { # render label name storage access-mode
+  rf=$1; label=$2; name=$3; storage=$4; access=$5
+  doc=$(render_doc "$rf" PersistentVolumeClaim "$name")
+  if [ -z "$doc" ]; then
+    rendered_bad "kustomize rendered $label: PersistentVolumeClaim/$name is missing"
+    return 0
+  fi
+  printf '%s\n' "$doc" > "$TMP/pvc-console-$label-$name"
+  for pattern in \
+    "kind: PersistentVolumeClaim" \
+    "name: $name" \
+    "namespace: limes" \
+    "storage: $storage" \
+    "- $access"
+  do
+    grep -qF -- "$pattern" "$TMP/pvc-console-$label-$name" ||
+      rendered_bad "kustomize rendered $label: PersistentVolumeClaim/$name lacks '$pattern'"
+  done
+}
+
 check_rendered_overlay() { # render expected-api-base label
   rf=$1; expected_base=$2; label=$3
   console_doc="$TMP/console-$label.yaml"
@@ -799,6 +888,7 @@ check_rendered_overlay() { # render expected-api-base label
     "LIMES_LAUNCHER_AUDIT_PVC|limes-usage-ledger" \
     "LIMES_LAUNCHER_HUMAN_PVC|limes-human-channels" \
     "LIMES_AUDIT_FILE|/state/audit/usage.jsonl" \
+    "LIMES_CONSOLE_SECRETS_DIR|/config/secrets" \
     "LIMES_LAUNCHER_API_BASE|$expected_base" \
     "LIMES_LAUNCHER_API_STYLE|openai" \
     "LIMES_LAUNCHER_IMAGE|ghcr.io/xudaotutou/limes:edge"
@@ -823,6 +913,7 @@ check_rendered_overlay() { # render expected-api-base label
     "/state/ephemeral|session-records|ephemeral" \
     "/state/audit|usage-ledger|" \
     "/state/human|human-channels|" \
+    "/config/secrets|console-secrets|" \
     "/state|state|" \
     "/tmp|tmp|"
   do
@@ -834,6 +925,7 @@ check_rendered_overlay() { # render expected-api-base label
     "session-records|limes-session-records" \
     "usage-ledger|limes-usage-ledger" \
     "human-channels|limes-human-channels" \
+    "console-secrets|limes-console-secrets" \
     "state|limes-console-state" \
     "tmp|"
   do
@@ -847,6 +939,7 @@ check_rendered_overlay() { # render expected-api-base label
   check_rendered_pvc "$rf" "$label" limes-session-records 10Gi
   check_rendered_pvc "$rf" "$label" limes-usage-ledger 1Gi
   check_rendered_pvc "$rf" "$label" limes-human-channels 1Gi
+  check_rendered_console_pvc "$rf" "$label" limes-console-secrets 1Gi ReadWriteOnce
 }
 
 # The loader is the thing that must accept the layout: claim-free and offline when kubectl or
@@ -893,7 +986,7 @@ if [ -n "$RENDER_TOOL" ]; then
     check_rendered_overlay "$TMP/in-cluster.yaml" "http://magpie.limes.svc.cluster.local:3425/v1" in-cluster
     check_rendered_overlay "$TMP/external.yaml" "https://magpie.example.com/v1" external
     if [ "$rendered_fail" -eq 0 ]; then
-      ok "kustomize rendered: both overlays carry all three PV/PVC pairs and the console env/mounts/volumes, keeping every original env var"
+      ok "kustomize rendered: both overlays carry all three PV/PVC pairs, the console secret-store PVC/env/mount/volume and the console env/mounts/volumes, keeping every original env var"
     fi
 
     rendered_secret=$(grep -nE '^kind:[[:space:]]*Secret([[:space:]]|$)|secretGenerator|sk-[A-Za-z0-9]{8}' \
@@ -981,10 +1074,10 @@ if grep -qF 'limes-toolhost:dev' "$K8S_FLAT" &&
    grep -qF 'read-only' "$K8S_FLAT" &&
    grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$K8S_FLAT" &&
    grep -qF 'reserved' "$K8S_FLAT" &&
-   grep -qF 'schema v5' "$K8S_FLAT"; then
-  ok "k8s README: documents the toolhost image, the read-only mount, the internal URL/token pair, reserved names and schema v5"
+   grep -qF 'schema v6' "$K8S_FLAT"; then
+  ok "k8s README: documents the toolhost image, the read-only mount, the internal URL/token pair, reserved names and schema v6"
 else
-  bad "k8s README: missing the toolhost image, read-only mount, internal URL/token pair, reserved names or schema v5"
+  bad "k8s README: missing the toolhost image, read-only mount, internal URL/token pair, reserved names or schema v6"
 fi
 
 # ---- console: the local host bridge stays local-only (K8s keeps host_bridge:null) -----

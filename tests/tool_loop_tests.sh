@@ -16,7 +16,7 @@
 #   * session scope stays hidden from another session's catalog/lease; the person policy
 #     LIMES_TOOL_AUTO_GLOBAL=1 makes pure-compute tools shared;
 #   * LIMES_TOOLHOST_URL unset leaves active DB tools recorded but unserved (`served:false`);
-#     reserved MCP server names are refused by the person API; DB v5 rows/events, artifact
+#     reserved MCP server names are refused by the person API; DB v6 rows/events, artifact
 #     modes and the gateway ledger are checked. No DB in the toolhost, no secrets.
 #
 # ADR 0035: the console owns the MCP server entries and their artifact metadata in
@@ -933,7 +933,7 @@ def mode_auto(home, db, tool_id, wasm_src):
     """Pure-compute proposal auto-activated at session scope: DB rows, events, files."""
     conn = db_open(db)
     try:
-        check("auto: schema user_version is 5", conn.execute("PRAGMA user_version").fetchone()[0], 5)
+        check("auto: schema user_version is 6", conn.execute("PRAGMA user_version").fetchone()[0], 6)
         row = tool_row(conn, tool_id)
         check_true("auto: tools row exists", row is not None, "missing " + tool_id)
         if row:
@@ -1079,7 +1079,7 @@ def mode_final(home, db):
     """Whole main-console tool record: three stored tools, transitions, denied attempts."""
     conn = db_open(db)
     try:
-        check("final: schema user_version is 5", conn.execute("PRAGMA user_version").fetchone()[0], 5)
+        check("final: schema user_version is 6", conn.execute("PRAGMA user_version").fetchone()[0], 6)
         rows = conn.execute("SELECT name, status, scope, session_id FROM tools ORDER BY name").fetchall()
         check("final: tools are proposed_tool(active/session), needs_grant_tool(revoked/session), rejected_tool(rejected/session)",
               rows, [("needs_grant_tool", "revoked", "session", "session-b"),

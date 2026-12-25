@@ -4,7 +4,7 @@ package "limes/console/db"
 // Values
 pub fn activate_tool(String, String, String, String, String, String, String, Int64) -> Result[Unit, String]
 
-pub fn append_audit(String, Int64, String, String, String, Bool) -> Result[Unit, String]
+pub fn append_audit(String, Int64, String, String, String, Bool, detail? : String) -> Result[Unit, String]
 
 pub fn append_control_event(String, String, String, String?, String?, String, Int64) -> Result[Unit, String]
 
@@ -59,6 +59,8 @@ pub fn get_toolhost(String) -> Result[ToolhostRow?, String]
 pub fn insert_tool_proposal(String, ToolRow, ToolBuildRow) -> Result[Unit, String]
 
 pub fn list_active_tools(String) -> Result[Array[ToolRow], String]
+
+pub fn list_audit_events(String, Int32, Int64?) -> Result[AuditPage, String]
 
 pub fn list_control_events(String) -> Result[Array[ControlEventRow], String]
 
@@ -116,6 +118,11 @@ pub(all) struct ArtifactRow {
   created_at : Int64
 }
 
+pub(all) struct AuditPage {
+  events : Array[AuditRow]
+  has_more : Bool
+}
+
 pub(all) struct AuditRow {
   seq : Int64
   ts : Int64
@@ -123,6 +130,7 @@ pub(all) struct AuditRow {
   action : String
   session : String
   ok : Bool
+  detail : String
 }
 
 pub(all) struct CapabilityGrantRow {
@@ -139,7 +147,7 @@ pub(all) struct CapabilityGrantRow {
 pub(all) struct ControlDb {
   // private fields
 }
-pub fn ControlDb::append_audit(Self, Int64, String, String, String, Bool) -> Result[Unit, String]
+pub fn ControlDb::append_audit(Self, Int64, String, String, String, Bool, detail? : String) -> Result[Unit, String]
 pub fn ControlDb::append_launch(Self, String) -> Result[Unit, String]
 pub fn ControlDb::close(Self) -> Unit
 pub fn ControlDb::current_launch_json(Self, String) -> Result[String?, String]
@@ -156,6 +164,7 @@ pub fn ControlDb::insert_project(Self, ProjectRow) -> Result[Unit, String]
 pub fn ControlDb::launch_log_json(Self) -> Result[Array[String], String]
 pub fn ControlDb::list_artifacts(Self, String) -> Result[Array[ArtifactRow], String]
 pub fn ControlDb::list_audit(Self) -> Result[Array[AuditRow], String]
+pub fn ControlDb::list_audit_events(Self, Int32, Int64?) -> Result[AuditPage, String]
 pub fn ControlDb::list_human_files(Self, String) -> Result[Array[HumanFileRow], String]
 pub fn ControlDb::list_projects(Self) -> Result[Array[ProjectRow], String]
 pub fn ControlDb::list_sources(Self, String) -> Result[Array[SourceRow], String]

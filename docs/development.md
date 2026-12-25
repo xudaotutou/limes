@@ -94,7 +94,7 @@ backend (`moon test` prints one `Total tests` line per backend) and write to sin
 The console packages are `console/src`, `console/server`, `console/core`, `console/launcher`, `console/session` and
 `console/db` (`console/tests/` is the Python harness); only `console/server` imports MoonBack, and `console/db`
 alone calls SQLite via `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1; transitive `moonbitlang/async`, declared
-0.22.7 and resolved 0.22.11), schema v1–v5 with migrations and legacy import. P1a/P1b helpers are in
+0.22.7 and resolved 0.22.11), schema v1–v6 with migrations and legacy import. P1a/P1b helpers are in
 `console/launcher/` (`human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`); ADR 0035 adds
 `console/db/registry.mbt` (providers, MCP servers, skills, secret metadata, toolhost),
 `console/launcher/{secrets,skills,toolhost}.mbt`, `console/core` provider/MCP control over DB rows, and
@@ -230,7 +230,7 @@ recipes and suites; person guide: [mcp](mcp.md#the-tool-loop-closed) and
 [mcp](mcp.md#model-proposed-tools-adr-0033-phase-1) and
 [operations](operations.md#the-wasm-tool-loop-build-serve-register-call): `limes_control`/`tool.propose` on
 `POST /mcp` → `schemas/tool-manifest.v1.json` validation + digest/size caps (`console/launcher/tools.mbt`) →
-candidate under `<home>/tools/candidates/` → `console.db` schema v5 → active under `<home>/tools/active/<name>/` →
+candidate under `<home>/tools/candidates/` → `console.db` schema v6 → active under `<home>/tools/active/<name>/` →
 the managed local `limes-toolhost` container (`serve --tools-dir /tools`) at `/mcp/<name>`, via **Proposals**
 (`ui/src/proposals.mbt`) or `/api/tool-proposals`, with catalogs at `<home>/mcp/catalogs/<session>.json`. Person
 MCP servers are rows in `mcp_servers` + credentials in the console secret store, managed in the **MCP** view or
@@ -337,15 +337,15 @@ rules** (+14, counting `._hash` incl. `:hover`/`:focus-visible`/`:disabled` and 
 rules) and **22 media blocks** (+3: P2 520px action-fill flex, save-panel-actions width+margin, save-actions
 width). **Tests:** `styles_wbtest.mbt`, `styles_migration_wbtest.mbt` (still 6 tests; old-declaration manifest,
 helper→atom wiring, 28 P2 helper cases, purity), and `bridge_wbtest.mbt` (+11 tests) cover the CSS; `ui/test/wire.test.mjs`
-(**1,576** assertions) asserts the base layer, wired atoms per view, fake-bridge flows, the ADR 0035
+(**1,583** assertions) asserts the base layer, wired atoms per view, fake-bridge flows, the ADR 0035
 registry views, Proposals, Tools artifacts, Files and Projects, the session shell/auth/new
 form/human files (including fine-grained in-place update assertions), shared reactive
 components (`ui/src/components.mbt`), Secrets/Retention and provider-gap controls, and one
-unchanged `#luna-css`; totals **111** js tests / **1,576** wire assertions (v0.20.0: 84 / 1,297). The whole page is mounted once and updates
+unchanged `#luna-css`; totals **111** js tests / **1,583** wire assertions (v0.20.0: 84 / 1,297). The whole page is mounted once and updates
 fine-grained (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`); there is no root
 whole-page `render_to`. Architecture/migration:
 [ui/README.md](../ui/README.md#css-architecture-v0193). **Bundle tradeoff:** `build/ui/app.js` is
-**1,746,880 B** at v0.21.2 (1,423,796 B at
+**1,754,697 B** at v0.21.2 (1,423,796 B at
 v0.20.0 (+175,059 B over v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
 while `index.html` stays the 1,831 B base layer; follow-ups/measurements:
 [v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements), [v0.20.0](releases/v0.20.0.md#verification) release
@@ -463,7 +463,7 @@ console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podm
 console/db/                        sixth console package: SQLite through
                                    `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm;
                                    transitive `moonbitlang/async`, declared 0.22.7 and resolved
-                                   0.22.11), schema v1–v5 + migrations, legacy importer,
+                                   0.22.11), schema v1–v6 + migrations, legacy importer,
                                    launches/audit/file-facts/human_files/projects/Git-source APIs, the
                                    tool/build/grant/control-event APIs (`tools.mbt`) and the ADR 0035
                                    registry APIs (`registry.mbt`: providers, MCP servers, skills,

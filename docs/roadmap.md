@@ -22,26 +22,31 @@ they settled. Current track and next come first, then release history, then refu
   [v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles) ·
   [v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css) · [v0.20.0](#v0200--local-host-bridge-p2) ·
   [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost) ·
-  [v0.21.1](#v0211--person-flow-closure-patch) · [v0.21.2](#v0212--mcp-tool-discovery).
+  [v0.21.1](#v0211--person-flow-closure-patch) · [v0.21.2](#v0212--mcp-tool-discovery) ·
+  [post-v0.21.2 on main](#post-v0212-on-main--audit-detail-k8s-secrets-proposals-alerts-and-secret-health).
 - **Other tracks:** [Loops: implemented and next](#loops-implemented-and-next) ·
   [Deliberately not built](#deliberately-not-built).
 ## What is next
-**Current position (v0.21.2, 2026-12-24).** The **person/console-managed registries release
+**Current position (post-v0.21.2 on main, 2026-12-25).** The **person/console-managed registries release
 shipped** ([v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost);
 [ADR 0035](adr/0035-person-console-registries-and-toolhost.md)), the closed-loop patch
 [v0.21.1](#v0211--person-flow-closure-patch) added the pre-launch provider choice and audit
 fixes, and [v0.21.2](#v0212--mcp-tool-discovery) adds explicit **MCP Discover tools**
 (`initialize` → `tools/list`, JSON/SSE, paginated, saved to the server row): one principal
-(`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v5** with
+(`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v6** with
 providers, MCP servers, skills, secret metadata and the toolhost singleton, a console-owned
 secret store (values outside the DB; DB refs only), write-only secrets, Git-imported skills
 mounted at `/skills`, and a console-managed local `limes-toolhost` from the dedicated
 `ghcr.io/xudaotutou/limes-toolhost` image. The old operator-role files/envs
 (`LIMES_PROVIDER_CONFIG_FILE`/`LIMES_PROVIDER_SECRETS_DIR`, `LIMES_MCP_CONFIG_FILE`/
 `LIMES_MCP_SECRETS_DIR`, `provider.key` setup, local skills ConfigMap path,
-`LIMES_CONSOLE_TOKEN_USER`) are deleted without migration. **K8s toolhost lifecycle, K8s
-skill delivery and K8s secret-store/Secret wiring for the new registries were explicitly left
-out of this iteration** and are the platform follow-up.
+`LIMES_CONSOLE_TOKEN_USER`) are deleted without migration. **Post-release on main** added
+schema-v6 audit target detail + `GET,HEAD /api/audit`, the K8s `limes-console-secrets` PVC +
+lease-only provider wiring + secret-store init container, the Proposals pending badge and
+toolhost-state refresh, and secret-file health (`credential_health`/`available`/`problem`) with
+one shared read validation. **K8s toolhost lifecycle and skill delivery remain the platform
+follow-up**; skills enable/disable/update lifecycle, a browser Audit view and managed-toolhost
+idempotency state are also still open.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
   and the console registries person-managed in v0.21.0, the next main track is the
@@ -51,10 +56,11 @@ out of this iteration** and are the platform follow-up.
   inspect/backup/prune CLI and the remaining Windows/Kiri parity gaps are smaller items
   tracked beside them.
 - **K8s follow-up from v0.21.0 — a later ADR, not part of the security track.** Move the
-  console-managed `limes-toolhost` lifecycle and skill delivery onto Kubernetes, and decide
-  the K8s secret-store/Secret wiring for providers/MCP credentials (the registries already
-  live in `console.db` on the console PVC); until then K8s keeps its pre-v0.21 provider-key
-  Secret, separately applied toolhost example and skills ConfigMap shape.
+  console-managed `limes-toolhost` lifecycle and skill delivery onto Kubernetes. The
+  secret-store wiring landed post-v0.21.2 (`limes-console-secrets` PVC at `/config/secrets`,
+  init container for uid 1000) and console provider leasing works without a key Secret; the
+  pre-v0.21 provider-key Secret form still works (ignored with a warning under lease), and
+  the toolhost example/skills ConfigMap shape is unchanged until toolhost/skills move to K8s.
 - **Then — P3 connectors and object storage**; the workspace-files/executor contract comes
   later still.
 - **Frontend follow-ups — future, non-blocking.** All views — including the v0.21.0
@@ -79,7 +85,7 @@ out of this iteration** and are the platform follow-up.
 - **SQLite Phase 2/3 are trigger-based, not scheduled** — only for a cross-session
   evidence/audit query single-writer `console.db` should not carry, a multi-writer/
   multi-replica need, a tamper-evidence requirement files cannot meet, or an HA requirement.
-  Until then `console.db` stays the single-node local WAL store (now schema v5); there is no
+  Until then `console.db` stays the single-node local WAL store (now schema v6); there is no
   DB service in the local-first path.
 - **Deferred, not in the next track:** PR creation/`gh`, SSH remotes, force push, a zip bundle,
   live project checkouts, multi-repository sessions, P3 connectors/object storage, automatic
@@ -849,9 +855,9 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   (`provider_lease_tests.sh`, `mcp_console_tests.sh`, `tool_loop_tests.sh`,
   `tool_artifact_tests.sh`); the container smoke now starts with no `provider.key`, checks the
   `/config/secrets` mount, schema v5 tables, the managed `limes-toolhost` container, skills
-  mount and the person registries. Totals: **1909** shell checks, 252 Rust tests, MoonBit test
-  total **761** (116 wasm / 111 js / 534 native; console 472), UI 111 js tests / 1,576 wire
-  assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
+  mount and the person registries. Totals: **1920** shell checks, 252 Rust tests, MoonBit test
+  total **771** (116 wasm / 111 js / 534 native; console 482), UI 111 js tests / 1,583 wire
+  assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 36 ADRs;
   see [verification](verification.md) and the [v0.21.1 release notes](releases/v0.21.1.md#verification)
   ([v0.21.0 notes](releases/v0.21.0.md)).
 
@@ -881,6 +887,37 @@ schema stays v5 (no migration). See [release notes](releases/v0.21.1.md) and
 - **Verification.** Totals at the v0.21.1 tag are in its [release notes](releases/v0.21.1.md#verification);
   current totals are in [v0.21.2](#v0212--mcp-tool-discovery) below.
 
+## Post-v0.21.2 on main — audit detail, K8s secrets, Proposals alerts and secret health
+
+**2026-12-25.** On main after the [v0.21.2](#v0212--mcp-tool-discovery) tag; no new tag yet.
+Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitations.md).
+
+- **Audit target detail and read API (ADR 0036).** `console_audit.detail` (JSON object string,
+  never a secret value) names the provider/MCP/skill/secret/toolhost target; MCP discovery is
+  `source:"discover"` and manual updates `source:"api"`; `GET,HEAD /api/audit?limit=&before=`
+  returns newest-first events with `next_before`, default 100 / max 500, authenticated like
+  every `/api/*` route. Schema v5→v6 is one `ALTER TABLE`, rows preserved; older consoles
+  refuse a v6 DB. No browser Audit view yet.
+- **K8s provider lease and secret store.** `validate_k8s_settings` accepts lease-only config
+  (no key Secret required); a configured key source under lease is ignored with a startup
+  warning. `deploy/console.yaml` adds the `limes-console-secrets` RWO PVC at `/config/secrets`
+  (`LIMES_CONSOLE_SECRETS_DIR`), mounted console-only and owned/chmodded to `1000:1000` `0700`
+  by the `limes-console-secrets-perms` init container. Back it up with `console.db`. K8s
+  toolhost lifecycle/skill delivery stay out of scope.
+- **Proposals discoverability.** The sidebar **Proposals** button shows a pending count badge
+  and `aria-label` while pending proposals exist and the view is closed (the session-list poll
+  refreshes it; the proposal list is never refetched while the view is open). Opening
+  Proposals refreshes `GET /api/toolhost` before the list so `served` is current.
+- **Secret-file health and one read validation.** `GET /api/secrets` adds `available`/`problem`;
+  provider/MCP views add `credential_health`; the UI shows "set (value file missing)" and
+  "value file: missing" instead of claiming "set" after a DB-only restore. Provider/MCP leases,
+  MCP discovery and the health checks share `console/core/secrets.mbt` (id shape, no symlink,
+  regular file); errors never include a value or a path.
+- **Still open from the audit:** skills enable/disable/update lifecycle, skill import/delete
+  rollback and DB-first delete, managed-toolhost durable idempotency state, narrow
+  create/update/discovery races, a browser Audit view and filters, and real external
+  MCP/Windows/K8s runs (declared coverage gaps).
+
 ## v0.21.2 — MCP tool discovery
 
 **2026-12-24.** Release on [v0.21.1](#v0211--person-flow-closure-patch) (ADR 0035; schema
@@ -902,10 +939,10 @@ stays v5, no migration; no new environment variable). See
   session/protocol headers, pagination, SSE, JSON-RPC/401/no-credential/404 failures,
   disabled-server discovery, cross-page duplicate refusal, catalog refresh, audit);
   `console/server/mcp_discovery_wbtest.mbt` pins response/error/page parsing; wire tests cover
-  the card button, refusal, in-place update and no list reload. Totals: **1909** shell checks,
-  **252** Rust tests, **761** MoonBit tests, **111** UI js tests / **1,576** wire assertions,
-  **125** Node tests, golden 43/43 (all candidate-recorded; strict green), **35** ADRs;
-  `build/ui/app.js` **1,746,880 B**; CI/release green for main and the v0.21.2 tag.
+  the card button, refusal, in-place update and no list reload. Totals: **1920** shell checks,
+  **252** Rust tests, **771** MoonBit tests, **111** UI js tests / **1,583** wire assertions,
+  **125** Node tests, golden 43/43 (all candidate-recorded; strict green), **36** ADRs;
+  `build/ui/app.js` **1,754,697 B**; CI/release green for main and the v0.21.2 tag.
   Test hardening: the server whitebox test request timeout moved from 5 s to 15 s after a
   loaded CI run timed out three `tool_control_wbtest` MCP requests (rerun and release verify
   passed).

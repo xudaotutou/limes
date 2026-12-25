@@ -30,7 +30,7 @@
 #
 # State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
-#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v5:
+#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v6:
 #                            launches (append-only launch records; its `owner` field is the
 #                            single person attribution, ownerless CLI sessions show null),
 #                            console_audit (who asked for what), file_facts metadata
@@ -75,9 +75,9 @@
 #   PVC, never on the shared RWX/NFS claim; the install is single-node only (multi-node/HA is
 #   Phase 2/Postgres). Back it up with sqlite3 ".backup" or "VACUUM INTO" (or stop the console
 #   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots,
-#   the tools/ candidates+active artifacts and the human-channels host directory (human
-#   messages and files, and the secret store outside the home); never copy only console.db
-#   while the console runs. A v1/v2/v3/v4 database migrates to v5 automatically on first
+#   the tools/ candidates+active artifacts, the human-channels host directory (human
+#   messages and files) and the console secret store on its own limes-console-secrets PVC
+#   (`/config/secrets`; see below); never copy only console.db while the console runs. A v1/v2/v3/v4 database migrates to v6 automatically on first
 #   open (v5 adds the seven registry tables empty, with no v4 file-registry import; v4 adds
 #   tools/tool_builds/capability_grants/control_events; v2 adds human_files and
 #   artifacts.from='declared'; v3 adds Git columns, mode='repo' and projects); an older
@@ -183,7 +183,7 @@
 #   A model can propose a validated Wasm tool from its session work copy through the
 #   `limes_control` MCP server (`tool.propose`, served by this console at POST /mcp; the
 #   gateway adds x-limes-session-id only for that control lease). The console validates the
-#   manifest/digest, stores the proposal in console.db (schema v5; the tool-sedimentation
+#   manifest/digest, stores the proposal in console.db (schema v6; the tool-sedimentation
 #   rows are tools, tool_builds, capability_grants, control_events) and keeps the candidate
 #   under /state/tools/candidates/<tl_id>/; nothing is auto-captured from ordinary commands.
 #
@@ -210,8 +210,10 @@
 #     (LIMES_TOOL_PROPOSALS, default on) AND the console knows its own internal URL
 #     (LIMES_LAUNCHER_MCP_INTERNAL_URL, e.g. http://limes-console:18991) with a service token
 #     (LIMES_MCP_INTERNAL_TOKEN, from a Secret). Set both on K8s to use proposals; the
-#     same pair is what the gateway uses for MCP/provider leases. LIMES_TOOL_PROPOSALS=0
-#     disables proposals and limes_control while existing active DB tools still serve.
+#     same pair is what the gateway uses for MCP/provider leases. Setting both also enables
+#     console provider leasing automatically (see "The provider key" above), so a configured
+#     provider-key source is then ignored. LIMES_TOOL_PROPOSALS=0 disables proposals and
+#     limes_control while existing active DB tools still serve.
 #   * On K8s the toolhost stays a separately applied Deployment/Pod (not installed by this
 #     manifest; K8s toolhost management is out of scope this iteration, ADR 0035). The
 #     dedicated image is released as `ghcr.io/xudaotutou/limes-toolhost`; the example still
@@ -226,14 +228,12 @@
 #   * Candidate/active artifacts are host-owned under the console's state PVC and never
 #     carry secrets; manifests are digest-bound and kept as proposed.
 #
-# The provider key
-#   K8s provider wiring is unchanged in this iteration (ADR 0035): the local/socket console
-#   manages providers and secrets in console.db and its console-owned secret store and leases
-#   credentials to each session gateway, so it needs no provider.key; this manifest keeps its
-#   prior Secret shape until a later update. Session Pods get the key from the Secret named
-#   by LIMES_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the session gateway
-#   container's environment — the kubelet resolves it, not the console, so this Role grants no
-#   access to Secrets. Create it before applying this manifest, in the same namespace:
+# The provider key, console provider leasing and the console secret store
+#   Two wiring modes exist. The default manifest below uses the pre-v0.21 provider-key
+#   Secret: Session Pods get the key from the Secret named by LIMES_LAUNCHER_KEY_SECRET,
+#   referenced as a `secretKeyRef` in the session gateway container's environment — the
+#   kubelet resolves it, not the console, so this Role grants no access to Secrets. Create
+#   it before applying this manifest, in the same namespace:
 #
 #     kubectl --context <context> -n limes create secret generic limes-credentials \
 #       --from-file=provider-key=/secure/limes-provider-key
@@ -243,6 +243,30 @@
 #   contents into the Pod spec it sends on kubectl's stdin, at the cost of the key living in
 #   the Pod object until the Pod is deleted. The Secret reference is the recommended mode —
 #   this manifest never contains a key.
+#
+#   Console provider leasing (ADR 0035) is the second mode: the console owns providers and
+#   credentials in console.db and the console secret store, and leases one provider to each
+#   session gateway. Coupling: setting BOTH LIMES_LAUNCHER_MCP_INTERNAL_URL and
+#   LIMES_MCP_INTERNAL_TOKEN (the pair needed for the limes_control server and MCP leases
+#   below) automatically enables provider leasing, even without
+#   LIMES_LAUNCHER_PROVIDER_LEASE=1. In lease mode the gateway receives no provider key or
+#   API base and leases from the console instead. If a key source is still configured while
+#   leasing is on (for example the default limes-credentials Secret below), startup still
+#   succeeds but warns once on stderr that LIMES_LAUNCHER_KEY_SECRET /
+#   LIMES_PROVIDER_KEY_FILE are ignored — remove the stale source so an old Secret cannot
+#   mislead. This manifest leaves the internal URL/token pair commented out, so the default
+#   stays in provider-key mode; set both (and create the limes-mcp-internal Secret) to switch
+#   to console leasing, then configure providers in the UI/API. No provider-key Secret is
+#   then needed.
+#
+#   The console secret store is a dedicated PVC (`limes-console-secrets`, mounted at
+#   `/config/secrets`; see the PVC and env below): one 0600 file per secret, outside
+#   $LIMES_HOME and outside the state snapshot boundary. console.db holds secret metadata
+#   only, never values, and no session Pod mounts the store. Without this PVC the read-only
+#   root filesystem would make the default store (`<home>.secrets`, i.e. /state.secrets
+#   outside the /state volume) unwritable and POST /api/secrets / inline credentials would
+#   fail. Back the store up together with console.db: a DB restored without it leaves
+#   providers and MCP servers without their credentials.
 #
 # The console image
 #   deploy/container/Containerfile.console: the static MoonBit console binary
@@ -258,12 +282,13 @@
 #
 # What is deliberately single-replica
 #   The launch record, console audit log, file-facts metadata, human_files, projects and the
-#   ADR 0035 registry rows live in $LIMES_HOME/console.db (SQLite WAL, schema v5) on the
-#   console's own RWO volume. Two
+#   ADR 0035 registry rows live in $LIMES_HOME/console.db (SQLite WAL, schema v6) on the
+#   console's own RWO volume; the secret values live in the console secret store on its own
+#   limes-console-secrets RWO PVC. Two
 #   consoles would each believe they own
-#   different sessions, and SQLite WAL needs a local POSIX filesystem (not NFS/RWX). This
-#   Deployment therefore runs one replica with a ReadWriteOnce volume. Scaling out needs the
-#   Phase 2 store (Postgres); HA is not part of Phase 1.
+#   different sessions and secret values, and SQLite WAL needs a local POSIX filesystem (not
+#   NFS/RWX). This Deployment therefore runs one replica with ReadWriteOnce volumes. Scaling
+#   out needs the Phase 2 store (Postgres); HA is not part of Phase 1.
 #
 # Verify without a cluster: kubeconform -strict deploy/console.yaml
 ---
@@ -308,7 +333,7 @@ roleRef:
 # No Secret object is defined in this manifest: create limes-console-token before applying it
 # (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
-# The console's own state: console.db (+ transient -wal/-shm), schema v5, for launches (the
+# The console's own state: console.db (+ transient -wal/-shm), schema v6, for launches (the
 # evidence a DELETE needs, and the authority for a session's owner), console audit (who asked
 # for what), file-facts metadata, human_files, projects, the tool-sedimentation rows
 # (tools, tool_builds, capability_grants, control_events) and the ADR 0035 person-managed
@@ -324,11 +349,12 @@ roleRef:
 # files, inbox messages and project.md live on the human-channels host directory; repo seeds
 # (workspaces/<id>, incl. .git) live on the session-records claim; none of those are on this
 # PVC. Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
-# imported once and renamed .imported. A v1/v2/v3/v4 database migrates to v5 on first open;
+# imported once and renamed .imported. A v1/v2/v3/v4 database migrates to v6 on first open;
 # an older console refuses a newer schema, so back up before upgrading/downgrading. SQLite WAL needs a
 # local POSIX filesystem: keep console.db on this PVC, not on the shared RWX claim; back it up
 # with .backup/VACUUM INTO (or a consistent DB+WAL/SHM copy) together with the files/
-# snapshots and the human-channels host directory.
+# snapshots, the human-channels host directory and the console secret store
+# (limes-console-secrets, below).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -341,6 +367,29 @@ spec:
   resources:
     requests:
       # console.db plus artifact snapshots under files/<session>/artifacts/ grow here.
+      storage: 1Gi
+---
+# The console-owned secret store (ADR 0035): one 0600 file per secret under
+# LIMES_CONSOLE_SECRETS_DIR=/config/secrets, outside $LIMES_HOME and outside every session
+# Pod, on its own ReadWriteOnce local-path claim (same single-replica POSIX rule as
+# limes-console-state). console.db keeps secret metadata only, never values; the console
+# creates and enforces the 0700 directory. The read-only root filesystem makes the default
+# <home>.secrets unwritable, so this mount is what lets POST /api/secrets and inline
+# credentials work on K8s. Back this PVC up together with console.db and the files/
+# snapshots: a DB restored without the store leaves providers and MCP servers lacking
+# credentials. Multi-node/HA needs the Phase 3 Postgres store; do not share this claim
+# between replicas.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-console-secrets
+  namespace: limes
+spec:
+  # ReadWriteOnce local-path, like the state PVC: single replica only.
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      # Secret values are small; 1Gi matches the state claim's single-node style.
       storage: 1Gi
 ---
 apiVersion: apps/v1
@@ -372,6 +421,31 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      # The console runs as uid 1000, while a freshly provisioned PVC is owned by root; the
+      # secret store directory must end up 0700 owned by the console uid (ensure_secrets_dir
+      # enforces 0700, and chmod by a non-owner fails). This init container owns the mount for
+      # that one step (root + CHOWN/FOWNER/DAC_OVERRIDE only; no console code or secret runs
+      # here). On clusters that forbid a root init container, provide a pre-owned volume or
+      # relax Pod Security for this namespace.
+      initContainers:
+        - name: console-secrets-perms
+          image: ghcr.io/xudaotutou/limes-console:edge
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - chown 1000:1000 /config/secrets && chmod 0700 /config/secrets
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+          volumeMounts:
+            - { name: console-secrets, mountPath: /config/secrets }
       containers:
         - name: console
           # Published by release.yml as ghcr.io/<repo>-console; `just console-image` builds
@@ -410,6 +484,12 @@ spec:
             # console.db (launches, audit, file facts) and files/ snapshots live here. The
             # sessions themselves live in their Pods.
             - { name: LIMES_HOME, value: "/state" }
+            # The console-owned secret store: one 0600 file per secret, outside /state and
+            # never mounted into a session Pod. It comes from the limes-console-secrets PVC
+            # below; with readOnlyRootFilesystem true the default <home>.secrets would be
+            # unwritable and POST /api/secrets / inline credentials would fail. Back it up
+            # with console.db (console.db holds metadata only).
+            - { name: LIMES_CONSOLE_SECRETS_DIR, value: "/config/secrets" }
             - { name: LIMES_UI_DIST, value: "/ui" }
             # kubectl resolves its in-cluster config from the ServiceAccount token; HOME is
             # only here because the root filesystem is read-only.
@@ -426,7 +506,9 @@ spec:
             # copied into every session gateway container as LIMES_API_BASE / LIMES_API_STYLE;
             # the agent still talks to its own gateway on http://127.0.0.1:18990/v1. Both are
             # unset by default and passed through verbatim: unset leaves the image's gateway
-            # default (the console invents no URL or style).
+            # default (the console invents no URL or style). Under console provider leasing
+            # (the internal URL/token pair below) the gateway gets neither LIMES_API_BASE nor
+            # LIMES_API_STYLE: the lease supplies the provider's base URL and wire style.
             #   - in-cluster Magpie: its Service DNS, e.g.
             #       http://magpie.<namespace>.svc.cluster.local:<port>/v1
             #     (or http://magpie:<port>/v1 from a Pod in the same namespace)
@@ -437,8 +519,11 @@ spec:
             # API style for that endpoint: openai | anthropic | auto (lower-case exactly);
             # unset leaves the gateway's own default.
             # - { name: LIMES_LAUNCHER_API_STYLE, value: "openai" }
-            # The key: a Secret reference, so the console never reads it. Create the Secret
-            # first (see the header), or use LIMES_PROVIDER_KEY_FILE with a mounted file.
+            # The provider key: a Secret reference, so the console never reads it. Create the
+            # Secret first (see the header), or use LIMES_PROVIDER_KEY_FILE with a mounted
+            # file. Setting BOTH LIMES_LAUNCHER_MCP_INTERNAL_URL and LIMES_MCP_INTERNAL_TOKEN
+            # below switches to console provider leasing, in which case this key source is
+            # ignored (startup warns once) and session gateways lease from the console.
             - { name: LIMES_LAUNCHER_KEY_SECRET, value: "limes-credentials" }
             - { name: LIMES_LAUNCHER_IMAGE, value: "ghcr.io/xudaotutou/limes:edge" }
             - { name: LIMES_LAUNCHER_PULL_POLICY, value: "IfNotPresent" }
@@ -480,7 +565,10 @@ spec:
             # The control server (limes_control/tool.propose) needs the console's internal
             # URL and the service token the gateways use for MCP/provider leases. The token
             # is a Secret created out of band (never inline here); the same pair is required
-            # for the gateway lease path.
+            # for the gateway lease path. Setting BOTH also enables console provider leasing
+            # automatically (see "The provider key" in the header): while the default
+            # LIMES_LAUNCHER_KEY_SECRET above is still configured, startup warns once that the
+            # key source is ignored, and gateways lease providers from the console instead.
             # - { name: LIMES_LAUNCHER_MCP_INTERNAL_URL, value: "http://limes-console:18991" }
             # - name: LIMES_MCP_INTERNAL_TOKEN
             #   valueFrom:
@@ -513,6 +601,10 @@ spec:
             limits: { cpu: "500m", memory: "256Mi" }
           volumeMounts:
             - { name: state, mountPath: /state }
+            # The console-owned secret store (LIMES_CONSOLE_SECRETS_DIR): read-write, console
+            # container only, outside /state and never in a session Pod. One 0600 file per
+            # secret; console.db holds metadata only. Back it up with console.db.
+            - { name: console-secrets, mountPath: /config/secrets }
             # Optional file sources: mount the shared session-records claim's workspaces/ and
             # ephemeral/ subdirectories at the matching /state paths and set
             # LIMES_LAUNCHER_STATE_PVC above. The console then writes the seed the session
@@ -542,6 +634,14 @@ spec:
         - name: state
           persistentVolumeClaim:
             claimName: limes-console-state
+        # The console-owned secret store (LIMES_CONSOLE_SECRETS_DIR=/config/secrets): a second
+        # ReadWriteOnce PVC beside the state volume, holding one 0600 file per secret and
+        # never mounted into a session Pod. Keep it on a local POSIX volume and back it up
+        # together with console.db; a DB restored without it leaves providers/MCP servers
+        # without credentials. Same single-replica rule as limes-console-state.
+        - name: console-secrets
+          persistentVolumeClaim:
+            claimName: limes-console-secrets
         # Optional file-source claim (see the /state/workspaces and /state/ephemeral mounts
         # and LIMES_LAUNCHER_STATE_PVC above). It must be the same claim the variable names;
         # the Kustomize overlays and the Kiri single-node patch mount it at /state/sessions,

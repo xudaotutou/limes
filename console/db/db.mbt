@@ -1,5 +1,5 @@
 ///|
-/// The console's SQLite control-plane store (`<home>/console.db`, schema v3).
+/// The console's SQLite control-plane store (`<home>/console.db`, schema v6).
 ///
 /// Phase 1 moved the structured control-plane evidence out of loose JSON/JSONL files:
 /// launch records (including stop-marked copies), the console audit trail, and the host
@@ -7,7 +7,9 @@
 /// `human_files` (files a person attaches to a running session's human channel) and widened
 /// `artifacts.from` to admit `declared` (model-declared `outputs/artifacts.json` snapshots).
 /// P1b (schema v3) adds the Git source columns (`sources.url/ref/commit`), the `repo`
-/// file-session mode, and `projects` (persistent repository/instructions records).
+/// file-session mode, and `projects` (persistent repository/instructions records). Schema v4
+/// adds tool sedimentation; v5 adds the ADR 0035 person registries; v6 adds
+/// `console_audit.detail`, the JSON object identifying what a registry action targeted.
 /// Artifact snapshot bytes, repo seeds, session records, the gateway usage ledger,
 /// config/keys and MCP files stay files. See ADR 0032 and the P1a/P1b contracts.
 ///
@@ -129,8 +131,8 @@ fn open_raw(path : String) -> Result[@sqlite3.Connection, String] {
 ///|
 /// Open (creating if needed) the control-plane database at `<home>/console.db`: create
 /// `<home>` recursively, verify WAL is actually active, migrate the schema to the current
-/// version (v3; a fresh DB runs v1→v2→v3, a v2 DB runs only v2→v3, a v1 DB runs v2 then
-/// v3), and run the one-time legacy import. Any failure closes the handle and returns a
+/// version (v6; a fresh DB runs v1→v2→v3→v4→v5→v6, and an older DB runs only the remaining
+/// steps), and run the one-time legacy import. Any failure closes the handle and returns a
 /// clear error.
 pub fn open_control_db(home : String) -> Result[ControlDb, String] {
   match ensure_dir_all(home) {
@@ -228,16 +230,18 @@ fn insert_audit_row(
   action : String,
   session : String,
   ok : Bool,
+  detail : String,
 ) -> Result[Unit, String] {
   run_write(
     handle,
-    "INSERT INTO console_audit(ts, user, action, session, ok) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO console_audit(ts, user, action, session, ok, detail) VALUES (?, ?, ?, ?, ?, ?)",
     [
       Bind::Int(ts),
       Bind::Text(user),
       Bind::Text(action),
       Bind::Text(session),
       Bind::Int(if ok { 1L } else { 0L }),
+      Bind::Text(detail),
     ],
   )
 }
@@ -528,7 +532,8 @@ pub fn ControlDb::launch_log_json(
 // --- console audit ----------------------------------------------------------------------
 
 ///|
-/// One row of the console's own append-only audit trail.
+/// One row of the console's own append-only audit trail. `detail` is the JSON object string
+/// written for a registry action (schema v6), or `""` for legacy/other rows.
 pub(all) struct AuditRow {
   seq : Int64
   ts : Int64
@@ -536,10 +541,20 @@ pub(all) struct AuditRow {
   action : String
   session : String
   ok : Bool
+  detail : String
 }
 
 ///|
-/// Append one audit row (`ts` Unix seconds; `ok` is stored as 1/0).
+/// One newest-first page of `console_audit` rows: `events` in `seq DESC` order and
+/// `has_more` true when at least one older row exists past the page.
+pub(all) struct AuditPage {
+  events : Array[AuditRow]
+  has_more : Bool
+}
+
+///|
+/// Append one audit row (`ts` Unix seconds; `ok` is stored as 1/0; `detail` is the optional
+/// JSON object string identifying the target, default `""` for legacy/session rows).
 pub fn ControlDb::append_audit(
   self : ControlDb,
   ts : Int64,
@@ -547,10 +562,25 @@ pub fn ControlDb::append_audit(
   action : String,
   session : String,
   ok : Bool,
+  detail~ : String = "",
 ) -> Result[Unit, String] {
-  match insert_audit_row(self.handle, ts, user, action, session, ok) {
+  match insert_audit_row(self.handle, ts, user, action, session, ok, detail) {
     Err(error) => Err("could not append the audit record: " + error)
     Ok(_) => Ok(())
+  }
+}
+
+///|
+/// Build an `AuditRow` from the seven selected `console_audit` columns.
+fn audit_row_from_stmt(stmt : Stmt) -> AuditRow {
+  {
+    seq: column_int64(stmt, 0),
+    ts: column_int64(stmt, 1),
+    user: column_text(stmt, 2),
+    action: column_text(stmt, 3),
+    session: column_text(stmt, 4),
+    ok: column_int64(stmt, 5) != 0,
+    detail: column_text(stmt, 6),
   }
 }
 
@@ -562,7 +592,7 @@ pub fn ControlDb::list_audit(
   let stmt = match
     prepare_stmt(
       self.handle,
-      "SELECT seq, ts, user, action, session, ok FROM console_audit ORDER BY seq ASC",
+      "SELECT seq, ts, user, action, session, ok, detail FROM console_audit ORDER BY seq ASC",
     ) {
     Ok(value) => value
     Err(error) => return Err("could not read the audit records: " + error)
@@ -571,22 +601,65 @@ pub fn ControlDb::list_audit(
   let rows : Array[AuditRow] = []
   while true {
     match step_stmt(stmt) {
-      Ok(true) => {
-        let row : AuditRow = {
-          seq: column_int64(stmt, 0),
-          ts: column_int64(stmt, 1),
-          user: column_text(stmt, 2),
-          action: column_text(stmt, 3),
-          session: column_text(stmt, 4),
-          ok: column_int64(stmt, 5) != 0,
-        }
-        rows.push(row)
-      }
+      Ok(true) => rows.push(audit_row_from_stmt(stmt))
       Ok(false) => break
       Err(error) => return Err("could not read the audit records: " + error)
     }
   }
   Ok(rows)
+}
+
+///|
+/// One newest-first page of audit rows (`seq DESC`): at most `limit` rows, and when `before`
+/// is `Some(seq)` only rows with `seq < before` (exclusive cursor). The query fetches
+/// `limit + 1` rows so `has_more` is exact rather than inferred from a full page. `limit`
+/// must be positive; the server validates/clamps the HTTP `limit` query parameter first.
+pub fn ControlDb::list_audit_events(
+  self : ControlDb,
+  limit : Int32,
+  before : Int64?,
+) -> Result[AuditPage, String] {
+  if limit <= 0 {
+    return Err("could not read the audit records: limit must be positive")
+  }
+  let fetch = (limit + 1).to_int64()
+  let stmt = match
+    prepare_stmt(
+      self.handle,
+      match before {
+        Some(_) =>
+          "SELECT seq, ts, user, action, session, ok, detail FROM console_audit WHERE seq < ? ORDER BY seq DESC LIMIT ?"
+        None =>
+          "SELECT seq, ts, user, action, session, ok, detail FROM console_audit ORDER BY seq DESC LIMIT ?"
+      },
+    ) {
+    Ok(value) => value
+    Err(error) => return Err("could not read the audit records: " + error)
+  }
+  defer finalize_stmt(stmt)
+  let binds : Array[Bind] = match before {
+    Some(seq) => [Bind::Int(seq), Bind::Int(fetch)]
+    None => [Bind::Int(fetch)]
+  }
+  match bind_stmt(stmt, binds) {
+    Err(error) => return Err("could not read the audit records: " + error)
+    Ok(_) => ()
+  }
+  let rows : Array[AuditRow] = []
+  while true {
+    match step_stmt(stmt) {
+      Ok(true) => rows.push(audit_row_from_stmt(stmt))
+      Ok(false) => break
+      Err(error) => return Err("could not read the audit records: " + error)
+    }
+  }
+  let has_more = rows.length() > limit
+  let events : Array[AuditRow] = []
+  let keep = if has_more { limit } else { rows.length() }
+  for index in 0..<keep {
+    events.push(rows[index])
+  }
+  Ok({ events, has_more, })
 }
 
 // --- host file facts: file_sessions, sources, artifacts --------------------------------
@@ -1256,12 +1329,29 @@ pub fn append_audit(
   action : String,
   session : String,
   ok : Bool,
+  detail~ : String = "",
 ) -> Result[Unit, String] {
   let db = match open_control_db(home) {
     Ok(value) => value
     Err(error) => return Err("could not append the audit record: " + error)
   }
-  let result = db.append_audit(ts, user, action, session, ok)
+  let result = db.append_audit(ts, user, action, session, ok, detail~)
+  db.close()
+  result
+}
+
+///|
+/// One newest-first page of audit rows from `<home>/console.db` and close it again.
+pub fn list_audit_events(
+  home : String,
+  limit : Int32,
+  before : Int64?,
+) -> Result[AuditPage, String] {
+  let db = match open_control_db(home) {
+    Ok(value) => value
+    Err(error) => return Err("could not read the audit records: " + error)
+  }
+  let result = db.list_audit_events(limit, before)
   db.close()
   result
 }

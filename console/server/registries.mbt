@@ -400,6 +400,7 @@ async fn registry_resolve_credential(
             @core.ACTION_SECRET_SET,
             "",
             true,
+            detail=audit_detail_secret(id, kind, label),
           )
           Ok({ ref: Some(id), created_id: Some(id), })
         }
@@ -418,6 +419,7 @@ async fn registry_resolve_credential(
             @core.ACTION_SECRET_SET,
             "",
             false,
+            detail=audit_detail_secret(id, kind, label),
           )
           Err(api_error(500, "could not store the secret metadata: " + error))
         }
@@ -435,7 +437,11 @@ async fn registry_cleanup_created_secret(
 ) -> Unit {
   match created_id {
     None => ()
-    Some(id) =>
+    Some(id) => {
+      let detail = match @db.get_secret(state.config.home, id) {
+        Ok(Some(row)) => audit_detail_secret(row.id, row.kind, row.label)
+        _ => audit_detail_secret_id(id)
+      }
       match @db.delete_secret(state.config.home, id) {
         Ok(true) => {
           match @launcher.secret_delete(state.config.secrets_dir, id) {
@@ -452,6 +458,7 @@ async fn registry_cleanup_created_secret(
             @core.ACTION_SECRET_DELETE,
             "",
             true,
+            detail~,
           )
         }
         Ok(false) => ()
@@ -466,16 +473,31 @@ async fn registry_cleanup_created_secret(
             @core.ACTION_SECRET_DELETE,
             "",
             false,
+            detail~,
           )
         }
       }
+    }
   }
 }
 
 // --- views ------------------------------------------------------------------------------
 
 ///|
-fn provider_json(row : @db.ProviderRow) -> @json.Json {
+/// Whether a `credential_ref` still has a usable value file: `none` when no ref is set,
+/// otherwise `ok`/`missing`/`symlink`/`not-regular`/`invalid-id`/`no-dir` from the shared
+/// secret-store check. Lets the UI show "credential set" without lying after a DB-only
+/// restore; never exposes the value or path.
+fn credential_health(secrets_dir : String, ref : String?) -> String {
+  match ref {
+    Some(id) if id.trim().length() > 0 =>
+      @core.secret_health(secrets_dir, id.trim().to_owned())
+    _ => "none"
+  }
+}
+
+///|
+fn provider_json(secrets_dir : String, row : @db.ProviderRow) -> @json.Json {
   let has_credential = match row.credential_ref {
     Some(_) => true
     None => false
@@ -487,6 +509,9 @@ fn provider_json(row : @db.ProviderRow) -> @json.Json {
     "api_tags": registry_tags_json(row.api_tags_json),
     "anthropic_version": json_opt_string(row.anthropic_version),
     "has_credential": Json::boolean(has_credential),
+    "credential_health": Json::string(
+      credential_health(secrets_dir, row.credential_ref),
+    ),
     "is_default": Json::boolean(row.is_default),
     "enabled": Json::boolean(row.enabled),
     "created_at": json_int64(row.created_at),
@@ -505,6 +530,7 @@ fn server_name_list_json(sessions : Array[String]) -> @json.Json {
 
 ///|
 fn mcp_server_json(
+  secrets_dir : String,
   row : @db.McpServerRow,
   allowlist : Array[String],
 ) -> Result[@json.Json, String] {
@@ -543,6 +569,9 @@ fn mcp_server_json(
       "url": Json::string(row.url),
       "auth_header": Json::string(row.auth_header),
       "has_credential": Json::boolean(has_credential),
+      "credential_health": Json::string(
+        credential_health(secrets_dir, row.credential_ref),
+      ),
       "tools": Json::array(tools),
       "artifact": artifact,
       "enabled": Json::boolean(row.enabled),
@@ -570,12 +599,15 @@ fn skill_json(row : @db.SkillRow) -> @json.Json {
 }
 
 ///|
-fn secret_json(row : @db.SecretRow) -> @json.Json {
+fn secret_json(secrets_dir : String, row : @db.SecretRow) -> @json.Json {
+  let health = @core.secret_health(secrets_dir, row.id)
   Json::object({
     "id": Json::string(row.id),
     "kind": Json::string(row.kind),
     "label": Json::string(row.label),
     "fingerprint": Json::string(row.fingerprint),
+    "available": Json::boolean(health == "ok"),
+    "problem": Json::string(if health == "ok" { "" } else { health }),
     "created_at": json_int64(row.created_at),
     "updated_at": json_int64(row.updated_at),
   })
@@ -614,7 +646,7 @@ async fn handle_providers_list(
     if row.is_default {
       default = Some(row.name)
     }
-    items.push(provider_json(row))
+    items.push(provider_json(state.config.secrets_dir, row))
   }
   send_json_value(
     req,
@@ -797,7 +829,14 @@ async fn handle_provider_create(
   }
   for row in existing {
     if row.name == name {
-      @core.record(home, who.user, @core.ACTION_PROVIDER_CREATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(
         api_error(409, "provider " + rust_quote(name) + " already exists"),
       )
@@ -852,7 +891,14 @@ async fn handle_provider_create(
     Ok(value) => value
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
-      @core.record(home, who.user, @core.ACTION_PROVIDER_CREATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(api_error(500, "could not create the provider: " + error))
     }
   }
@@ -869,12 +915,21 @@ async fn handle_provider_create(
     _ => saved
   }
   let _ = reload_provider_control(state)
-  @core.record(home, who.user, @core.ACTION_PROVIDER_CREATE, "", true)
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_PROVIDER_CREATE,
+    "",
+    true,
+    detail=audit_detail_name(name),
+  )
   send_json_value(
     req,
     res,
     201,
-    Json::object({ "provider": provider_json(final_row) }),
+    Json::object({
+      "provider": provider_json(state.config.secrets_dir, final_row),
+    }),
   )
   Ok(())
 }
@@ -901,7 +956,14 @@ async fn handle_provider_update(
   let existing = match @db.get_provider(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
-      @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(api_error(404, "no provider named " + rust_quote(name)))
     }
     Err(error) =>
@@ -983,7 +1045,14 @@ async fn handle_provider_update(
     Ok(_) => ()
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
-      @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(api_error(500, "could not update the provider: " + error))
     }
   }
@@ -994,7 +1063,14 @@ async fn handle_provider_update(
     match @db.clear_provider_sessions_for(home, name) {
       Ok(_) => ()
       Err(error) => {
-        @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", false)
+        @core.record(
+          home,
+          who.user,
+          @core.ACTION_PROVIDER_UPDATE,
+          "",
+          false,
+          detail=audit_detail_name(name),
+        )
         return Err(
           api_error(
             500,
@@ -1025,12 +1101,21 @@ async fn handle_provider_update(
       return Err(api_error(500, "could not read provider: " + error))
   }
   let _ = reload_provider_control(state)
-  @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", true)
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_PROVIDER_UPDATE,
+    "",
+    true,
+    detail=audit_detail_name(name),
+  )
   send_json_value(
     req,
     res,
     200,
-    Json::object({ "provider": provider_json(final_row) }),
+    Json::object({
+      "provider": provider_json(state.config.secrets_dir, final_row),
+    }),
   )
   Ok(())
 }
@@ -1059,16 +1144,37 @@ async fn handle_provider_delete(
   match @db.delete_provider(home, name, now) {
     Ok(true) => {
       let _ = reload_provider_control(state)
-      @core.record(home, who.user, @core.ACTION_PROVIDER_DELETE, "", true)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_DELETE,
+        "",
+        true,
+        detail=audit_detail_name(name),
+      )
       send_no_content(req, res)
       Ok(())
     }
     Ok(false) => {
-      @core.record(home, who.user, @core.ACTION_PROVIDER_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       Err(api_error(404, "no provider named " + rust_quote(name)))
     }
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_PROVIDER_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       Err(api_error(500, "could not delete the provider: " + error))
     }
   }
@@ -1087,7 +1193,14 @@ async fn handle_provider_default(
   match @db.set_default_provider(home, name, now) {
     Ok(_) => {
       let _ = reload_provider_control(state)
-      @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", true)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_UPDATE,
+        "",
+        true,
+        detail=audit_detail_name(name),
+      )
       send_json_value(
         req,
         res,
@@ -1097,7 +1210,14 @@ async fn handle_provider_default(
       Ok(())
     }
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       if error.contains("does not exist") {
         Err(api_error(404, "no provider named " + rust_quote(name)))
       } else if error.contains("is disabled") {
@@ -1538,7 +1658,8 @@ async fn handle_mcp_servers_list(
           api_error(500, "could not read the MCP server allowlist: " + error),
         )
     }
-    let value = match mcp_server_json(row, allowlist) {
+    let value = match
+      mcp_server_json(state.config.secrets_dir, row, allowlist) {
       Ok(value) => value
       Err(error) => return Err(api_error(500, error))
     }
@@ -1583,7 +1704,14 @@ async fn handle_mcp_server_create(
   let home = state.config.home
   match @db.get_mcp_server(home, name) {
     Ok(Some(_)) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_CREATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(
         api_error(409, "MCP server " + rust_quote(name) + " already exists"),
       )
@@ -1636,7 +1764,14 @@ async fn handle_mcp_server_create(
   match registry_check_artifact_conflict(state, name, artifact_json, enabled) {
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_CREATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(error)
     }
     Ok(_) => ()
@@ -1645,7 +1780,14 @@ async fn handle_mcp_server_create(
     Ok(_) => ()
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_CREATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(api_error(500, "could not create the MCP server: " + error))
     }
   }
@@ -1655,7 +1797,14 @@ async fn handle_mcp_server_create(
       Err(error) => {
         let _ = @db.delete_mcp_server(home, name)
         registry_cleanup_created_secret(state, resolved.created_id)
-        @core.record(home, who.user, @core.ACTION_MCP_SERVER_CREATE, "", false)
+        @core.record(
+          home,
+          who.user,
+          @core.ACTION_MCP_SERVER_CREATE,
+          "",
+          false,
+          detail=audit_detail_name(name),
+        )
         return Err(
           api_error(500, "could not save the MCP server allowlist: " + error),
         )
@@ -1679,11 +1828,18 @@ async fn handle_mcp_server_create(
         api_error(500, "could not read the MCP server allowlist: " + error),
       )
   }
-  let view = match mcp_server_json(saved, allowlist) {
+  let view = match mcp_server_json(state.config.secrets_dir, saved, allowlist) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
-  @core.record(home, who.user, @core.ACTION_MCP_SERVER_CREATE, "", true)
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_MCP_SERVER_CREATE,
+    "",
+    true,
+    detail=audit_detail_name(name),
+  )
   send_json_value(req, res, 201, Json::object({ "server": view }))
   Ok(())
 }
@@ -1700,7 +1856,14 @@ async fn handle_mcp_server_update(
   let existing = match @db.get_mcp_server(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_update_manual(name),
+      )
       return Err(api_error(404, "no MCP server named " + rust_quote(name)))
     }
     Err(error) =>
@@ -1794,7 +1957,14 @@ async fn handle_mcp_server_update(
   match registry_check_artifact_conflict(state, name, artifact_json, enabled) {
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_update_manual(name),
+      )
       return Err(error)
     }
     Ok(_) => ()
@@ -1803,7 +1973,14 @@ async fn handle_mcp_server_update(
     Ok(_) => ()
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_update_manual(name),
+      )
       return Err(api_error(500, "could not update the MCP server: " + error))
     }
   }
@@ -1820,7 +1997,14 @@ async fn handle_mcp_server_update(
         // a new inline secret created for this update is removed as well.
         let _ = @db.upsert_mcp_server(home, existing)
         registry_cleanup_created_secret(state, resolved.created_id)
-        @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+        @core.record(
+          home,
+          who.user,
+          @core.ACTION_MCP_SERVER_UPDATE,
+          "",
+          false,
+          detail=audit_detail_mcp_update_manual(name),
+        )
         return Err(
           api_error(500, "could not save the MCP server allowlist: " + error),
         )
@@ -1844,11 +2028,18 @@ async fn handle_mcp_server_update(
         api_error(500, "could not read the MCP server allowlist: " + error),
       )
   }
-  let view = match mcp_server_json(saved, allowlist) {
+  let view = match mcp_server_json(state.config.secrets_dir, saved, allowlist) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
-  @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", true)
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_MCP_SERVER_UPDATE,
+    "",
+    true,
+    detail=audit_detail_mcp_update_manual(name),
+  )
   send_json_value(req, res, 200, Json::object({ "server": view }))
   Ok(())
 }
@@ -1865,16 +2056,37 @@ async fn handle_mcp_server_delete(
   match @db.delete_mcp_server(home, name) {
     Ok(true) => {
       refresh_mcp_registry(state)
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_DELETE, "", true)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_DELETE,
+        "",
+        true,
+        detail=audit_detail_name(name),
+      )
       send_no_content(req, res)
       Ok(())
     }
     Ok(false) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       Err(api_error(404, "no MCP server named " + rust_quote(name)))
     }
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_MCP_SERVER_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       Err(api_error(500, "could not delete the MCP server: " + error))
     }
   }
@@ -1896,7 +2108,7 @@ async fn handle_secrets_list(
   }
   let items : Array[@json.Json] = []
   for row in rows {
-    items.push(secret_json(row))
+    items.push(secret_json(state.config.secrets_dir, row))
   }
   send_json_value(
     req,
@@ -1960,7 +2172,14 @@ async fn handle_secret_create(
   match @launcher.secret_write(state.config.secrets_dir, id, value) {
     Ok(_) => ()
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_SECRET_SET, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_SET,
+        "",
+        false,
+        detail=audit_detail_secret(id, kind, label),
+      )
       return Err(api_error(500, "could not store the secret: " + error))
     }
   }
@@ -1974,12 +2193,19 @@ async fn handle_secret_create(
   }
   match @db.upsert_secret(home, row) {
     Ok(saved) => {
-      @core.record(home, who.user, @core.ACTION_SECRET_SET, "", true)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_SET,
+        "",
+        true,
+        detail=audit_detail_secret(id, kind, label),
+      )
       send_json_value(
         req,
         res,
         201,
-        Json::object({ "secret": secret_json(saved) }),
+        Json::object({ "secret": secret_json(state.config.secrets_dir, saved) }),
       )
       Ok(())
     }
@@ -1992,7 +2218,14 @@ async fn handle_secret_create(
             cleanup,
           )
       }
-      @core.record(home, who.user, @core.ACTION_SECRET_SET, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_SET,
+        "",
+        false,
+        detail=audit_detail_secret(id, kind, label),
+      )
       Err(api_error(500, "could not store the secret metadata: " + error))
     }
   }
@@ -2010,19 +2243,20 @@ async fn handle_secret_delete(
   if !@launcher.is_secret_id(id) {
     return Err(api_error(404, "no secret with id " + rust_quote(id)))
   }
-  match @db.get_secret(home, id) {
-    Ok(Some(_)) => ()
+  let existing = match @db.get_secret(home, id) {
+    Ok(Some(row)) => row
     Ok(None) =>
       return Err(api_error(404, "no secret with id " + rust_quote(id)))
     Err(error) => return Err(api_error(500, "could not read secret: " + error))
   }
+  let detail = audit_detail_secret(existing.id, existing.kind, existing.label)
   let refs = match @db.secret_references(home, id) {
     Ok(value) => value
     Err(error) =>
       return Err(api_error(500, "could not read secret references: " + error))
   }
   if refs.length() > 0 {
-    @core.record(home, who.user, @core.ACTION_SECRET_DELETE, "", false)
+    @core.record(home, who.user, @core.ACTION_SECRET_DELETE, "", false, detail~)
     return Err(
       api_error(
         409,
@@ -2046,16 +2280,37 @@ async fn handle_secret_delete(
             error,
           )
       }
-      @core.record(home, who.user, @core.ACTION_SECRET_DELETE, "", true)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_DELETE,
+        "",
+        true,
+        detail~,
+      )
       send_no_content(req, res)
       Ok(())
     }
     Ok(false) => {
-      @core.record(home, who.user, @core.ACTION_SECRET_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_DELETE,
+        "",
+        false,
+        detail~,
+      )
       Err(api_error(404, "no secret with id " + rust_quote(id)))
     }
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_SECRET_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_DELETE,
+        "",
+        false,
+        detail~,
+      )
       if error.contains("still referenced") {
         Err(api_error(409, error))
       } else {
@@ -2135,12 +2390,25 @@ async fn handle_skills_import(
   let imported = match @launcher.import_skill_repo(home, url, ref, name) {
     Ok(value) => value
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_SKILL_IMPORT, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_IMPORT,
+        "",
+        false,
+        detail=audit_detail_skill_import_failed(url),
+      )
       return Err(api_error(400, "could not import skills: " + error))
     }
   }
+  let imported_names : Array[String] = []
+  let mut commit = ""
   let imported_json : Array[@json.Json] = []
   for result in imported {
+    imported_names.push(result.name)
+    if commit.length() == 0 {
+      commit = result.commit
+    }
     match @db.get_skill(home, result.name) {
       Ok(Some(row)) => imported_json.push(skill_json(row))
       Ok(None) =>
@@ -2161,7 +2429,14 @@ async fn handle_skills_import(
   for row in rows {
     skills_json.push(skill_json(row))
   }
-  @core.record(home, who.user, @core.ACTION_SKILL_IMPORT, "", true)
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_SKILL_IMPORT,
+    "",
+    true,
+    detail=audit_detail_skill_import(imported_names, commit),
+  )
   send_json_value(
     req,
     res,
@@ -2186,7 +2461,14 @@ async fn handle_skill_delete(
   match @db.get_skill(home, name) {
     Ok(Some(_)) => ()
     Ok(None) => {
-      @core.record(home, who.user, @core.ACTION_SKILL_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(api_error(404, "no skill named " + rust_quote(name)))
     }
     Err(error) => return Err(api_error(500, "could not read skill: " + error))
@@ -2194,7 +2476,14 @@ async fn handle_skill_delete(
   match @launcher.skill_delete(home, name) {
     Ok(_) => ()
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_SKILL_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       return Err(
         api_error(500, "could not remove the skill directory: " + error),
       )
@@ -2202,12 +2491,26 @@ async fn handle_skill_delete(
   }
   match @db.delete_skill(home, name) {
     Ok(_) => {
-      @core.record(home, who.user, @core.ACTION_SKILL_DELETE, "", true)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_DELETE,
+        "",
+        true,
+        detail=audit_detail_name(name),
+      )
       send_no_content(req, res)
       Ok(())
     }
     Err(error) => {
-      @core.record(home, who.user, @core.ACTION_SKILL_DELETE, "", false)
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_DELETE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
       Err(api_error(500, "could not delete the skill row: " + error))
     }
   }
@@ -2423,7 +2726,14 @@ async fn handle_toolhost_action(
   let stored = match persist_toolhost_row(state, row) {
     Ok(value) => value
     Err(error) => {
-      @core.record(config.home, who.user, audit_action, "", false)
+      @core.record(
+        config.home,
+        who.user,
+        audit_action,
+        "",
+        false,
+        detail=audit_detail_toolhost(action, row.mode, row.status),
+      )
       return Err(api_error(500, "could not store the toolhost state: " + error))
     }
   }
@@ -2431,7 +2741,14 @@ async fn handle_toolhost_action(
   let ok = stored.status == "running" ||
     stored.status == "stopped" ||
     stored.status == "external"
-  @core.record(config.home, who.user, audit_action, "", ok)
+  @core.record(
+    config.home,
+    who.user,
+    audit_action,
+    "",
+    ok,
+    detail=audit_detail_toolhost(action, stored.mode, stored.status),
+  )
   send_json_value(req, res, 200, toolhost_json(stored))
   Ok(())
 }

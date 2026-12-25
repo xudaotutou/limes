@@ -10,18 +10,22 @@
 ///   - 4 = Phase 1 tool sedimentation (`tools`, `tool_builds`, `capability_grants`,
 ///         `control_events`; append-only control events, unique live tool/grant indexes);
 ///   - 5 = ADR 0035 person-managed registries (`providers`, `provider_sessions`,
-///         `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost`).
+///         `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost`);
+///   - 6 = audit target detail (`console_audit.detail TEXT NOT NULL DEFAULT ''`): registry
+///         actions store a small JSON object identifying their target, never a secret
+///         value; existing rows get `''` (the read API reports `{}`).
 ///
 /// `migrate_schema` applies every step from the file's version up to `schema_version` in
-/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 → v2 → v3 → v4 → v5,
-/// a v1 DB runs v2 then v3 then v4 then v5, a v2 DB runs v3 then v4 then v5, a v3 DB runs
-/// v3→v4 then v5, a v4 DB runs only v4→v5, and a DB written by a newer console is refused
-/// instead of guessed at. The v1 script is idempotent (`CREATE ... IF NOT EXISTS`), so a
+/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs
+/// v1 → v2 → v3 → v4 → v5 → v6, a v1 DB runs v2 then v3 then v4 then v5 then v6, a v2 DB
+/// runs v3 then v4 then v5 then v6, a v3 DB runs v3→v4 then v5 then v6, a v4 DB runs v4→v5
+/// then v6, a v5 DB runs only v6, and a DB written by a newer console is refused instead of
+/// guessed at. The v1 script is idempotent (`CREATE ... IF NOT EXISTS`), so a
 /// version-0 file with tables already present (a raw test fixture) is still brought to the
 /// current version.
 
 ///|
-let schema_version : Int64 = 5
+let schema_version : Int64 = 6
 
 ///|
 /// Schema v1, exactly the Phase 1 contract's tables, indexes and append-only triggers.
@@ -337,6 +341,15 @@ let schema_v5_sql : String =
   #|);
 
 ///|
+/// Migration v5→v6 (audit target detail): add `console_audit.detail`, a JSON object string
+/// identifying what a console audit row targeted (provider/MCP server/skill/secret/toolhost
+/// name or id; never a secret value). `ALTER TABLE ... ADD COLUMN` preserves every existing
+/// row, backfills the NOT NULL DEFAULT `''`, and leaves the append-only UPDATE/DELETE
+/// triggers intact. No other table or row changes; the read API treats `''` as `{}`.
+let schema_v6_sql : String =
+  #|ALTER TABLE console_audit ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+
+///|
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
 /// on a filesystem that refuses it (NFS/RWX, a Windows DrvFs bind mount) `journal_mode`
 /// stays `delete` and this fails with a clear error instead of silently running rollback.
@@ -388,9 +401,9 @@ fn read_user_version(handle : @sqlite3.Connection) -> Result[Int64, String] {
 ///|
 /// Bring the database to `schema_version` inside one `BEGIN IMMEDIATE` transaction, so two
 /// processes opening a fresh home serialize and only one runs the migration. Every step is
-/// applied in order: v0 → v1 → v2 → v3 → v4. The final version is recorded only together
-/// with the whole migration, so a crash or error leaves the previous version and schema
-/// intact.
+/// applied in order: v0 → v1 → v2 → v3 → v4 → v5 → v6. The final version is recorded only
+/// together with the whole migration, so a crash or error leaves the previous version and
+/// schema intact.
 fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
   match exec_sql(handle, "BEGIN IMMEDIATE") {
     Err(error) =>
@@ -465,6 +478,15 @@ fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
       Err(error) => {
         let _ = exec_sql(handle, "ROLLBACK")
         return Err("could not migrate the schema from v4 to v5: " + error)
+      }
+      Ok(_) => ()
+    }
+  }
+  if version < 6 {
+    match exec_sql(handle, schema_v6_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not migrate the schema from v5 to v6: " + error)
       }
       Ok(_) => ()
     }

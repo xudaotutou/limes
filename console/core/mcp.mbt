@@ -2,7 +2,7 @@
 //!
 //! The console is the only process that holds MCP credentials. A gateway asks it for a
 //! short-lived lease by server name; the agent only ever receives the catalog and the
-//! session capability token. The registry lives in `console.db` (schema v5): every row
+//! session capability token. The registry lives in `console.db` (schema v6): every row
 //! carries its URL, auth header, optional `credential_ref` naming a secret, tools and
 //! optional artifact metadata; a row with no `mcp_server_sessions` allowlist rows is
 //! allowed for every session. The secret value itself lives only in
@@ -355,17 +355,6 @@ pub fn McpControl::session_allows(
 }
 
 ///|
-fn mcp_credential_path(secrets_dir : String, credential_ref : String) -> String {
-  if secrets_dir.length() == 0 {
-    ""
-  } else if secrets_dir.has_suffix("/") {
-    secrets_dir + credential_ref
-  } else {
-    secrets_dir + "/" + credential_ref
-  }
-}
-
-///|
 /// Read one credential file and trim only the trailing newline a mounted Secret usually
 /// carries. A missing file is an error when a server names a credential; a public server
 /// can use `auth_header: ""` and no credential file.
@@ -396,16 +385,16 @@ pub fn McpControl::lease(
         "MCP server '\{server}' has no credential configured; set one through the console",
       )
     }
-    let path = mcp_credential_path(self.secrets_dir, credential_ref)
-    if path.length() == 0 {
+    if self.secrets_dir.trim().length() == 0 {
       return Err(
         "MCP server '\{server}' needs a credential but no secrets directory is configured",
       )
     }
-    let text = @fs.read_file_to_string(path) catch {
-      @fs.IOError(message) =>
+    let text = match secret_read_sync(self.secrets_dir, credential_ref) {
+      Ok(value) => value
+      Err(error) =>
         return Err(
-          "cannot read the credential for MCP server '\{server}': \{message}",
+          "cannot read the credential for MCP server '\{server}': \{error}",
         )
     }
     text.trim().to_owned()

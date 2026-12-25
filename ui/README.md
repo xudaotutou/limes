@@ -12,7 +12,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,746,880 B release (~1.74 MB)
+build/ui/app.js       one ES module, no imports, 1,754,697 B release (~1.74 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -38,13 +38,13 @@ The page talks to the JSON API in [`console/`](../console/README.md):
 | `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into `human/inbox.jsonl`, read by the agent on its next turn) |
 | `POST /api/sessions/{id}/stop` | the **Stop command** button (soft stop of the running command) |
 | `GET /api/tools` | the read-only **Tool artifacts** view toggled from the sidebar: the console's registered tool artifact metadata (name, version, runtime, schemas, digests, visibility, MCP server, allowed sessions) |
-| `GET /api/tool-proposals` | the **Proposals** view: model-proposed DB tools, newest first (`{"tools":[view...]}`), fetched lazily on open/refresh |
+| `GET /api/tool-proposals` | the **Proposals** view: model-proposed DB tools, newest first (`{"tools":[view...]}`); fetched on open/refresh and, while the view is closed, by the list-poll pending-badge read (never refetched while the view is open, so drafts survive) |
 | `POST /api/tool-proposals/{id}/grant` `{"scope":"session"\|"shared"}` | **Grant capabilities** on a pending proposal (the view sends the selected scope explicitly) |
 | `POST /api/tool-proposals/{id}/reject` `{"reason":"…"}` or `{}` | **Reject** a pending proposal (a non-blank reason is trimmed and sent; otherwise `{}`) |
 | `POST /api/tool-proposals/{id}/revoke` `{}` | **Revoke** an active tool |
-| `GET /api/providers`, `POST /api/providers`, `PUT /api/providers/{name}`, `DELETE /api/providers/{name}`, `POST /api/providers/{name}/default` | the **Providers** view: list, add, edit (base URL/style/api tags/anthropic version/enabled and the shared credential modes), delete, set default; the credential is one of `credential: {label, value}`, `credential_ref: "sec_..."`, `credential: null` (clear) or omitted (keep), and only `has_credential` is returned |
-| `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}`, `POST /api/mcp-servers/{name}/discover` | the **MCP** view: list, add (possibly with `tools: []`; no probe on add/edit), edit (URL/auth header/credential modes/tools JSON/allowlist/enabled), delete, and **Discover tools** (person-triggered `tools/list` probe saving the result) |
-| `GET /api/secrets`, `POST /api/secrets`, `DELETE /api/secrets/{id}` | the **Secrets** view: metadata list (never values), create `{kind, label, value}` (write-only), delete; a referenced secret answers `409` and the sentence is shown |
+| `GET /api/providers`, `POST /api/providers`, `PUT /api/providers/{name}`, `DELETE /api/providers/{name}`, `POST /api/providers/{name}/default` | the **Providers** view: list, add, edit (base URL/style/api tags/anthropic version/enabled and the shared credential modes), delete, set default; the credential is one of `credential: {label, value}`, `credential_ref: "sec_..."`, `credential: null` (clear) or omitted (keep), and only `has_credential` and `credential_health` (`ok`/`missing`/`symlink`/`not-regular`/`invalid-id`/`no-dir`/`none`) are returned |
+| `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}`, `POST /api/mcp-servers/{name}/discover` | the **MCP** view: list, add (possibly with `tools: []`; no probe on add/edit), edit (URL/auth header/credential modes/tools JSON/allowlist/enabled), delete, and **Discover tools** (person-triggered `tools/list` probe saving the result); rows carry `has_credential` + `credential_health` |
+| `GET /api/secrets`, `POST /api/secrets`, `DELETE /api/secrets/{id}` | the **Secrets** view: metadata list (never values) with `available` + `problem` for the value file, create `{kind, label, value}` (write-only), delete; a referenced secret answers `409` and the sentence is shown |
 | `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}` | the **Skills** view: list imported skills, import from Git (`{url, ref?, name?}`), delete |
 | `GET /api/toolhost`, `POST /api/toolhost/start\|stop\|restart` | the **Toolhost** view: managed/external status (`mode`, `url`, `image`, `status`, `detail`) and Start/Stop/Restart (no body) |
 | `GET /api/sessions/{id}/provider`, `PUT /api/sessions/{id}/provider` `{"provider":"…"\|null}` | the detail pane's compact **Provider** control: read the session's override (`{session, provider}`), save a named provider or clear to the default (`{provider: null}`) |
@@ -145,11 +145,16 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
   selection and cached list stay).
 
 - **Proposals (ADR 0033 Phase 1, v0.19.1).** The sidebar's **Proposals** button
-  (`#proposals-toggle`, after **Tools**/**Projects**) opens `#proposals-view`, titled
+  (`#proposals-toggle`, after **Tools**/**Projects**) carries a `#proposals-pending` badge and
+  `aria-label="Proposals (N pending)"` when pending proposals exist and the view is closed; the
+  list poll refreshes that count from `GET /api/tool-proposals`, and opening hides the badge.
+  Opening `#proposals-view`, titled
   **Tool proposals**, separate from the read-only Tools panel. Opening it closes
   Tools/Files/Projects (and vice versa; selecting a session closes it). Header: count
   (`#proposals-count`), **Refresh**
-  (`#proposals-refresh`), **Close** (`#proposals-close`); states `#proposals-loading`,
+  (`#proposals-refresh`), **Close** (`#proposals-close`); opening first refreshes `GET /api/toolhost`
+  so the `served` facts are current (for example a managed container that finished starting or
+  died), then loads the proposal list; states `#proposals-loading`,
   `#proposals-empty` ("No tool proposals yet. A model in a builder session can propose one
   with limes_control/tool.propose."), `#proposals-error`, and list `#proposals`. Each card is
   `#proposal-<i>` (`data-id`/`data-name`/`data-status`) showing name/version, status badge
@@ -170,7 +175,8 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
   controls and show the API/network sentence; `401` returns to the token form. While an action
   runs, all card controls and **Refresh** are disabled and the clicked button reads
   **Granting…**/**Rejecting…**/**Revoking…**. Drafts are keyed by proposal id and survive
-  Refresh, list reloads and background polling. The view is person-only (same bearer
+  Refresh, list reloads and background polling; polling while the view is open never refetches
+  the proposal list. The view is person-only (same bearer
   token), shows facts and only grant/reject/revoke — no edit form, quality/ranking, auto-grant,
   bulk approval or automatic selection/injection; `#proposals-hint` states the Freehand
   boundary verbatim ("You grant capabilities and safety, not whether the abstraction is worth
@@ -276,7 +282,8 @@ own right-pane view (`#providers-view`, `#mcp-view`, `#skills-view`, `#toolhost-
 The session list, notice and connection banner stay around every view; selecting a session or
 opening any other view closes the person views (`select`, `toggle_tools`, `toggle_files`,
 `open_projects`, `open_proposals` and the open functions all close the others); Refresh is
-explicit (no polling). Each view is loaded on open; the six view state groups and the detail
+explicit for the six registry views (no list polling; only the closed-Proposals pending badge
+is refreshed by the session-list poll). Each view is loaded on open; the six view state groups and the detail
 provider control reset on "Use a different token" / `401`. The views are person-facing copies
 of the ADR 0035 registries plus the console's secrets and retention APIs;
 Proposals/`Tools`/`Files`/`Projects` are unchanged apart from the person wording and the served
@@ -295,7 +302,10 @@ stored-secret `<select>` (`#provider-secret` / `#mcp-secret`) whose options are 
 `credential: {label, value}`, an existing secret is `credential_ref: "sec_..."`, clear is
 `credential: null`, and keep/none omits both. A credential value is never prefilled, read back,
 rendered, logged, stored in the page or kept in a cleared field; the API only ever answers
-`has_credential`, shown as "API key: set"/"not set" and "credential: set"/"not set". A `401`
+`has_credential` plus `credential_health`, shown as "API key: set"/"not set" and
+"credential: set"/"not set" — with a warning suffix when the value file is missing/unusable
+(`API key: set (value file missing)`, `credential: set (value file is a symlink)`, ...) so a
+DB-only restore does not read as "set". A `401`
 from any registry load or action drops the token and returns to the token form; other non-2xx
 show the console's `{"error": …}` sentence; a failed list load shows the view's error line and
 Refresh retries; a network failure is reported as `could not <what>: …` and is retryable.
@@ -576,7 +586,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,746,880 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
+  → **1,754,697 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -630,8 +640,8 @@ CSS build step:
   sent with the task, empty-provider hint); 1,569 → **1,572**. MCP `Discover tools` adds
   **4** assertions (the button exists, a refused probe shows the console sentence and keeps
   the old tools, success updates the card in place and announces the count, no list reload);
-  1,572 → **1,576**.
-  Totals: **111** js tests and **1,576** wire assertions (v0.19.3: 73 / 1,131).
+  1,572 → **1,583**.
+  Totals: **111** js tests and **1,583** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -657,7 +667,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,576** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,583** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion

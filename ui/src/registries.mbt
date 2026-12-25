@@ -44,6 +44,10 @@ struct ProviderInfo {
   /// The Anthropic version header, `""` when the API sent `null`/nothing.
   anthropic_version : String
   has_credential : Bool
+  /// Whether the stored credential's value file is usable: `ok`/`missing`/`symlink`/
+  /// `not-regular`/`invalid-id`/`no-dir`, or `none` when no credential is configured. A DB
+  /// row can outlive its file (DB-only restore); the card must not claim "set" then.
+  credential_health : String
   is_default : Bool
   enabled : Bool
 }
@@ -56,6 +60,10 @@ struct SecretInfo {
   kind : String
   label : String
   fingerprint : String
+  /// False when the metadata row's value file is missing/unusable (for example after a
+  /// DB-only restore); `problem` names the reason (`missing`, `symlink`, ...).
+  available : Bool
+  problem : String
   created_at : String
   updated_at : String
 }
@@ -69,6 +77,8 @@ struct McpServerInfo {
   url : String
   auth_header : String
   has_credential : Bool
+  /// See `ProviderInfo.credential_health`; the MCP card shows a warning when it is not `ok`.
+  credential_health : String
   tools : Array[Json]
   /// Stored `artifact` object, compact JSON, or "" when the server has none.
   artifact : String
@@ -141,13 +151,22 @@ fn parse_providers(body : String) -> Array[ProviderInfo] {
   let default_name = json_string(data, "default")
   for row in list_rows(data, "providers") {
     let name = json_string(row, "name")
+    let has_credential = json_bool(row, "has_credential")
+    let health = json_string(row, "credential_health")
     out.push({
       name,
       base_url: json_string(row, "base_url"),
       style: json_string(row, "style"),
       api_tags: parse_provider_tags(row),
       anthropic_version: json_string(row, "anthropic_version"),
-      has_credential: json_bool(row, "has_credential"),
+      has_credential,
+      credential_health: if health != "" {
+        health
+      } else if has_credential {
+        "ok"
+      } else {
+        "none"
+      },
       is_default: json_bool(row, "is_default") ||
       (name != "" && name == default_name),
       enabled: json_bool_or(row, "enabled", true),
@@ -206,11 +225,20 @@ fn parse_mcp_tools(row : Json) -> Array[Json] {
 /// One MCP server object (`GET /api/mcp-servers`, a create/update answer or a discovery
 /// answer) as the card's view model.
 fn mcp_server_from_row(row : Json) -> McpServerInfo {
+  let has_credential = json_bool(row, "has_credential")
+  let health = json_string(row, "credential_health")
   {
     name: json_string(row, "name"),
     url: json_string(row, "url"),
     auth_header: json_string(row, "auth_header"),
-    has_credential: json_bool(row, "has_credential"),
+    has_credential,
+    credential_health: if health != "" {
+      health
+    } else if has_credential {
+      "ok"
+    } else {
+      "none"
+    },
     tools: parse_mcp_tools(row),
     artifact: parse_mcp_artifact_text(row),
     enabled: json_bool_or(row, "enabled", true),
@@ -366,21 +394,68 @@ fn provider_style_text(style : String) -> String {
 ///|
 /// The provider credential fact: the value itself is never sent or shown, only whether one is
 /// stored.
-fn provider_credential_text(has_credential : Bool) -> String {
-  if has_credential {
+fn credential_problem_text(problem : String) -> String {
+  if problem == "missing" {
+    "value file missing"
+  } else if problem == "symlink" {
+    "value file is a symlink"
+  } else if problem == "not-regular" {
+    "value file is not a regular file"
+  } else if problem == "invalid-id" {
+    "invalid secret reference"
+  } else if problem == "no-dir" {
+    "no secret store configured"
+  } else if problem == "" || problem == "ok" || problem == "none" {
+    ""
+  } else {
+    "value file unavailable"
+  }
+}
+
+///|
+fn provider_credential_text(has_credential : Bool, health : String) -> String {
+  if !has_credential {
+    return "API key: not set"
+  }
+  let problem = credential_problem_text(health)
+  if problem == "" {
     "API key: set"
   } else {
-    "API key: not set"
+    "API key: set (" + problem + ")"
   }
 }
 
 ///|
 /// The MCP credential fact.
-fn mcp_credential_text(has_credential : Bool) -> String {
-  if has_credential {
+fn mcp_credential_text(has_credential : Bool, health : String) -> String {
+  if !has_credential {
+    return "credential: not set"
+  }
+  let problem = credential_problem_text(health)
+  if problem == "" {
     "credential: set"
   } else {
-    "credential: not set"
+    "credential: set (" + problem + ")"
+  }
+}
+
+///|
+/// The secret card's value-file fact: a DB metadata row can outlive its value file.
+fn secret_store_text(available : Bool, problem : String) -> String {
+  if available {
+    "value file: ok"
+  } else if problem == "missing" {
+    "value file: missing"
+  } else if problem == "symlink" {
+    "value file: symlink (refused)"
+  } else if problem == "not-regular" {
+    "value file: not a regular file"
+  } else if problem == "invalid-id" {
+    "value file: invalid secret id"
+  } else if problem == "no-dir" {
+    "value file: no secret store configured"
+  } else {
+    "value file: unavailable"
   }
 }
 
@@ -631,6 +706,8 @@ fn parse_secrets(body : String) -> Array[SecretInfo] {
       kind: json_string(row, "kind"),
       label: json_string(row, "label"),
       fingerprint: json_string(row, "fingerprint"),
+      available: json_bool_or(row, "available", true),
+      problem: json_string(row, "problem"),
       created_at: time_field_text(row, "created_at"),
       updated_at: time_field_text(row, "updated_at"),
     })
@@ -2304,7 +2381,7 @@ fn App::toggle_toolhost(self : App) -> Unit {
 /// `GET /api/toolhost` — the managed/external toolhost status. The previous status stays on
 /// screen while a refresh is in flight; a failure keeps it and shows the error line (Refresh
 /// retries). A 401 returns to the token form.
-fn App::load_toolhost(self : App) -> Unit {
+fn App::load_toolhost(self : App, then_proposals~ : Bool = false) -> Unit {
   let token = self.token.get()
   if token == "" || self.toolhost_loading.get() {
     return
@@ -2337,11 +2414,17 @@ fn App::load_toolhost(self : App) -> Unit {
               "could not read toolhost status: unexpected response",
             )
         }
+        if then_proposals && self.show_proposals.get() {
+          self.load_proposals()
+        }
         return
       }
       self.toolhost_error.set(
         registry_error_text("load toolhost status", status, reply),
       )
+      if then_proposals && self.show_proposals.get() {
+        self.load_proposals()
+      }
     },
     fn(message) {
       if self.token.get() != token {
@@ -2351,6 +2434,9 @@ fn App::load_toolhost(self : App) -> Unit {
       self.toolhost_error.set(
         registry_network_text("load toolhost status", message),
       )
+      if then_proposals && self.show_proposals.get() {
+        self.load_proposals()
+      }
     },
   )
 }
@@ -2489,7 +2575,12 @@ fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
         id="provider-credential-" + index.to_string(),
         class=registry_fact_class(),
       ) <| [
-        text(provider_credential_text(provider.has_credential)),
+        text(
+          provider_credential_text(
+            provider.has_credential,
+            provider.credential_health,
+          ),
+        ),
       ],
       span(id="provider-tags-" + index.to_string(), class=registry_fact_class()) <| [
         text(provider_tags_text(provider.api_tags)),
@@ -2892,7 +2983,9 @@ fn mcp_card(app : App, index : Int32, server : McpServerInfo) -> DomNode {
         id="mcp-credential-" + index.to_string(),
         class=registry_fact_class(),
       ) <| [
-        text(mcp_credential_text(server.has_credential)),
+        text(
+          mcp_credential_text(server.has_credential, server.credential_health),
+        ),
       ],
       span(
         id="mcp-tools-count-" + index.to_string(),
@@ -3812,6 +3905,9 @@ fn secret_card(app : App, index : Int32, secret : SecretInfo) -> DomNode {
       ],
       span(id="secret-times-" + index.to_string(), class=registry_fact_class()) <| [
         text(secret_times_text(secret.created_at, secret.updated_at)),
+      ],
+      span(id="secret-store-" + index.to_string(), class=registry_fact_class()) <| [
+        text(secret_store_text(secret.available, secret.problem)),
       ],
     ],
     div(class=registry_actions_class()) <| [

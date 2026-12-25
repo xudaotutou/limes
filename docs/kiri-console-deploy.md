@@ -259,7 +259,7 @@ mount shapes match the Kustomize install ([deploy](../docs/deploy.md#kustomize-i
   (ADR 0031); `project.md` is written under `<home>/human/<session>/` and reaches the Pod only
   when the human claim is shared (otherwise the project session still runs, no refusal).
 - **Host-only facts** (`sources`/`artifacts` rows in `console.db`, snapshots under
-  `files/<session>/artifacts/`) and **`console.db`** (SQLite WAL, schema v5: launches,
+  `files/<session>/artifacts/`) and **`console.db`** (SQLite WAL, schema v6: launches,
   idempotency, 24-action audit, file-facts/`human_files`, `projects`, Git rows, tool tables and
   the ADR 0035 person registries) stay on the console's own `/state` PVC (`limes-console-state`),
   never the shared claim: the Pod never sees them, and WAL needs a local POSIX filesystem, so
@@ -335,10 +335,10 @@ human claim messages/files fail; without all three mounts and `LIMES_LAUNCHER_ST
    configured claim (501 otherwise); `human_files` rows are in `console.db` on the console
    PVC. The script creates a directory under `/var/lib/limes/human-channels` and asserts the
    console sees and can write `/state/human/<session>/`.
-3. **`console.db` stays on the console's own PVC — schema v5, WAL and backups.** The console's
+3. **`console.db` stays on the console's own PVC — schema v6, WAL and backups.** The console's
    `/state` root (on `limes-console-state`) holds `console.db` (+ `-wal`/`-shm`), snapshots,
    `tools/`, `skills/` and `uploads/`; the claim is mounted only at the three `/state` subPaths.
-   v1–v4 migrate on first open with rows preserved; a fresh DB ends at v5; v4→v5 adds the seven
+   v1–v4 migrate on first open with rows preserved; a fresh DB ends at v6; v4→v5 adds the seven
    ADR 0035 registry tables empty (no file-registry import); an older console refuses a newer
    DB, so keep a pre-upgrade backup to run the old binary. WAL needs local POSIX storage:
    `limes-console-state` stays node-local (not NFS/RWX), one console replica, multi-node/HA DB

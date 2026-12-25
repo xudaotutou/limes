@@ -1,5 +1,5 @@
 ///|
-/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v5 and
+/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v6 and
 /// migrations, append-only triggers, launches, audit, file facts, human files, git
 /// sources, projects, tool sedimentation (in `tools_wbtest.mbt`), one-shot helpers and
 /// persistence across reopen.
@@ -19,7 +19,7 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
   assert_eq(raw_int_one(db.handle, "PRAGMA foreign_keys"), 1L)
   assert_eq(raw_int_one(db.handle, "PRAGMA busy_timeout"), 5000L)
   assert_eq(raw_int_one(db.handle, "PRAGMA wal_autocheckpoint"), 1000L)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
   // WAL side files exist while the console holds the database open and inherit the
   // database's 0600 mode (they hold the same control-plane evidence).
   assert_eq(exists(path + "-wal"), true)
@@ -51,7 +51,7 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
   // Reopen: same schema version, rows persist, WAL still verified.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
   assert_eq(raw_text_one(db2.handle, "PRAGMA journal_mode"), "wal")
   let log = match db2.launch_log_json() {
     Ok(values) => values
@@ -70,11 +70,11 @@ async test "db: an existing database file with broader permissions is tightened 
   let db = open_ok(home)
   defer db.close()
   assert_eq(file_mode(path), "600")
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
 }
 
 ///|
-test "db: schema v5 has the contract tables, indexes, CHECKs and append-only triggers" {
+test "db: schema v6 has the contract tables, indexes, CHECKs and append-only triggers" {
   let home = make_home("schema")
   defer remove_tree(home)
   let db = open_ok(home)
@@ -130,6 +130,19 @@ test "db: schema v5 has the contract tables, indexes, CHECKs and append-only tri
   assert_eq(columns[2], "session")
   assert_eq(columns[3], "request_id")
   assert_eq(columns[4], "record_json")
+  // console_audit columns, including the schema-v6 detail appended last
+  let audit_columns = raw_text(
+    db.handle,
+    "SELECT name FROM pragma_table_info('console_audit') ORDER BY cid",
+  )
+  assert_eq(audit_columns.length(), 7)
+  assert_eq(audit_columns[0], "seq")
+  assert_eq(audit_columns[1], "ts")
+  assert_eq(audit_columns[2], "user")
+  assert_eq(audit_columns[3], "action")
+  assert_eq(audit_columns[4], "session")
+  assert_eq(audit_columns[5], "ok")
+  assert_eq(audit_columns[6], "detail")
   // artifacts columns (quotes "from") and the v2 CHECK
   let artifact_columns = raw_text(
     db.handle,
@@ -331,7 +344,7 @@ test "db: a newer schema version is refused and left untouched" {
   defer remove_tree(home)
   let path = control_db_path(home)
   let raw = raw_open_path(path)
-  raw_exec_ok(raw, "PRAGMA user_version = 6")
+  raw_exec_ok(raw, "PRAGMA user_version = 7")
   raw_close(raw)
   let error = open_err(home)
   check(
@@ -339,16 +352,16 @@ test "db: a newer schema version is refused and left untouched" {
     "error should mention the newer version: " + error,
   )
   check(
-    error.contains("(v5)"),
+    error.contains("(v6)"),
     "error should name the supported version: " + error,
   )
   let raw2 = raw_open_path(path)
-  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 6L)
+  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 7L)
   raw_close(raw2)
 }
 
 ///|
-test "db: a version-0 database with tables already present is brought to v5" {
+test "db: a version-0 database with tables already present is brought to v6" {
   let home = make_home("migration-zero")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -358,9 +371,10 @@ test "db: a version-0 database with tables already present is brought to v5" {
   raw_close(raw)
   let db = open_ok(home)
   defer db.close()
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
-  // v1 ran (idempotently), then v2 (artifacts/human_files) and v3 (git columns/repo
-  // mode/projects) and v4 (tool sedimentation) migrated the existing tables.
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
+  // v1 ran (idempotently), then v2 (artifacts/human_files), v3 (git columns/repo
+  // mode/projects), v4 (tool sedimentation), v5 (person registries) and v6 (audit detail)
+  // migrated the existing tables.
   let tables = raw_text(
     db.handle,
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -603,6 +617,180 @@ test "db: audit rows append in order with fields, booleans and Int64 timestamps 
   assert_eq(rows[2].action, "stop")
   assert_eq(rows[2].session, "s2")
   assert_eq(rows[2].ok, true)
+  // Legacy/other rows default to an empty detail; a written detail survives verbatim.
+  assert_eq(rows[0].detail, "")
+  match
+    db.append_audit(
+      102L,
+      "person",
+      "provider_create",
+      "",
+      true,
+      detail="{\"name\":\"p1\"}",
+    ) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let with_detail = match db.list_audit() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(with_detail.length(), 4)
+  assert_eq(with_detail[3].detail, "{\"name\":\"p1\"}")
+}
+
+///|
+test "db: audit events page newest-first with exclusive before cursor and limit" {
+  let home = make_home("audit-page")
+  defer remove_tree(home)
+  let db = open_ok(home)
+  for i in 1..<6 {
+    let detail = if i == 1 { "" } else { "{\"n\":" + i.to_string() + "}" }
+    match
+      db.append_audit(
+        100L + i.to_int64(),
+        "person",
+        "secret_set",
+        "",
+        true,
+        detail~,
+      ) {
+      Ok(_) => ()
+      Err(error) => fail(error)
+    }
+  }
+  let first = match db.list_audit_events(2, None) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(first.events.length(), 2)
+  assert_eq(first.events[0].seq, 5L)
+  assert_eq(first.events[0].detail, "{\"n\":5}")
+  assert_eq(first.events[1].seq, 4L)
+  assert_eq(first.has_more, true)
+  let second = match db.list_audit_events(2, Some(first.events[1].seq)) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(second.events.length(), 2)
+  assert_eq(second.events[0].seq, 3L)
+  assert_eq(second.events[1].seq, 2L)
+  assert_eq(second.has_more, true)
+  let last = match db.list_audit_events(2, Some(second.events[1].seq)) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(last.events.length(), 1)
+  assert_eq(last.events[0].seq, 1L)
+  assert_eq(last.events[0].detail, "")
+  assert_eq(last.has_more, false)
+  let none = match db.list_audit_events(2, Some(0L)) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(none.events.length(), 0)
+  assert_eq(none.has_more, false)
+  let all = match db.list_audit_events(10, None) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(all.events.length(), 5)
+  assert_eq(all.has_more, false)
+  let exact = match db.list_audit_events(5, None) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(exact.events.length(), 5)
+  assert_eq(exact.has_more, false)
+  match db.list_audit_events(0, None) {
+    Ok(_) => fail("limit 0 should be refused by the DB helper")
+    Err(error) => check(error.contains("positive"), "limit error: " + error)
+  }
+  db.close()
+  // The one-shot helper opens, reads the same page and closes again.
+  let one_shot = match list_audit_events(home, 2, None) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(one_shot.events.length(), 2)
+  assert_eq(one_shot.events[0].seq, 5L)
+  assert_eq(one_shot.has_more, true)
+}
+
+///|
+test "db: a v5 database migrates to v6 adding audit detail with rows preserved" {
+  let home = make_home("migration-v5-v6")
+  defer remove_tree(home)
+  let path = control_db_path(home)
+  let raw = raw_open_path(path)
+  raw_exec_ok(raw, schema_v1_sql)
+  raw_exec_ok(raw, schema_v2_sql)
+  raw_exec_ok(raw, schema_v3_sql)
+  raw_exec_ok(raw, schema_v4_sql)
+  raw_exec_ok(raw, schema_v5_sql)
+  raw_exec_ok(raw, "PRAGMA user_version = 5")
+  raw_exec_ok(
+    raw, "INSERT INTO console_audit(ts, user, action, session, ok) VALUES (11, 'person', 'provider_create', '', 1)",
+  )
+  raw_exec_ok(
+    raw, "INSERT INTO secrets(id, kind, label, fingerprint, created_at, updated_at) VALUES ('sec_000000000000000000000001', 'api_key', 'old', 'fp', 1, 1)",
+  )
+  assert_eq(raw_int_one(raw, "PRAGMA user_version"), 5L)
+  check(
+    raw_exec_error(raw, "SELECT detail FROM console_audit").contains(
+      "no such column",
+    ),
+    "v5 should not have a console_audit.detail column",
+  )
+  raw_close(raw)
+  let db = open_ok(home)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
+  let audits = match db.list_audit() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(audits.length(), 1)
+  assert_eq(audits[0].user, "person")
+  assert_eq(audits[0].action, "provider_create")
+  assert_eq(audits[0].ok, true)
+  assert_eq(audits[0].detail, "")
+  assert_eq(raw_int_one(db.handle, "SELECT COUNT(*) FROM secrets"), 1L)
+  // The append-only triggers survive ALTER TABLE ADD COLUMN.
+  check(
+    raw_exec_error(db.handle, "UPDATE console_audit SET detail = 'x'").contains(
+      "append-only",
+    ),
+    "audit UPDATE should still be rejected after v5→v6",
+  )
+  check(
+    raw_exec_error(db.handle, "DELETE FROM console_audit").contains(
+      "append-only",
+    ),
+    "audit DELETE should still be rejected after v5→v6",
+  )
+  match
+    db.append_audit(
+      12L,
+      "person",
+      "provider_update",
+      "",
+      true,
+      detail="{\"name\":\"p1\"}",
+    ) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  db.close()
+  let db2 = open_ok(home)
+  defer db2.close()
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
+  let saved = match db2.list_audit() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(saved.length(), 2)
+  assert_eq(saved[0].detail, "")
+  assert_eq(saved[1].detail, "{\"name\":\"p1\"}")
 }
 
 ///|
@@ -1048,7 +1236,7 @@ test "db: open fails clearly for a home that is a file, a directory db and a cor
 }
 
 ///|
-test "db: a v1 database migrates to v4 preserving rows and admitting declared, human files, git, projects and tools" {
+test "db: a v1 database migrates to v6 preserving rows and admitting declared, human files, git, projects, tools and audit detail" {
   let home = make_home("migration-v1-v3")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -1103,9 +1291,9 @@ test "db: a v1 database migrates to v4 preserving rows and admitting declared, h
   )
   raw_close(raw)
 
-  // The first open runs the v1→v2, v2→v3 and v3→v4 steps in place.
+  // The first open runs the v1→v2, v2→v3, v3→v4, v4→v5 and v5→v6 steps in place.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
   // Every v1 row survived.
   let log = match db.launch_log_json() {
     Ok(values) => values
@@ -1120,6 +1308,7 @@ test "db: a v1 database migrates to v4 preserving rows and admitting declared, h
   assert_eq(audits.length(), 1)
   assert_eq(audits[0].user, "alice")
   assert_eq(audits[0].ok, true)
+  assert_eq(audits[0].detail, "")
   let mode = match db.file_facts_mode("s1") {
     Ok(value) => value
     Err(error) => fail(error)
@@ -1232,10 +1421,10 @@ test "db: a v1 database migrates to v4 preserving rows and admitting declared, h
   assert_eq(humans.length(), 1)
   assert_eq(humans[0].id, human.id)
   db.close()
-  // Reopen: still v4, rows persist, and no second migration/rebuild happens.
+  // Reopen: still v6, rows persist, and no second migration/rebuild happens.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
   let artifacts2 = match db2.list_artifacts("s1") {
     Ok(values) => values
     Err(error) => fail(error)
@@ -1432,7 +1621,7 @@ test "db: declared artifacts save, list and get like outputs and pinned" {
 }
 
 ///|
-test "db: a v2 database migrates to v4 preserving rows and admitting repo mode, git sources, projects and tools" {
+test "db: a v2 database migrates to v6 preserving rows and admitting repo mode, git sources, projects, tools and audit detail" {
   let home = make_home("migration-v2-v3")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -1514,7 +1703,7 @@ test "db: a v2 database migrates to v4 preserving rows and admitting repo mode, 
 
   // First open runs only the v2→v3 step.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 6L)
   // Every v2 row survived the migration.
   let log = match db.launch_log_json() {
     Ok(values) => values
@@ -1663,10 +1852,10 @@ test "db: a v2 database migrates to v4 preserving rows and admitting repo mode, 
   }
   assert_eq(expect_some(fetched, "project").name, "Alpha")
   db.close()
-  // Reopen: still v3, the new repo source and project persist.
+  // Reopen: still v6, the new repo source and project persist.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
   let git_rows2 = match db2.list_sources("r1") {
     Ok(values) => values
     Err(error) => fail(error)
@@ -2169,10 +2358,10 @@ test "db: projects insert, list by created_at DESC then id, update and delete" {
   assert_eq(after_delete[0].id, p1.id)
   assert_eq(after_delete[1].id, p3.id)
   db.close()
-  // Persistence across reopen: projects and their updates/deletes survive; user_version 4.
+  // Persistence across reopen: projects and their updates/deletes survive; user_version 6.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 6L)
   let persisted = match db2.list_projects() {
     Ok(values) => values
     Err(error) => fail(error)

@@ -6,8 +6,8 @@
 /// itself, in raw (still percent-encoded) form, and only percent-decodes route parameters
 /// afterwards. The rules mirror axum 0.8:
 ///
-/// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, `/api/host`,
-///   `/api/projects`, `/api/projects/{id}`, `/api/tool-proposals` and its
+/// - `/api/health`, `/api/audit`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`,
+///   `/api/host`, `/api/projects`, `/api/projects/{id}`, `/api/tool-proposals` and its
 ///   `{id}[/grant|/reject|/revoke]` routes, `/api/uploads`, the registry routes
 ///   (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`
 ///   and their `{name}`/`{id}`/`import`/`default`/`start|stop|restart` suffixes), the
@@ -20,6 +20,7 @@
 ///   the Rust oracle.
 priv enum RouteKind {
   Health
+  Audit
   Sessions
   SessionDetail
   SessionEvents
@@ -275,6 +276,9 @@ fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
 fn match_route(raw_path : String) -> RouteMatch {
   if raw_path == "/api/health" {
     return route_match(Health, "GET,HEAD")
+  }
+  if raw_path == "/api/audit" {
+    return route_match(Audit, "GET,HEAD")
   }
   if raw_path == "/api/sessions" {
     return route_match(Sessions, "GET,HEAD,POST")

@@ -487,6 +487,63 @@ fn App::reset_proposals_state(self : App) -> Unit {
   self.proposal_acting.set("")
   self.proposal_scopes.val = []
   self.proposal_reasons.val = []
+  self.proposal_pending.set(0)
+  self.proposal_badge_polling.val = false
+}
+
+///|
+/// How many proposals are still waiting for a person decision.
+fn pending_proposal_count(list : Array[ToolProposal]) -> Int32 {
+  let mut count = 0
+  for proposal in list {
+    if proposal.status == "pending" {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+/// Refresh the sidebar pending badge while the Proposals view is closed. Opening the view
+/// loads the full list (and its own count); a poll never refetches the list while the view is
+/// open, so typed scopes/reasons survive. A 401 returns to the token form; other failures
+/// leave the last count in place (the session list poll already raises the connection banner).
+fn App::poll_proposal_badge(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" ||
+    self.phase.get() != "ready" ||
+    self.show_proposals.get() ||
+    self.proposal_badge_polling.val {
+    return
+  }
+  self.proposal_badge_polling.val = true
+  request(
+    "GET",
+    "/api/tool-proposals",
+    token,
+    None,
+    fn(status, body) {
+      if self.token.get() != token {
+        return
+      }
+      self.proposal_badge_polling.val = false
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        self.proposal_pending.set(
+          pending_proposal_count(parse_tool_proposals(body)),
+        )
+      }
+    },
+    fn(_message) {
+      if self.token.get() != token {
+        return
+      }
+      self.proposal_badge_polling.val = false
+    },
+  )
 }
 
 ///|
@@ -502,7 +559,14 @@ fn App::open_proposals(self : App) -> Unit {
   // reloads that Refresh and a success on another card cause (carried by proposal id).
   self.proposal_scopes.val = []
   self.proposal_reasons.val = []
-  self.load_proposals()
+  // Refresh the toolhost's live state first so `served` is not stale (for example a managed
+  // container that finished starting or died since the DB row was written), then load the
+  // list from the refreshed state. If a toolhost refresh is already in flight, load directly.
+  if self.toolhost_loading.get() {
+    self.load_proposals()
+  } else {
+    self.load_toolhost(then_proposals=true)
+  }
 }
 
 ///|
@@ -560,6 +624,7 @@ fn App::load_proposals(self : App) -> Unit {
         )
         self.proposals.set(list)
         self.proposals_loaded.set(true)
+        self.proposal_pending.set(pending_proposal_count(list))
         self.proposal_scopes.val = new_scopes
         self.proposal_reasons.val = new_reasons
         return
