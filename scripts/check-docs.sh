@@ -27,8 +27,10 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 
 # The one number here. It is the aggregate `just check` count that README.md and
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
-# this script and fix whatever it names. Per-suite counts are deliberately not published in
-# prose (they rot faster than the total): the suites print their own `ok` lines.
+# this script and fix whatever it names. Per-suite counts are not gated here (they rot faster
+# than the total): README/AGENTS publish only the aggregate; docs/verification.md may carry a
+# descriptive per-suite table that is updated with the suites, and the suites print their own
+# `ok` lines.
 EXPECTED_CHECKS=1924
 
 # The other number: the MoonBit test total `just moon-test` reports — the kernel workspace,

@@ -265,7 +265,7 @@ Since ADR 0031 the state directory also holds the session file store — upload 
 socket launcher reports `files: true` at `GET /api/host` and file sources work without extra
 mounts. Since ADR 0032 Phase 1 it also holds the console's SQLite WAL control-plane store,
 `console.db` (+ `-wal`/`-shm`), which carries launches, `request_id` idempotency, console
-audit (24 actions), the file-facts metadata (`file_sessions`, `sources`, `artifacts`) and
+audit (25 actions), the file-facts metadata (`file_sessions`, `sources`, `artifacts`) and
 the ADR 0035 person registries (`providers`, `mcp_servers`, `skills`, `secrets` metadata,
 `toolhost`); the legacy
 `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are

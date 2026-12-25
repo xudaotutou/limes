@@ -29,7 +29,7 @@ below say what each suite covers, not how many lines it prints.
 
 **Totals on main (post-v0.21.2):** **1924** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 129 and bridge 382; 3 of the mcp-console checks cover skill enable/disable/delete, 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 129 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
 **252** Rust tests, **773** MoonBit tests on main (wasm 116, js **111**, native **546**; console **484**
 = src 88, server 83, core 73, launcher 151, session 41, db 48), **111** UI js tests, **1,592**
 wire assertions, **125** Node bridge/launcher tests (`node --test
@@ -221,7 +221,7 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   Proposals Refresh refreshes toolhost before the list and flips `served`. `console/server/mcp_discovery_wbtest.mbt` covers
   MCP discovery response selection (JSON/SSE), error extraction, clipping and page validation
   (bad names/cursors, JSON-RPC errors). Shell `mcp_console_tests.sh` covers the partial/
-  disabled/duplicate cases over HTTP, Git skill import and explicit MCP discovery
+  disabled/duplicate cases over HTTP, Git skill import, enable/disable/delete and explicit MCP discovery
   (`initialize` → `notifications/initialized` → `tools/list`, auth/session/protocol headers,
   pagination, SSE, JSON-RPC/401/no-credential/404 failures, disabled-server discovery, catalog
   refresh and audit; post-release checks cover `GET /api/secrets` `available`/`problem` and
@@ -335,7 +335,7 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   traversal, diff 404, lazy snapshots, pins, audited artifact downloads, `/api/host` (socket
   true, K8s with/without `state_pvc`, no launcher false), the audit actions
   (`attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/
-  `project_update`/`project_delete` + launch/message/stop; ADR 0035 adds the thirteen registry
+  `project_update`/`project_delete` + launch/message/stop; ADR 0035 adds the fourteen registry
   actions in `console/server` tests), P1b create extensions (one source
   mode, 400s, repo/project require `allow_shell: true` + files capability, rollback,
   `request_id`), `/api/projects` CRUD, `GET/HEAD …/export/patch` (headers/filename, empty 200
@@ -462,8 +462,9 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
-  skills lifecycle/rollback (launcher +1, server +1) and audit failure-path coverage
-  (server +1 test; assertions in existing tests).
+  skills lifecycle/rollback (launcher +1; server skills assertions are added inside existing
+  tests) and audit failure-path coverage (server +1 test, the inline credential failure;
+  further assertions in existing tests).
 - **LLM provider/MCP management (ADR 0035)**: `tests/provider_lease_tests.sh` starts a real
   console with a DB provider and a console-store secret (created through the write-only API), a
   real gateway with no provider key and a mock upstream. It checks that the gateway leases the
@@ -531,7 +532,8 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the sidebar toggle and view switching (opening Proposals closes Tools/Files/Projects and vice
   versa; selecting a session closes it), `GET /api/tool-proposals` on open/Refresh plus the
   closed-view pending badge read from the session-list poll (the list is not refetched while
-  open), toolhost-state refresh before the list on open, header count/Refresh/Close, loading/empty/error states and a 401
+  open), toolhost-state refresh before the list on open, in-view Refresh and successful
+  actions (an open waits for an in-flight refresh), header count/Refresh/Close, loading/empty/error states and a 401
   returning to the token form, cards (name/version, status, description, proposing session,
   requested permissions with the full-grammar empty display, validation presence,
   created/activated/revoked times), grant in `session` and `shared` scope, reject with a
@@ -544,7 +546,7 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   credential modes, provider api-tags/version, secrets/session-provider helpers, toolhost
   button rules), `retention_wbtest.mbt` (3), `components_wbtest.mbt` (2) and `wire.test.mjs`
   (write-only credential forms, stored-secret picker, optional mcp tools list, skill
-  import/delete, toolhost status/actions, Secrets list/create/delete/409, session provider
+  import/update/enable/disable/delete, toolhost status/actions, Secrets list/create/delete/409, session provider
   read/save/clear, Retention report/confirm/prune, 401 handling, view switching). Counts:
   **111** js package tests (84 + 17 `registries_wbtest.mbt` + 2 `components_wbtest.mbt` + 5
   `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,592** wire assertions (1,297 + 172

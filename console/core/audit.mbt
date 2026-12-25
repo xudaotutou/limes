@@ -4,7 +4,7 @@
 //
 // | store | written by | answers |
 // |---|---|---|
-// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file, git_push, project_create/update/delete, provider_create/update/delete, mcp_server_create/update/delete, skill_import/delete, secret_set/delete, toolhost_start/stop/restart), when, against which session/project or registry target (the schema-v6 `detail` JSON object), and whether it worked |
+// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file, git_push, project_create/update/delete, provider_create/update/delete, mcp_server_create/update/delete, skill_import/update/delete, secret_set/delete, toolhost_start/stop/restart), when, against which session/project or registry target (the schema-v6 `detail` JSON object), and whether it worked |
 // | the gateway's usage.jsonl (audit docs) | the gateway | what a model call cost, hash-chained |
 //
 // They are complementary by construction: the console never sees a provider response and the
@@ -152,7 +152,7 @@ pub(all) struct ConsoleAuditEntry {
   ts : UInt64
   /// The authenticated user who asked for it.
   user : String
-  /// One of the ACTION_* constants (the eleven session/file actions plus the thirteen
+  /// One of the ACTION_* constants (the eleven session/file actions plus the fourteen
   /// person registry actions: provider/mcp server/skill/secret/toolhost).
   action : String
   /// The session the action targeted.

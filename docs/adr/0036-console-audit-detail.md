@@ -57,3 +57,23 @@ opening SQLite by hand.
   pre-upgrade backup as documented in ADR 0032.
 - There is no dedicated Audit view in the browser UI yet; `GET /api/audit` (and SQLite) is the
   read entry. A read-only Audit view and per-action filters are follow-up UI work.
+
+## Update 2026-12-25 — `skill_update` (25th action) and richer detail/failure coverage
+
+The schema, read API and "never a secret value" rule above are unchanged. Later on the same
+day the audit coverage was extended without a schema change:
+
+- A 25th action, **`skill_update`**, records `{"name":"<skill>","enabled":true|false}` for
+  `PUT /api/skills/{name}`. The "24 actions" wording above is historical; current counts and
+  lists are in [console/README.md](../../console/README.md), [docs/operations.md](../operations.md)
+  and the source (`console/core/audit.mbt`).
+- `POST /api/providers/{name}/default` records `provider_update` with
+  `{"name":"<provider>","source":"default"}`; a manual `PUT` keeps `{"name":"<provider>"}`.
+- A session-scoped provider override keeps the session id as its target and records
+  `{"provider":"<name>"|null}` in `detail` (previously empty).
+- Failure paths now audited false: unknown-server/DB-read failures of MCP discovery
+  (`mcp_server_update`, `{"name","source":"discover"}`), inline credential allocation/store
+  failures (`secret_set` plus the owner `provider_*`/`mcp_server_*` action), and unknown or
+  invalid secret ids on `DELETE /api/secrets/{id}` (`secret_delete`, `{"id":...}`). Remaining
+  gaps (some post-mutation re-reads and the unlink-failure nuance) are listed in
+  [docs/limitations.md](../limitations.md).

@@ -154,7 +154,8 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
   (`#proposals-count`), **Refresh**
   (`#proposals-refresh`), **Close** (`#proposals-close`); opening first refreshes `GET /api/toolhost`
   so the `served` facts are current (for example a managed container that finished starting or
-  died), then loads the proposal list; states `#proposals-loading`,
+  died), then loads the proposal list (an open waits for an in-flight toolhost refresh; in-view
+  Refresh and successful actions use the same toolhost-then-list order); states `#proposals-loading`,
   `#proposals-empty` ("No tool proposals yet. A model in a builder session can propose one
   with limes_control/tool.propose."), `#proposals-error`, and list `#proposals`. Each card is
   `#proposal-<i>` (`data-id`/`data-name`/`data-status`) showing name/version, status badge
@@ -371,8 +372,9 @@ the form kept. `DELETE /api/mcp-servers/{name}` removes it.
 `POST /api/mcp-servers/{name}/discover` with `{}` while the other MCP actions are disabled. On
 `200 {server, discovered}` the card is replaced in place from `server` (tools count/title
 update; no list reload) and the notice says `discovered N tool(s) for MCP server "x"`. A
-refusal (`400` missing credential, `404` unknown, `502` upstream/protocol) keeps the stored
-tools and shows the console sentence; a network error shows the network sentence; `401`
+refusal (`400` missing credential, `404` unknown, `409` concurrent URL/auth/credential change,
+`502` upstream/protocol, `500` credential-read/DB/save) keeps the stored tools and shows the
+console sentence; a network error shows the network sentence; `401`
 returns to the token form. The form explains that adding/editing stores without a probe and
 that **Discover tools** fetches the live list.
 
@@ -406,8 +408,9 @@ and announces `updated 1 skill: <name>`. While the clone runs the button reads "
 "Updating…", the form controls disable and `#skills-importing` says cloning/updating may take a
 few seconds; success clears the form/update mode, announces the imported/updated names
 (`imported 2 skills: analytics, triage` / `imported 1 skill: x` / `updated 1 skill: x` / `no
-skills were imported`) and reloads; a Git/token/validation refusal keeps the typed fields and
-shows the console's sentence in the notice. One `registry-card` per skill (`#skill-<i>`,
+skills were imported` / `no skills were updated`) and reloads; a Git/token/validation refusal
+keeps the typed fields and shows the console's sentence in the notice. A **Disable/Enable**
+`PUT` or **Delete** refusal shows the console sentence and leaves the card/state unchanged. One `registry-card` per skill (`#skill-<i>`,
 `data-name`, `data-enabled`): name, optional `disabled` badge, description
 (`#skill-description-<i>`; "No description" when empty), source (`#skill-source-<i>`:
 `git <url> [@ <ref>]`), short commit (`#skill-commit-<i>`, first 8 hex chars, full 40-hex in the
@@ -687,7 +690,9 @@ page notices the 401, drops the old token and asks again.
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion
-assertions): the token form
++ 7 disabled-provider/retry/artifact + 3 New-form provider + 4 MCP Discover tools + 4
+Proposals badge/served + 3 secret-health + 7 skills lifecycle/update + 2 in-view Proposals
+served-refresh assertions; the full per-pass breakdown is above): the token form
 (including Enter), focus management, `sessionStorage`, `?since=` polling and scroll
 preservation, list/facts refresh, capability-gated Send/Stop command/Stop session (Kubernetes
 and CLI/foreign capabilities and explanations), the create flow (with and without `model`)

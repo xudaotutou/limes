@@ -372,6 +372,7 @@ $LIMES_HOME/
   tools/active/<name>/                             materialized active DB tools (read-only for the toolhost;
                                                    removed on revoke)
   skills/<name>/                                   Git-imported skill bytes (host-owned; read-only at /skills)
+  skills/.disabled-<name>/                         Disabled skill bytes (hidden; skipped by the host scan)
   mcp/catalog.json, mcp/catalogs/<session>.json    global and per-session MCP catalogs (derived from DB
                                                    mcp_servers + active DB tools + limes_control)
   uploads/<upload-id>/meta.json, blob              staging before create or human-file attach (TTL, 1 h)
@@ -846,8 +847,8 @@ auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](
    network bound to `0.0.0.0` inside; set a persistent `LIMES_TOOLHOST_STATE` when idempotency keys must survive restart; it records
    started/succeeded/failed/unknown facts but never retries a call itself) or point `LIMES_TOOLHOST_URL` at a hand-run toolhost.
 2. **Add the server** in the **MCP** view or `POST /api/mcp-servers`: `{name, url, auth_header?, tools?, artifact?, credential?|credential_ref?,
-   sessions?, enabled?}`. The person supplies the tool list (or stores `tools: []` for a later discovery pass); no registry file and no console-side
-   probe. For a local Wasm artifact, include the optional `artifact` metadata (`visibility: "session"` requires a non-empty allowlist), and reference a
+   sessions?, enabled?}`. The person supplies the tool list (or stores `tools: []` for a later discovery pass); no registry file and no probe on
+   add — **Discover tools** runs the console-side probe on demand. For a local Wasm artifact, include the optional `artifact` metadata (`visibility: "session"` requires a non-empty allowlist), and reference a
    secret by id or inline `credential`. Reserved names `limes_control`/`limes_tool_*` are refused.
 3. The console rewrites catalogs on the next MCP-touching request from `console.db`; no registry file to watch or hot-reload. A rejected update leaves
    the prior state in place, and the person sees the error in the view/API.

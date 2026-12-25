@@ -154,7 +154,9 @@ fn handle_audit(
 //   skill_import (failed before a skill list)             {"source_url":"<validated-url>"}
 //   skill_update                                          {"name":"<skill>","enabled":true|false}
 //   skill_delete                                          {"name":"<skill>"}
-//   secret_set / secret_delete                            {"id":"<sec_...>","kind":"<kind>","label":"<label>"}
+//   secret_set / secret_delete (known id)                 {"id":"<sec_...>","kind":"<kind>","label":"<label>"}
+//   secret_delete (unknown/invalid id or unreadable row)   {"id":"<sec_...>|not-an-id"}
+//   secret_set (secret-id allocation failed)               {"id":"","kind":"<kind>","label":"<label>"}
 //   toolhost_start / toolhost_stop / toolhost_restart     {"action":"start|stop|restart","mode":"managed|external","status":"<status>"}
 //
 // Secret values, bearer tokens and provider/MCP credential values never enter a detail.

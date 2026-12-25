@@ -1,7 +1,7 @@
 # console/core
 
 The framework-free core of the MoonBit console: startup configuration, session-id
-validation, single-person bearer-token authentication, the console's own audit trail (24
+validation, single-person bearer-token authentication, the console's own audit trail (25
 actions, rows in `console.db`), DB-backed provider/MCP control over the console secret store,
 the per-owner spend quota reader and retention of disposable `ephemeral/` workspace copies.
 
@@ -166,21 +166,22 @@ error messages mirror `console/launcher/config.mbt`.
 
 - `CONSOLE_AUDIT_FILE` is the **legacy** name `console-audit.jsonl` only: the one-time
   importer reads it into `console_audit` and renames it `console-audit.jsonl.imported`; the
-  console no longer writes it. There are **24** action constants: the eleven session/file
+  console no longer writes it. There are **25** action constants: the eleven session/file
   actions (`ACTION_LAUNCH`, `ACTION_STOP`, `ACTION_MESSAGE`, `ACTION_ATTACH`,
   `ACTION_ARTIFACT_PIN`, `ACTION_ARTIFACT_DOWNLOAD`, P1a `ACTION_HUMAN_FILE`, P1b
   `ACTION_GIT_PUSH`, `ACTION_PROJECT_CREATE`, `ACTION_PROJECT_UPDATE`,
-  `ACTION_PROJECT_DELETE`) and the thirteen ADR 0035 person registry actions
+  `ACTION_PROJECT_DELETE`) and the fourteen ADR 0035 person registry actions
   (`provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`,
-  `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`).
-  Registry rows record the action/person, never a secret value.
+  `skill_import`/`update`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`).
+  Registry rows record the action/person and the schema-v6 target `detail`, never a secret value.
 - `ConsoleAuditEntry { ts : UInt64, user : String, action : String, session : String,
   ok : Bool }` with `to_json_line()` (the pre-SQLite line shape, kept for the pure serializer
   and tests; documented field order `ts, user, action, session, ok`; JSON-escaped user/session
   so a newline cannot forge a record).
-- `append(home, entry) -> Result[Unit, String]` opens `<home>/console.db` (creating `<home>`
-  if needed) and appends one row to `console_audit` through `console/db`;
-  `record(home, user, action, session, ok)` is the best-effort wrapper that prints
+- `append(home, entry, detail~ = "") -> Result[Unit, String]` opens `<home>/console.db`
+  (creating `<home>` if needed) and appends one row to `console_audit` through `console/db`;
+  `detail` is the optional schema-v6 target JSON object string (never a secret value);
+  `record(home, user, action, session, ok, detail~ = "")` is the best-effort wrapper that prints
   `limes-console: warning: could not append to <home>/console.db: ...` to stderr instead of
   failing a request whose action already happened. The table is append-only (triggers reject
   `UPDATE`/`DELETE`); audit rows, like launches, live in the host-owned DB outside the agent's

@@ -666,7 +666,7 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   `LIMES_TOOLHOST_URL` external mode has no lifecycle, status is reported state rather than a
   health loop, and a missing image is a soft `failed`. Windows `up`/`down` clean up a stale
   owned `limes-toolhost` (exact labels; foreign containers untouched). No MCP server-side
-  discovery or secret reveal.
+  MCP discovery is person-triggered only (no automatic/background discovery), and there is no secret reveal.
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real
