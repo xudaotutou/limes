@@ -322,8 +322,76 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
             "no journal exists for this session; there is nothing durable to resume".to_string(),
         );
     }
+    recovery_briefing_from_events(session, &events, task, None)
+}
 
-    let unknown = unresolved_started(&events);
+/// The prompt for an explicit `--resume <task>`: the factual recovery briefing plus the new
+/// task. The new task is what this run is for; the briefing is context only and decides
+/// nothing. A session with no journal is not an error here: the absence of durable facts is
+/// stated and the new task runs, so continuing a pre-journal (legacy) session works without
+/// pretending there is a briefing. A bare `--resume` with no task keeps `recovery_briefing`'s
+/// error for that case.
+pub fn recovery_briefing_with_task(
+    session: &Path,
+    fallback_original_task: &str,
+    new_task: &str,
+) -> String {
+    let new_task = new_task.trim();
+    let events = read(session);
+    if events.is_empty() {
+        let mut out = String::new();
+        out.push_str(
+            "No durable recovery briefing is available: no journal exists for this session; there is nothing durable to resume. The host has no recorded facts about earlier operations.\n",
+        );
+        append_new_task(&mut out, new_task);
+        return out;
+    }
+    // The first `session.started` fact records the original task; the session record
+    // (`meta.json`) is a display convenience and after an earlier resume may hold a prompt.
+    let original =
+        journal_original_task(&events).unwrap_or_else(|| fallback_original_task.to_string());
+    match recovery_briefing_from_events(session, &events, &original, Some(new_task)) {
+        Ok(text) => text,
+        Err(reason) => {
+            let mut out = String::new();
+            out.push_str(&format!(
+                "No durable recovery briefing is available: {reason}.\n"
+            ));
+            append_new_task(&mut out, new_task);
+            out
+        }
+    }
+}
+
+/// The task recorded on the first `session.started` fact, when the journal has one.
+fn journal_original_task(events: &[Value]) -> Option<String> {
+    events
+        .iter()
+        .find(|event| event_kind(event) == "session.started")
+        .and_then(|event| event.get("data"))
+        .and_then(|data| data.get("task"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// Append the new-task tail shared by `recovery_briefing_with_task`. It states the task and
+/// the Freehand boundary as facts; it recommends no action and promises no retry/replay.
+fn append_new_task(out: &mut String, new_task: &str) {
+    out.push_str("\nNew task from the person:\n");
+    out.push_str(new_task);
+    out.push_str("\n\nThis run's task is the new task above. The host states facts only; it does not retry, replay or choose what to do.\n");
+}
+
+/// Build the briefing body from already-read journal events. `new_task` is `Some` only for
+/// `--resume <task>`; its tail is placed before the closing line so the whole prompt ends
+/// with the same factual boundary as the bare-resume briefing.
+fn recovery_briefing_from_events(
+    session: &Path,
+    events: &[Value],
+    task: &str,
+    new_task: Option<&str>,
+) -> Result<String, String> {
+    let unknown = unresolved_started(events);
 
     let mut out = String::new();
     out.push_str("Durable recovery briefing.\n\n");
@@ -416,6 +484,9 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
             out.push_str(status);
         }
         out.push('\n');
+    }
+    if let Some(new_task) = new_task {
+        append_new_task(&mut out, new_task);
     }
     out.push_str("\nEnd of briefing. Decide what to do next.");
     Ok(out)
@@ -720,6 +791,73 @@ mod tests {
         assert!(briefing.contains("llm-1"), "{briefing}");
         assert!(briefing.contains("outcome unknown"), "{briefing}");
         assert!(briefing.contains("Decide what to do next"), "{briefing}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn resume_with_a_new_task_includes_the_briefing_and_the_new_task() {
+        let session = temp_session("resume-task");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "original goal"}));
+        journal.append(
+            "command.started",
+            json!({"call_id": "cmd-1", "label": "make deploy"}),
+        );
+        journal.append("llm.started", json!({"call_id": "llm-1"}));
+
+        // The first `session.started` fact is the original task even when a stale record
+        // (for example a previous resume prompt in meta.json) is passed as the fallback.
+        let prompt = recovery_briefing_with_task(
+            &session,
+            "stale session-record prompt",
+            "  now finish the report  ",
+        );
+        assert!(prompt.contains("Durable recovery briefing."), "{prompt}");
+        assert!(prompt.contains("Original task: original goal"), "{prompt}");
+        assert!(!prompt.contains("stale session-record prompt"), "{prompt}");
+        assert!(prompt.contains("cmd-1"), "{prompt}");
+        assert!(prompt.contains("llm-1"), "{prompt}");
+        assert!(prompt.contains("outcome unknown"), "{prompt}");
+        assert!(
+            prompt.contains("New task from the person:\nnow finish the report\n"),
+            "{prompt}"
+        );
+        let briefing_at = prompt.find("Durable recovery briefing.").unwrap();
+        let unknown_at = prompt.find("outcome unknown").unwrap();
+        let new_task_at = prompt.find("New task from the person:").unwrap();
+        let end_at = prompt.find("End of briefing.").unwrap();
+        assert!(briefing_at < unknown_at && unknown_at < new_task_at && new_task_at < end_at);
+        let lower = prompt.to_lowercase();
+        for word in ["should", "recommend", "safe to retry"] {
+            assert!(!lower.contains(word), "{word} in {prompt}");
+        }
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn resume_with_a_new_task_states_a_missing_journal_and_still_runs_the_task() {
+        let session = temp_session("resume-task-no-journal");
+        let prompt = recovery_briefing_with_task(&session, "legacy task", "new task");
+        assert!(
+            prompt.contains("No durable recovery briefing is available"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("no journal exists for this session"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("New task from the person:\nnew task\n"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Durable recovery briefing."), "{prompt}");
+        let lower = prompt.to_lowercase();
+        for word in ["should", "recommend", "safe to retry"] {
+            assert!(!lower.contains(word), "{word} in {prompt}");
+        }
+        // A bare `--resume` (no new task) keeps refusing a session with no journal.
+        let error = recovery_briefing(&session, "legacy task").unwrap_err();
+        assert!(error.contains("no journal exists"), "{error}");
         let _ = fs::remove_dir_all(&session);
     }
 

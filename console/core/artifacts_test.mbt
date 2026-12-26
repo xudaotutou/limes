@@ -65,14 +65,14 @@ fn registry_body(servers : Array[String], sessions : String?) -> String {
 const ARTIFACT_TEST_SECRET_REF : String = "sec_000000000000000000000001"
 
 ///|
-/// Seed `console.db` from the legacy registry-fixture JSON the tests author, then build the
-/// MCP control from the DB rows + allowlists (`McpControl::from_db`). ADR 0035: the console
-/// reads `mcp_servers`/`mcp_server_sessions` and the secret store, never a registry file.
+/// Parse the legacy registry-fixture JSON the tests author into core-owned MCP server
+/// records and allowlists, then build the MCP control (`McpControl::from_rows`). ADR 0035:
+/// the console reads `mcp_servers`/`mcp_server_sessions` and the secret store, never a
+/// registry file; the server composition layer maps DB rows to these core records.
 fn seeded_artifact_control(
   root : String,
   body : String,
 ) -> Result[@core.McpControl, String] {
-  let home = root + "/home"
   let parsed = @json.parse(body) catch {
     _ => return Err("registry fixture is not valid JSON")
   }
@@ -88,21 +88,8 @@ fn seeded_artifact_control(
     Some(@json.Json::Object(map)) => map
     _ => Map([])
   }
-  // The fixture may name a credential; keep a secret row so the FK is satisfied and the
-  // ref exists to be checked for leaks.
-  let secret : @db.SecretRow = {
-    id: ARTIFACT_TEST_SECRET_REF,
-    kind: "mcp",
-    label: "fixture",
-    fingerprint: "fixture",
-    created_at: 1L,
-    updated_at: 1L,
-  }
-  match @db.upsert_secret(home, secret) {
-    Ok(_) => ()
-    Err(error) => return Err("seed secret: " + error)
-  }
-  let mut index = 0
+  let records : Array[@core.McpServerRecord] = []
+  let allowlists : Map[String, Array[String]] = Map([])
   for item in servers {
     let entry = match item {
       @json.Json::Object(map) => map
@@ -134,7 +121,7 @@ fn seeded_artifact_control(
       Some(@json.Json::String(_)) => Some(ARTIFACT_TEST_SECRET_REF)
       _ => None
     }
-    let row : @db.McpServerRow = {
+    let record : @core.McpServerRecord = {
       name,
       url,
       auth_header,
@@ -142,13 +129,8 @@ fn seeded_artifact_control(
       tools_json,
       artifact_json,
       enabled: true,
-      created_at: 1L + index.to_int64(),
-      updated_at: 1L + index.to_int64(),
     }
-    match @db.upsert_mcp_server(home, row) {
-      Ok(_) => ()
-      Err(error) => return Err("seed MCP server: " + error)
-    }
+    records.push(record)
     let allowlist : Array[String] = []
     for session, names in session_map {
       match names {
@@ -166,18 +148,15 @@ fn seeded_artifact_control(
       }
     }
     allowlist.sort_by(fn(left, right) { left.compare(right) })
-    let value : Array[String]? = if allowlist.length() == 0 {
-      None
-    } else {
-      Some(allowlist)
+    if allowlist.length() > 0 {
+      allowlists[name] = allowlist
     }
-    match @db.set_mcp_server_allowlist(home, name, value) {
-      Ok(_) => ()
-      Err(error) => return Err("seed MCP allowlist: " + error)
-    }
-    index += 1
   }
-  @core.McpControl::from_db(home, root + "/SECRETS-DIR-SENTINEL")
+  @core.McpControl::from_rows(
+    records,
+    allowlists,
+    root + "/SECRETS-DIR-SENTINEL",
+  )
 }
 
 ///|

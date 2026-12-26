@@ -6,6 +6,41 @@
 /// legacy rows and session-scoped actions leave it `""`, and the read API projects `""` (or
 /// any non-object value) as `{}` so the response shape stays uniform.
 
+// --- audit sink composition ---------------------------------------------------------------
+//
+// `console/core/audit.mbt` owns the audit vocabulary, entry shape and best-effort policy but
+// no longer imports the SQLite adapter. The server is the composition root: it installs a
+// sink that writes the same append-only `console_audit` rows through `console/db` and names
+// `<home>/console.db` in failure warnings. Every `@core.record`/`@core.append` call site is
+// unchanged.
+
+///|
+/// The SQLite-backed audit sink: one `append_audit` transaction per row (detail included),
+/// with the store path used only for the best-effort warning text.
+fn db_audit_sink() -> @core.ConsoleAuditSink {
+  @core.ConsoleAuditSink::{
+    append: fn(home, entry, detail) {
+      @db.append_audit(
+        home,
+        entry.ts.reinterpret_as_int64(),
+        entry.user,
+        entry.action,
+        entry.session,
+        entry.ok,
+        detail~,
+      )
+    },
+    store_path: fn(home) { @db.control_db_path(home) },
+  }
+}
+
+///|
+/// Install the SQLite audit sink. Called by `build_state` before any request can record an
+/// action; idempotent (installing again replaces the sink with the same functions).
+fn install_db_audit_sink() -> Unit {
+  @core.install_audit_sink(db_audit_sink())
+}
+
 ///|
 /// Decode one stored `detail` string into the JSON object returned by `GET /api/audit`.
 /// Empty, malformed or non-object values become `{}` (legacy rows predate schema v6).

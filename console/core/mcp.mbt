@@ -8,9 +8,11 @@
 //! allowed for every session. The secret value itself lives only in
 //! `<secrets_dir>/<credential_ref>` and is read only on a lease.
 //!
-//! The effective control is the DB MCP servers plus the console's dynamic servers
-//! (`limes_control` and active DB tools, added by `with_dynamic`). There is no operator
-//! registry file and no hot-reload of files.
+//! The effective control is the core's configured MCP servers plus the console's dynamic
+//! servers (`limes_control` and active DB tools, added by `with_dynamic`). The server's
+//! composition layer maps `console.db` rows to the core-owned records
+//! (`McpServerRecord`, `ActiveToolRecord`); core keeps the parsing and validation. There is
+//! no operator registry file and no hot-reload of files.
 
 ///|
 pub(all) struct McpTool {
@@ -46,6 +48,36 @@ pub(all) struct McpServer {
   /// True when `/internal/mcp/lease` must return `session_header: true` so the gateway
   /// adds `x-limes-session-id` (only the console control server).
   session_header : Bool
+}
+
+///|
+/// One configured MCP server record in the core's own vocabulary: the fields
+/// `McpControl::from_rows` needs, detached from the SQLite adapter's row type. The server
+/// loader maps a `console.db` server row to this record; `tools_json` and `artifact_json`
+/// stay raw so core keeps parsing and validation.
+pub(all) struct McpServerRecord {
+  name : String
+  url : String
+  auth_header : String
+  credential_ref : String?
+  tools_json : String
+  artifact_json : String?
+  enabled : Bool
+}
+
+///|
+/// One active DB tool record in the core's own vocabulary: the fields
+/// `McpControl::with_dynamic` needs to synthesize `limes_tool_<name>` servers, detached
+/// from the SQLite adapter's row type.
+pub(all) struct ActiveToolRecord {
+  id : String
+  name : String
+  version : String
+  description : String
+  manifest_json : String
+  wasm_sha256 : String
+  scope : String
+  session_id : String?
 }
 
 ///|
@@ -199,15 +231,15 @@ fn mcp_parse_stored_tools(
 }
 
 ///|
-/// Build the MCP control from database rows and allowlist rows. Only `enabled` rows are
-/// listed (a disabled server is neither leased nor in the catalog); artifacts are parsed
-/// with the same validation as the old registry, and duplicate artifact names across
-/// enabled servers are refused. `allowlists` maps a server name to its session allowlist;
-/// a missing/empty list means every session is allowed. `enabled` is true whenever the
-/// control is built from the DB (even with zero servers) so an empty registry still
-/// rewrites catalogs and clears stale ones.
+/// Build the MCP control from core-owned server records and allowlists. Only `enabled`
+/// records are listed (a disabled server is neither leased nor in the catalog); stored
+/// `tools_json`/`artifact_json` are parsed with the same validation as before, and
+/// duplicate artifact names across enabled servers are refused. `allowlists` maps a server
+/// name to its session allowlist; a missing/empty list means every session is allowed.
+/// `enabled` is true whenever the control is built from records (even with zero servers)
+/// so an empty registry still rewrites catalogs and clears stale ones.
 pub fn McpControl::from_rows(
-  rows : Array[@db.McpServerRow],
+  rows : Array[McpServerRecord],
   allowlists : Map[String, Array[String]],
   secrets_dir : String,
 ) -> Result[McpControl, String] {
@@ -277,37 +309,6 @@ pub fn McpControl::from_rows(
     })
   }
   Ok({ enabled: true, servers, secrets_dir, sessions, })
-}
-
-///|
-/// Read the MCP registry from `<home>/console.db` and build the control.
-pub fn McpControl::from_db(
-  home : String,
-  secrets_dir : String,
-) -> Result[McpControl, String] {
-  let rows = match @db.list_mcp_servers(home) {
-    Ok(value) => value
-    Err(error) =>
-      return Err("cannot read MCP servers from console.db: " + error)
-  }
-  let pairs = match @db.list_mcp_server_sessions(home) {
-    Ok(value) => value
-    Err(error) =>
-      return Err(
-        "cannot read the MCP server allowlists from console.db: " + error,
-      )
-  }
-  let allowlists : Map[String, Array[String]] = Map([])
-  for pair in pairs {
-    match allowlists.get(pair.0) {
-      Some(existing) => existing.push(pair.1)
-      None => {
-        let list : Array[String] = [pair.1]
-        allowlists[pair.0] = list
-      }
-    }
-  }
-  McpControl::from_rows(rows, allowlists, secrets_dir)
 }
 
 ///|
@@ -520,7 +521,7 @@ fn mcp_control_input_schema() -> @json.Json {
 }
 
 ///|
-/// Build the effective control from the DB-configured servers plus the console's dynamic
+/// Build the effective control from the configured servers plus the console's dynamic
 /// servers (ADR 0033 §4):
 ///   - `limes_control` (when proposals are enabled and the console knows its own URL),
 ///     allowed for every session, carrying `tool.propose`;
@@ -529,20 +530,16 @@ fn mcp_control_input_schema() -> @json.Json {
 ///     session scope and unrestricted for shared scope. When the toolhost URL is empty
 ///     (stopped, failed, unsupported or no override) active tools are not listed or
 ///     callable ("not served").
-/// DB-configured servers keep their DB order, tools, artifacts and allowlists. `enabled` is
-/// true when the DB control is enabled or any dynamic server exists.
+/// `active_tools` are the core-owned records loaded by the server from `console.db`;
+/// configured servers keep their record order, tools, artifacts and allowlists. `enabled`
+/// is true when the configured control is enabled or any dynamic server exists.
 pub fn McpControl::with_dynamic(
   self : McpControl,
-  home : String,
+  active_tools : Array[ActiveToolRecord],
   toolhost_url : String,
   proposals_enabled : Bool,
   self_url : String,
 ) -> Result[McpControl, String] {
-  let active = match @db.list_active_tools(home) {
-    Ok(value) => value
-    Err(error) =>
-      return Err("cannot read active tools from console.db: " + error)
-  }
   let servers : Array[McpServer] = []
   for server in self.servers {
     servers.push(server)
@@ -572,7 +569,7 @@ pub fn McpControl::with_dynamic(
   let mut has_db_tools = false
   let host_base = mcp_trim_trailing_slashes(toolhost_url.trim().to_owned())
   if host_base.length() > 0 {
-    for tool in active {
+    for tool in active_tools {
       let parsed_manifest = @json.parse(tool.manifest_json) catch {
         _ =>
           return Err(

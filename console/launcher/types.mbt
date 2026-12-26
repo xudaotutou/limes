@@ -682,6 +682,10 @@ pub(all) struct SessionSpec {
   /// The project a repo session is created from (P1b), when it uses one; carried into
   /// the launch record and omitted from JSON when None.
   mut project_id : String?
+  /// Person-initiated continuation only: pass `--resume` to the host so it builds the
+  /// durable recovery briefing for the existing session and includes the new task.
+  /// Default false; never set automatically after a crash, restart or container exit.
+  mut resume : Bool
 }
 
 ///|
@@ -697,6 +701,7 @@ pub impl Default for SessionSpec with fn default() -> SessionSpec {
     grants: SessionGrants::new(),
     request_id: None,
     project_id: None,
+    resume: false,
   }
 }
 
@@ -713,6 +718,7 @@ pub fn SessionSpec::new(task : String) -> SessionSpec {
     grants: SessionGrants::new(),
     request_id: None,
     project_id: None,
+    resume: false,
   }
 }
 

@@ -646,6 +646,13 @@ async test "tools: tools_active_nonempty ignores missing/hidden entries and sees
   // Atomic materialization staging siblings are hidden and must not count as active tools.
   @fs.mkdir(join_path(active_root, ".tmp-tool-123"), recursive=true)
   check(!tools_active_nonempty(home), "hidden .tmp-* staging dirs do not count")
+  // The managed toolhost's durable state dir is a sibling of active/, not an active tool:
+  // it alone never triggers the lazy toolhost start rule.
+  @fs.mkdir(join_path(join_path(home, "tools"), "state"), recursive=true)
+  check(
+    !tools_active_nonempty(home),
+    "tools/state sibling does not count as an active tool",
+  )
   @fs.mkdir(join_path(active_root, "real-tool"), recursive=true)
   check(tools_active_nonempty(home), "a materialized active tool -> true")
   cleanup(join_path(home, ".."))

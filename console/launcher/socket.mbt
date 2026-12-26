@@ -233,10 +233,17 @@ fn socket_agent_create_body(
       host_config["NetworkMode"] = Json::string(network.trim().to_owned())
     _ => ()
   }
+  let command : Array[String] = ["run", "--session", session]
+  // Person-initiated continuation only: `--resume` makes the host add the factual
+  // recovery briefing for this session and include the new task. Never set automatically.
+  if spec.resume {
+    command.push("--resume")
+  }
+  command.push(spec.task)
   Json::object({
     "Image": Json::string(settings.image),
     "User": Json::string(settings.user),
-    "Cmd": socket_json_string_array(["run", "--session", session, spec.task]),
+    "Cmd": socket_json_string_array(command),
     "Env": socket_env_json(agent_environment(spec, session)),
     "Labels": socket_labels_json(label_value),
     "HostConfig": Json::object(host_config),
@@ -1089,8 +1096,9 @@ fn socket_max_cost_from_agent_json(body : String) -> Double? {
 
 ///|
 /// Pull the LIMES_MODEL value the previous agent container received. A resumed
-/// limes run --session <id> appends its new task to the transcript, but the model
-/// choice is only carried by that environment; recover it before removing the container.
+/// `limes run --session <id> --resume <task>` appends its new task to the transcript, but
+/// the model choice is only carried by that environment; recover it before removing the
+/// container.
 fn socket_model_from_agent_json(body : String) -> String? {
   let parsed = @json.parse(body) catch { _ => return None }
   let env_value = match json_path(parsed, ["Config", "Env"]) {
@@ -1119,8 +1127,12 @@ fn socket_model_from_agent_json(body : String) -> String? {
 ///|
 /// Continue a finished socket session with one new task. The existing session
 /// directory (transcript, counters, ephemeral work copy) is kept; only the exited
-/// sibling containers are replaced. The previous model selection is recovered from
-/// the old agent container so a follow-up does not fall back to the provider default.
+/// sibling containers are replaced. This is a person-triggered continuation: it is the
+/// only caller that sets `SessionSpec.resume`, so the host builds the factual recovery
+/// briefing and includes the new task (`--resume <task>`). Nothing resumes a session
+/// automatically after a crash, restart or container exit. The previous model selection
+/// is recovered from the old agent container so a follow-up does not fall back to the
+/// provider default.
 pub async fn SocketLauncher::continue_session(
   self : SocketLauncher,
   handle : SessionHandle,
@@ -1189,6 +1201,8 @@ pub async fn SocketLauncher::continue_session(
     grants,
     request_id: None,
     project_id,
+    // Person-triggered continuation: ask the host for the durable recovery briefing.
+    resume: true,
   }
   self.start(spec)
 }

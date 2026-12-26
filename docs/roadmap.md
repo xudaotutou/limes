@@ -25,7 +25,8 @@ they settled. Current track and next come first, then release history, then refu
   [v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css) · [v0.20.0](#v0200--local-host-bridge-p2) ·
   [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost) ·
   [v0.21.1](#v0211--person-flow-closure-patch) · [v0.21.2](#v0212--mcp-tool-discovery) ·
-  [post-v0.21.2 on main](#post-v0212-on-main--audit-detail-k8s-secrets-proposals-alerts-and-secret-health).
+  [post-v0.21.2 on main](#post-v0212-on-main--audit-detail-k8s-secrets-proposals-alerts-and-secret-health) ·
+  [storage layers](#storage-layers-durable-facts-and-the-sqlite-control-plane-2026-12-27).
 - **Other tracks:** [Loops: implemented and next](#loops-implemented-and-next) ·
   [Deliberately not built](#deliberately-not-built).
 ## What is next
@@ -48,9 +49,14 @@ the K8s `limes-console-secrets` PVC + lease-only provider wiring + secret-store 
 the Proposals pending badge and toolhost refresh on open/Refresh/actions, secret-file health
 (`credential_health`/`available`/`problem`) with one shared read validation, and the Skills
 lifecycle (enable/disable, prefilled update, rollback-safe multi-skill import, staged atomic
-delete). **K8s toolhost lifecycle and skill delivery remain the platform follow-up**; a browser
-Audit view, managed-toolhost idempotency state and narrow concurrency/real-runtime coverage are
-still open.
+delete). **Storage layers (2026-12-27, [ADR 0037](adr/0037-durable-and-sqlite-layers.md)):**
+Phase 1 makes console continuation use the host's explicit `--resume` briefing, gives the
+managed toolhost a durable `<home>/tools/state` mount/env, takes `console/core` off `console/db`
+(domain records + audit sink port) and adds the `scripts/check-console-layers.sh` gate; the
+console durable read model (`console/durable`), file-store split, direct `@db` burn-down and the
+schema-v7 outbox/reconciler remain later phases. **K8s toolhost lifecycle and skill delivery
+remain the platform follow-up**; a browser Audit view and narrow concurrency/real-runtime
+coverage are still open.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
   and the console registries person-managed in v0.21.0 and the local-first entry closed for
@@ -950,10 +956,54 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
   bridge-before-Docker. Live Windows/Kiri/macOS runs remain unverified.
 - **Still open from the audit:** console-launched sessions run only the minimal root loop and
   cannot select harnesses, sub-agents or sandbox settings; providers have no default model;
-  stable timeline ids (both clients reconcile by content today); managed-toolhost durable
-  idempotency state; narrow create/update/discovery races; some post-mutation re-read audit
-  failures; a browser Audit view and filters; and real external MCP/Windows/K8s runs (declared
-  coverage gaps).
+  stable timeline ids (both clients reconcile by content today); narrow create/update/discovery
+  races; some post-mutation re-read audit failures; a browser Audit view and filters; and real
+  external MCP/Windows/K8s runs (declared coverage gaps). Managed-toolhost durable idempotency
+  state and the storage-layer Phase 1 slices landed on 2026-12-27 — see
+  [storage layers](#storage-layers-durable-facts-and-the-sqlite-control-plane-2026-12-27).
+
+## Storage layers: durable facts and the SQLite control plane (2026-12-27)
+
+**2026-12-27.** Post-v0.21.2 on main; no new tag yet. [ADR 0037](adr/0037-durable-and-sqlite-layers.md),
+[architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane),
+[limitations](limitations.md), [verification](verification.md).
+
+Phase 1 of the storage-layering decision closes the worst leaks and makes the remaining debt
+measurable; it adds no new package, DB, schema version or WIT import.
+
+- **Console continuation uses the host's durable briefing.** The socket launcher's
+  `continue_session` (person-triggered only; K8s and legacy local refuse continuation) passes
+  `--resume <message>` via `SessionSpec.resume`; the host builds the factual recovery briefing
+  and includes the new task. `--resume <task>` on a legacy session with no journal still runs the
+  new task and states that no journal exists; a bare `--resume` with no task still errors.
+  Started-without-finished operations stay **unknown**; no auto-resume/auto-retry/replay; no
+  retry advice; `session.resumed` records the prompt as its task fact; a legacy no-journal
+  run writes `session.started` with the new task.
+- **Managed toolhost durable idempotency state.** `<home>/tools/state` (0700) is mounted
+  read-write at `/state`; `LIMES_TOOLHOST_STATE=/state/idempotency.json`; the toolhost runs as
+  the launcher user (root bootstrap hands the state dir/file to that user; rootless Podman gets
+  `keep-id`; rootful Podman/Docker/Kiri omit it). A running container without the state
+  bind/env/user is replaced rather than reused; lazy start and soft failure are unchanged. The
+  state preserves started/finished facts only; there is still no auto-retry.
+- **`console/core` off `console/db`.** Core owns `ProviderRecord`/`McpServerRecord` and
+  `ActiveToolRecord`; DB loading/mapping lives in `console/server/mcp_registry.mbt`; the audit
+  write is a `ConsoleAuditSink` port installed at composition (`console/server/audit.mbt`) and
+  still appends the same `console_audit` rows (schema-v6 `detail` included), with tests using an
+  in-memory/no-sink path. New `scripts/check-console-layers.sh` (in `just check`): only
+  `console/db` imports `moonbit-community/sqlite3`/names `@db` in production; `console/core`
+  imports neither; direct `@db` counts in `console/server`/`console/launcher` are printed and
+  fail if they rise above the recorded baseline (Phase 3 debt).
+- **Not implemented, stated honestly:** `console/durable` and the console journal/checkpoint/
+  toolhost-state read model (Phase 2); moving the file store out of `console/launcher` (Phase 2);
+  the server/launcher `@db` burn-down (Phase 3); the schema-v7 outbox and reconciler (Phase 4).
+  Durable-first is the rule, but a crash between a DB row and a derived file can leave the
+  projection missing/stale until the next explicit boundary. Console continuation is
+  person-triggered only; the console reads no durable facts itself. `session.db`/`usage.db` and
+  Postgres remain ADR 0032 Phase 2/3.
+- **Verification:** host journal tests for `--resume <task>` and the no-journal legacy case; the
+  socket launcher's continuation argv and K8s resume refusal; managed-toolhost create body
+  (state bind, env, user, keep-id, reuse check); core blackbox tests with the audit sink port;
+  the layer gate. Current totals: [verification](verification.md).
 
 ## v0.21.2 — MCP tool discovery
 

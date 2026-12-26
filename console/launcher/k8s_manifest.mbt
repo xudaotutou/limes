@@ -109,6 +109,14 @@ pub fn pod_manifest(
   spec : SessionSpec,
   key : GatewayKeySource,
 ) -> Result[Json, String] {
+  // Kubernetes has no continuation: a Pod is its own lifecycle and the console's
+  // `continue_session` refuses K8s. Refuse an accidental `resume` instead of silently
+  // dropping it or starting a fresh Pod that looks like a continuation.
+  if spec.resume {
+    return Err(
+      "continuing a finished session is not supported by the Kubernetes launcher",
+    )
+  }
   match validate_session_id(session) {
     Err(error) => return Err("invalid session id: \{error}")
     Ok(_) => ()

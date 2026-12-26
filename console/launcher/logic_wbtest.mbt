@@ -291,6 +291,7 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     grants: SessionGrants::new(),
     request_id: None,
     project_id: None,
+    resume: false,
   }
   let agent = local_agent_arguments(
     settings, "1a2b3c-abcdef", "/srv/work", "/srv/home", "/srv/home/sessions/1a2b3c-abcdef",
@@ -416,6 +417,64 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
   @debug.assert_eq(gateway[gateway.length() - 1], "limes:test")
   check(array_has(gateway, "app.kubernetes.io/name=limes"), "gateway labels")
   check(!array_has(gateway, "--user"), "gateway keeps the image user")
+}
+
+///|
+test "argv: --resume is emitted only for a SessionSpec marked resume" {
+  let settings = LauncherSettings::new()
+  settings.backend = LauncherBackend::Local
+  settings.profile = RuntimeProfile::Docker
+  settings.image = "limes:test"
+  settings.selinux = SelinuxMode::Off
+  let plain = SessionSpec::new("new task")
+  @debug.assert_eq(plain.resume, false)
+  let default_spec : SessionSpec = Default::default()
+  @debug.assert_eq(default_spec.resume, false)
+  let plain_args = local_agent_arguments(
+    settings, "session-1", "/srv/work", "/srv/home", "/srv/home/sessions/session-1",
+    "/srv/home/human/session-1", "/srv/home/ephemeral/session-1", plain, "limes-session-1",
+    "session-1", false,
+  )
+  check(!array_has(plain_args, "--resume"), "new session passes no --resume")
+  @debug.assert_eq(plain_args[plain_args.length() - 4], "run")
+  @debug.assert_eq(plain_args[plain_args.length() - 3], "--session")
+  @debug.assert_eq(plain_args[plain_args.length() - 2], "session-1")
+  @debug.assert_eq(plain_args[plain_args.length() - 1], "new task")
+
+  let follow_up = SessionSpec::new("follow-up task")
+  follow_up.resume = true
+  follow_up.session = Some("session-1")
+  let args = local_agent_arguments(
+    settings, "session-1", "/srv/work", "/srv/home", "/srv/home/sessions/session-1",
+    "/srv/home/human/session-1", "/srv/home/ephemeral/session-1", follow_up, "limes-session-1",
+    "session-1", false,
+  )
+  @debug.assert_eq(args[args.length() - 5], "run")
+  @debug.assert_eq(args[args.length() - 4], "--session")
+  @debug.assert_eq(args[args.length() - 3], "session-1")
+  @debug.assert_eq(args[args.length() - 2], "--resume")
+  @debug.assert_eq(args[args.length() - 1], "follow-up task")
+}
+
+///|
+test "k8s manifest: an explicit resume is refused, never silently dropped" {
+  let settings = manifest_settings()
+  let spec = SessionSpec::new("follow-up task")
+  spec.resume = true
+  match
+    pod_manifest(
+      settings,
+      "1a2b3c-abcdef",
+      spec,
+      GatewayKeySource::Inline("sk-secret-value"),
+    ) {
+    Ok(_) => fail("Kubernetes must refuse continuation (resume)")
+    Err(error) =>
+      check(
+        error.contains("not supported by the Kubernetes launcher"),
+        "unexpected error: " + error,
+      )
+  }
 }
 
 ///|
@@ -1140,6 +1199,7 @@ test "k8s manifest: Pod shape, agent command, key only on the gateway, no env le
     grants: SessionGrants::new(),
     request_id: None,
     project_id: None,
+    resume: false,
   }
   let manifest = match
     pod_manifest(

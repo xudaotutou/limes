@@ -20,7 +20,10 @@
 #               answers a tools array; `GET /api/toolhost` reports the managed toolhost
 #               (lazy: stopped until a Wasm tool is active or POST /api/toolhost/start)
 #               (running from LIMES_TOOLHOST_IMAGE when present, else a soft failed status
-#               and the console stays healthy); `GET /api/providers` / `/api/secrets` are empty
+#               and the console stays healthy; the managed toolhost mounts `<home>/tools/state`
+#               rw at `/state` with `LIMES_TOOLHOST_STATE=/state/idempotency.json`, runs as
+#               `LIMES_LAUNCHER_USER`, and the root bootstrap chowns that 0700 state dir);
+#               `GET /api/providers` / `/api/secrets` are empty
 #               until the person seeds a provider through the API
 #   session     `POST /api/sessions` launches an agent + gateway pair through the socket
 #               launcher: deterministic names, session labels, shared network namespace,
@@ -377,6 +380,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 
@@ -2048,6 +2052,21 @@ def toolhost():
     })
     check_mount("toolhost mount tools active read-only", c, "/tools",
                 E("STATE_REAL") + "/tools/active", False)
+    check_mount("toolhost mount durable state read-write", c, "/state",
+                E("STATE_REAL") + "/tools/state", True)
+    check_env("toolhost", env_of(c), {
+        "LIMES_TOOLHOST_STATE": "/state/idempotency.json",
+    })
+    expect("toolhost runs as LIMES_LAUNCHER_USER (root bootstrap default)",
+           cfg(c).get("User"), "1000:1000")
+    state_dir = E("STATE_REAL") + "/tools/state"
+    try:
+        st = os.stat(state_dir)
+        expect("toolhost state dir mode is 0700", oct(stat.S_IMODE(st.st_mode)), "0o700")
+        expect("toolhost state dir is owned by LIMES_LAUNCHER_USER (root bootstrap chown)",
+               "%d:%d" % (st.st_uid, st.st_gid), "1000:1000")
+    except OSError as error:
+        bad("toolhost state dir exists under <home>/tools/state", str(error))
     net = net_of(c, "limes-console-net")
     expect_true("toolhost joins limes-console-net", net is not None,
                 "networks=%r" % (list(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys()),))
@@ -3560,6 +3579,11 @@ if docker container inspect "$TOOLHOST_NAME" >/dev/null 2>&1; then
   bad "the toolhost container was started without an active Wasm tool"
 else
   ok "no toolhost container exists while no Wasm tool is active"
+fi
+if [ -e "$STATE_REAL/tools/state" ]; then
+  bad "the toolhost state directory was created before the toolhost was needed"
+else
+  ok "no toolhost state directory is created while no Wasm tool is active"
 fi
 api POST /api/toolhost/start
 check "POST /api/toolhost/start answers 200" "200" "$API_CODE"

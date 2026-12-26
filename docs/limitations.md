@@ -172,11 +172,16 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     with its local dev tag unchanged; the console reports `unsupported` for managed K8s toolhost actions. Each
     call is one shell + CLI round trip; the typed `tools` sixth import was rejected
     ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)) and the five imports stay
-    final. `LIMES_TOOLHOST_STATE` (or `LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) is needed for
-    idempotency records across restarts. The **console-managed local toolhost container sets neither** and
-    mounts only tmpfs `/tmp`, so a managed-container restart/recreate loses idempotency records (a key
-    replays only within that container's lifetime); a hand-run or external toolhost can set the env/volume
-    itself. A managed-container state mount is follow-up work.
+    final. `LIMES_TOOLHOST_STATE` (or `LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) persists
+    idempotency records across restarts. The **console-managed local container** mounts `<home>/tools/state`
+    (0700) read-write at `/state` and sets `LIMES_TOOLHOST_STATE=/state/idempotency.json` (it runs as the
+    launcher user; the root bootstrap hands the state dir/file to that user, rootless Podman gets `keep-id`,
+    and a running container without the state bind/env/user is replaced), so started/finished/unknown facts
+    survive container recreate; back up `tools/state/` with `tools/`. It still records facts only and never
+    auto-retries an unknown outcome; losing or restoring `tools/state` without the matching `tools/` loses
+    idempotency history (a key is not reconstructed as started/finished). A hand-run or external toolhost
+    sets its own env/volume; without one, records last only for that process/container lifetime. There is no
+    automatic retry, pruning or cleanup of idempotency records.
   - **The builder is `limes:code-moonbit` only.** `limes:dev` has no `limes-forge` or MoonBit toolchain;
     `limes:code-moonbit` is still not published by `release.yml` (no GHCR tag), so a deployment builds it out of
     band. The toolhost image is published (`ghcr.io/xudaotutou/limes-toolhost`) and also built locally as
@@ -676,6 +681,20 @@ picker path is unproven live. Limits and boundaries:
     [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md); the static musl link was 8,702,400 bytes at v0.20.0
     (`not a dynamic executable`). `just moon-console-musl` and console images must keep building; future
     migrations are forward-only.
+  - **Storage layers: Phase 1 only, with explicit debt ([ADR 0037](adr/0037-durable-and-sqlite-layers.md)).**
+    `console/core` production code no longer imports `console/db` (core domain records + an audit sink port
+    installed at composition), and `scripts/check-console-layers.sh` gates that and ratchets the direct `@db`
+    call counts in `console/server`/`console/launcher`; **server and launcher still call `@db` directly**
+    within the recorded baseline (Phase 3 debt). The **file store still lives in `console/launcher`** (Phase 2
+    moves it to `console/durable`); **`console/durable` does not exist yet**, so the console has no
+    journal/checkpoint/toolhost-state read model and reads no host durable facts directly — console
+    continuation passes `--resume` and the host builds the factual briefing; K8s/local legacy continuation is
+    unsupported. There is **no schema-v7 outbox and no reconciler** (Phase 4): durable-first is the rule, but a
+    crash between a DB row and a derived file (for example an MCP catalog) can leave the projection
+    missing/stale until the next explicit boundary; nothing auto-adopts, auto-repairs, auto-resumes or
+    auto-retries a projection, task, tool or LLM call, and `unknown` stays unknown. `session.db`/`usage.db`
+    (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate. A backup set adds `<home>/tools/state/` with
+    `tools/`; restore is a person action and never auto-runs reconcile, adopt or resume.
 
 - **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a runtime with
   root-level host authority, so a Kiri "container" is not a strong security boundary: its agents are
@@ -872,8 +891,11 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
   `SessionGrants.subagents` flag is not consumed by the host. So from the console the model cannot delegate
   to `plan`/experimental loops or spawn sub-agents, and the console always runs `local` without bwrap unless
   the operator changes the deployment. CLI `limes run --allow-subagents` with `LIMES_HARNESSES` remains the
-  supported path for those. The console continuation path recovers the model, grants, spend ceiling and
-  `project_id` from the previous container/launch record; it does not change this harness/sub-agent boundary.
+  supported path for those. The console continuation path (socket launcher only) recovers the model, grants,
+  spend ceiling and `project_id` from the previous container/launch record and passes `--resume <message>` so
+  the host adds its factual recovery briefing and the new task (a legacy session with no journal still runs the
+  new task and states that no journal exists); it is person-triggered only — nothing auto-resumes after a
+  crash/restart — and it does not change this harness/sub-agent boundary.
 - **Providers have no default model.** A session created without `model` falls back to the host's built-in
   `gpt-4o-mini` regardless of the provider's `base_url`/style; the provider row has no model field and the
   console does not forward `LIMES_MODEL` from the environment. Non-OpenAI-compatible providers therefore
@@ -920,10 +942,12 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
   shell `exec.jsonl` exit 0. That E2E predates the generalization to `LIMES_LAUNCHER=socket` +
   `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`; those profiles, Linux `start`, root/non-root users, `down` and
   soft stop via Engine API `kill` are covered by fake-Engine unit tests and the Docker/CI-only smoke, not a
-  recorded live run. Automatic continuation is socket-launcher-only (Kiri: a later message replaces exited
-  containers and resumes the session; grants, model, spend ceiling and `project_id` are now recovered and
-  unit-tested, but there is no automated live console-to-host continuation E2E); other launchers use the
-  inbox-only path. The socket mount gives the console runtime control (single-person trust model); Kiri is
+  recorded live run. Continuation is socket-launcher-only and person-triggered (Kiri: a later message replaces
+  exited containers and runs the next turn with `--resume`; grants, model, spend ceiling, `project_id` and the
+  factual briefing are recovered/passed and unit-tested, but there is no automated live console-to-host
+  continuation E2E); K8s and legacy local launchers refuse continuation and use the inbox-only path. The
+  console itself does not read the host journal/checkpoint; the host builds the briefing. The socket mount gives
+  the console runtime control (single-person trust model); Kiri is
   root-equivalent (its added root group does not change the UID); the Windows entry targets Windows/Kiri only.
   See [Console on Windows and Kiri](kiri-local.md).
 

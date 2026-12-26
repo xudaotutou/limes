@@ -383,6 +383,7 @@ check: kernel gateway audit mcp
     @just audit-test
     @sh scripts/check_imports.sh
     @sh scripts/check-console-security.sh
+    @sh scripts/check-console-layers.sh
     @sh scripts/check-names.sh
     @sh scripts/check-docs.sh
     @sh scripts/check-deploy-state.sh

@@ -7,9 +7,10 @@
 //! session id; the lease is the only place the plaintext key leaves the console, and it
 //! never appears in an agent environment, session record, catalog, audit row or log.
 //!
-//! `from_rows` builds the control from database rows (and `from_db` reads them from the
-//! console store); only enabled providers are selectable. There is no file registry and no
-//! single-provider fallback: a provider is configured through the console API.
+//! `from_rows` builds the control from core-owned `ProviderRecord` values; the server's
+//! composition layer maps `console.db` rows to those records. Only enabled providers are
+//! selectable. There is no file registry and no single-provider fallback: a provider is
+//! configured through the console API.
 
 ///|
 pub(all) struct LlmProvider {
@@ -21,6 +22,22 @@ pub(all) struct LlmProvider {
   credential_ref : String?
   api_tags : Array[String]
   anthropic_version : String?
+}
+
+///|
+/// One provider registry record in the core's own vocabulary: the fields
+/// `ProviderControl::from_rows` needs, detached from the SQLite adapter's row type. The
+/// server loader maps a `console.db` provider row to this record; `api_tags_json` stays raw
+/// so parsing and validation remain in core.
+pub(all) struct ProviderRecord {
+  name : String
+  base_url : String
+  style : String
+  api_tags_json : String
+  anthropic_version : String?
+  credential_ref : String?
+  is_default : Bool
+  enabled : Bool
 }
 
 ///|
@@ -99,13 +116,14 @@ fn provider_parse_api_tags(
 }
 
 ///|
-/// Build the lease/policy control from database rows. Only `enabled` rows are selectable;
-/// the default is the row flagged `is_default` when it is enabled, otherwise the first
-/// enabled row (`created_at ASC, name ASC` as stored). Session overrides that name a
-/// disabled/unknown provider are dropped so the session follows the default. A row with no
-/// `credential_ref` is still listed (the lease fails clearly if selected).
+/// Build the lease/policy control from core-owned provider records. Only `enabled` records
+/// are selectable; the default is the record flagged `is_default` when it is enabled,
+/// otherwise the first enabled record (`created_at ASC, name ASC` as supplied by the
+/// loader). Session overrides that name a disabled/unknown provider are dropped so the
+/// session follows the default. A record with no `credential_ref` is still listed (the
+/// lease fails clearly if selected). Parsing/validation of `api_tags_json` stays here.
 pub fn ProviderControl::from_rows(
-  rows : Array[@db.ProviderRow],
+  rows : Array[ProviderRecord],
   sessions : Map[String, String],
   secrets_dir : String,
 ) -> Result[ProviderControl, String] {
@@ -155,30 +173,6 @@ pub fn ProviderControl::from_rows(
     sessions: filtered,
     secrets_dir,
   })
-}
-
-///|
-/// Read the provider registry from `<home>/console.db` and build the control.
-pub fn ProviderControl::from_db(
-  home : String,
-  secrets_dir : String,
-) -> Result[ProviderControl, String] {
-  let rows = match @db.list_providers(home) {
-    Ok(value) => value
-    Err(error) => return Err("cannot read providers from console.db: " + error)
-  }
-  let pairs = match @db.list_provider_sessions(home) {
-    Ok(value) => value
-    Err(error) =>
-      return Err(
-        "cannot read the session provider overrides from console.db: " + error,
-      )
-  }
-  let sessions : Map[String, String] = Map([])
-  for pair in pairs {
-    sessions[pair.0] = pair.1
-  }
-  ProviderControl::from_rows(rows, sessions, secrets_dir)
 }
 
 ///|

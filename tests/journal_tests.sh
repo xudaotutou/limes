@@ -75,6 +75,109 @@ case "$journal" in
   *) bad "journal command did not expose the crash fact" ;;
 esac
 
+# An explicit resume with a new task includes the factual briefing and the new task; the
+# unknown started operation stays unknown and no retry recommendation is added.
+TASK_RESUME="$TMP/home/sessions/durable-task-resume"
+TASK_RESUME_JOURNAL="$TASK_RESUME/journal.jsonl"
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/one.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-task-resume "task resume setup" >/dev/null 2>"$TMP/resume-task-setup.err" )
+python3 - "$TASK_RESUME_JOURNAL" <<'PY'
+import json, sys
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps({
+        "ts": 1, "seq": 999, "kind": "command.started",
+        "data": {"call_id": "cmd-crashed-task", "label": "finish deploy"},
+        "prev": "0" * 64, "hash": "stale",
+    }, separators=(",", ":")) + "\n")
+PY
+cat > "$TMP/three.mock" <<'MOCK'
+{"action":"done","summary":"continued with new task"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/three.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-task-resume --resume "finish the cleanup" \
+    >"$TMP/resume-task.out" 2>"$TMP/resume-task.err" )
+check "explicit --resume with a new task reaches the model" "continued with new task" "$(cat "$TMP/resume-task.out")"
+if python3 - "$TASK_RESUME/memory/transcript.json" "$TASK_RESUME_JOURNAL" <<'PY'
+import json, sys
+transcript, journal = sys.argv[1:3]
+messages = json.load(open(transcript))
+prompts = [
+    message["content"] for message in messages
+    if isinstance(message.get("content"), str)
+    and "Durable recovery briefing." in message["content"]
+    and "New task from the person:" in message["content"]
+]
+assert len(prompts) == 1, prompts
+prompt = prompts[0]
+assert "Original task: task resume setup" in prompt, prompt
+assert "cmd-crashed-task" in prompt and "outcome unknown" in prompt, prompt
+assert "New task from the person:\nfinish the cleanup\n" in prompt, prompt
+assert prompt.index("Durable recovery briefing.") < prompt.index("New task from the person:") < prompt.index("End of briefing."), prompt
+lower = prompt.lower()
+for word in ["should", "recommend", "safe to retry"]:
+    assert word not in lower, (word, prompt)
+events = [json.loads(line) for line in open(journal) if line.strip()]
+resumed = [event["data"] for event in events if event["kind"] == "session.resumed"]
+assert len(resumed) == 1, resumed
+assert "New task from the person:" in resumed[-1]["task"], resumed[-1]
+assert "finish the cleanup" in resumed[-1]["task"], resumed[-1]
+PY
+then
+  ok "explicit --resume <task> combines the briefing with the new task; unknowns stay unknown"
+else
+  bad "explicit --resume <task> did not combine the briefing and the new task correctly"
+fi
+
+# A session started before the journal existed has no briefing to build. `--resume <task>`
+# states that fact and still runs the new task; bare `--resume` keeps refusing it.
+LEGACY="$TMP/home/sessions/durable-legacy"
+mkdir -p "$LEGACY"
+cat > "$TMP/legacy.mock" <<'MOCK'
+{"action":"done","summary":"legacy continued"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/legacy.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-legacy --resume "continue the legacy session" \
+    >"$TMP/legacy.out" 2>"$TMP/legacy.err" )
+check "explicit --resume with a task continues a session that has no journal" "legacy continued" "$(cat "$TMP/legacy.out")"
+if python3 - "$LEGACY/memory/transcript.json" "$LEGACY/journal.jsonl" <<'PY'
+import json, sys
+transcript, journal = sys.argv[1:3]
+messages = json.load(open(transcript))
+prompts = [
+    message["content"] for message in messages
+    if isinstance(message.get("content"), str)
+    and "No durable recovery briefing is available" in message["content"]
+]
+assert len(prompts) == 1, prompts
+prompt = prompts[0]
+assert "no journal exists for this session" in prompt, prompt
+assert "New task from the person:\ncontinue the legacy session\n" in prompt, prompt
+events = [json.loads(line) for line in open(journal) if line.strip()]
+assert [event["kind"] for event in events][0] == "session.started", events
+assert "continue the legacy session" in events[0]["data"]["task"], events[0]
+PY
+then
+  ok "a journal-less session gets a factual 'no briefing' note plus the new task"
+else
+  bad "a journal-less session did not state the missing briefing or lost the new task"
+fi
+LEGACY_EMPTY="$TMP/home/sessions/durable-legacy-empty"
+mkdir -p "$LEGACY_EMPTY"
+legacy_rc=0
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/three.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-legacy-empty --resume \
+    >"$TMP/legacy-empty.out" 2>"$TMP/legacy-empty.err" ) || legacy_rc=$?
+check "bare --resume on a session with no journal still fails" "1" "$legacy_rc"
+if grep -q "no journal exists" "$TMP/legacy-empty.err"; then
+  ok "bare --resume on a session with no journal names the missing journal"
+else
+  bad "bare --resume on a session with no journal lost its error"
+fi
+
 # Background task lifecycle: spawn/wait are recorded, and repeated polls do not duplicate
 # the terminal event because the host owns a per-task once-only set.
 cat > "$TMP/tasks.mock" <<'MOCK'

@@ -132,13 +132,14 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
 - **Toolhost** (`Toolhost` view; `GET /api/toolhost`, `POST /api/toolhost/start|stop|restart`). **Optional and lazy**: no Wasm tool → no
   container. Locally the console's socket launcher manages one container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`
   (default `limes-toolhost:dev`; released as `ghcr.io/xudaotutou/limes-toolhost`), mounting `<host_home>/tools/active` read-only at `/tools` and
-  running `serve --tools-dir /tools --listen 0.0.0.0:19876`. On startup it starts only when `<home>/tools/active/` has at least one active tool;
+  `<host_home>/tools/state` read-write at `/state` with `LIMES_TOOLHOST_STATE=/state/idempotency.json` (durable started/finished idempotency
+  facts; it runs as `LIMES_LAUNCHER_USER`, rootless Podman keep-id), running `serve --tools-dir /tools --listen 0.0.0.0:19876`. On startup it starts only when `<home>/tools/active/` has at least one active tool;
   otherwise it reports `stopped` (or refreshes an already-running owned container) and starts no new container. Activating a tool (auto or person
   grant) starts it on demand; `POST /api/toolhost/start` starts it explicitly. Status is `running`/`stopped`/`failed`/`unsupported`/`external` with
   a `detail` sentence; a start/restart against a missing image (or startup with active tools) returns/warns `failed` with a build hint while
-  `GET /api/toolhost` reflects the live container state (`stopped` when absent). Starting reuses a running owned container only when its image and
-  network match the requested ones; a stale console-managed container (for example after `LIMES_TOOLHOST_IMAGE` changed) is replaced, while a
-  foreign same-name container is refused and left untouched. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management
+  `GET /api/toolhost` reflects the live container state (`stopped` when absent). Starting reuses a running owned container only when its image,
+  network and durable-state bind/env/user match the requested ones; otherwise it is replaced (a pre-durable container from before the upgrade is
+  replaced automatically), while a foreign same-name container is refused and left untouched. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management
   reports `unsupported` this iteration.
 
 **Secrets and keys are never in the DB, audit, catalogs, logs, argv or a session.** The console secret store is outside `$LIMES_HOME` (local
@@ -499,7 +500,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts and the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -989,6 +990,9 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
                                       paths or grants; written by start/up, removed by down)
   tools/candidates/<tl_id>/            proposed tool manifest + entry (host-owned)
   tools/active/<name>/                 materialized active DB tools (toolhost reads read-only)
+  tools/state/idempotency.json         managed toolhost idempotency facts (started/finished/unknown;
+                                       mounted read-write at /state in the toolhost container;
+                                       host-owned, never in console.db)
   skills/<name>/                       Git-imported skill bytes (host-owned; mounted read-only at
   skills/.disabled-<name>/             Disabled skill bytes (hidden; skipped by the host scan)
                                        /skills in local/socket sessions; read-only index per run)
@@ -1113,6 +1117,22 @@ tables empty — there is no import from the removed file-based registry files);
 `request_id` is not unique (stop copies repeat it; replay uses the newest row). Per-table schema: [operations: Console state
 store](operations.md#console-state-store-sqlite-wal).
 
+### Storage layers and ownership (ADR 0037)
+
+[ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the target layering and the one-writer-per-fact rule behind these stores:
+interfaces → core/ports → durable adapter (`console/durable`, target), SQLite adapter (`console/db`), runtime adapter
+(`console/launcher`, target runtime-only); the host, gateway and toolhost own their durable facts (`journal.jsonl`/`checkpoints/`,
+`audit/usage.jsonl`, the managed toolhost's `tools/state/idempotency.json`). Implemented in this change: `console/core` production code no
+longer imports `console/db` (core domain records + an audit sink port installed at composition), `scripts/check-console-layers.sh` gates
+that and ratchets the direct `@db` call counts in `console/server`/`console/launcher`, console continuation calls the host's `--resume`
+(the host builds the factual briefing and the new message is the task), and the managed toolhost state is mounted as above. **Still debt:**
+`console/durable` and a console journal/checkpoint read model do not exist yet; the file store still lives in `console/launcher`;
+server/launcher still call `@db` directly within the recorded baseline; there is no outbox table (schema v7) or reconciler, so a crash
+between a DB row and a derived file (for example a catalog) can leave the projection missing/stale until the next explicit boundary.
+Durable-first (write the owning fact, then the derived projection) is the rule; outbox/reconcile is Phase 4. Ownership matrix, phases and
+Freehand guardrails: [ADR 0037](adr/0037-durable-and-sqlite-layers.md#freehand-check); compact summary:
+[architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane).
+
 ### Filesystem and replica requirements
 
 - **Local POSIX filesystem only:** WAL needs shared memory and POSIX locking; no NFS/SMB/RWX for `<home>`/`console.db`. **Windows/Kiri:** the
@@ -1121,7 +1141,7 @@ store](operations.md#console-state-store-sqlite-wal).
   plus `<config>/secrets` and `git.token` to back up. **One console replica** (one
   writer; multi-node/HA is Phase 3 Postgres). **Kubernetes:** the DB lives on the console's own `/state` PVC (`limes-console-state`), single-node in
   Phase 1. **Windows/Kiri:** state root on a WSL ext4/Kiri volume, not DrvFs. **Ownership:** host-owned, outside the agent's write reach; the console is
-  the only DB writer; the toolhost reads only `<home>/tools/active`; session records remain model-writable files; human-file bytes sit on the read-only
+  the only DB writer; the toolhost reads only `<home>/tools/active` and writes only its own state under `<home>/tools/state`; session records remain model-writable files; human-file bytes sit on the read-only
   `/human` channel. Detail: [architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files).
 
 ### Legacy files: imported once, then `.imported`
@@ -1145,7 +1165,8 @@ up together with the secret store and the rest of the state:
   can lose committed transactions.
 - **Restore:** stopped, put the backup (and its `-wal`/`-shm` if copied) back at `<home>/console.db`; `.imported` files are not needed.
 - Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` + `tools/active/`; the toolhost serves the
-  materialized files), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`.
+  materialized files) **and `<home>/tools/state/`** (the managed toolhost's idempotency facts; a restored `tools/` without it loses
+  idempotency history), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`.
   **The console secret store (`<config>/secrets`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
   `credential_ref` ids, so a DB restore without the secret store leaves providers/MCP servers without credentials (they fail leases clearly; they are
   not silently recreated; the APIs/UI report the missing file and leases/discovery refuse it). Per-session catalogs regenerate. On K8s:
@@ -1259,10 +1280,12 @@ tools ignore the MCP server allowlist. Workflow: build/test → propose → gran
 Locally the console's socket launcher owns one container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE` (default
 `limes-toolhost:dev`; the released image is `ghcr.io/xudaotutou/limes-toolhost` with the same tags as the runtime/console images):
 
-- mounts `<host_home>/tools/active` read-only at `/tools`, runs `serve --tools-dir /tools --listen 0.0.0.0:19876`, publishes **no host port**, and
+- mounts `<host_home>/tools/active` read-only at `/tools` and `<host_home>/tools/state` read-write at `/state`, runs
+  `serve --tools-dir /tools --listen 0.0.0.0:19876` with `LIMES_TOOLHOST_STATE=/state/idempotency.json`, publishes **no host port**, and
   carries ownership labels (`app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console`);
-- is started idempotently by the console server on startup and by `POST /api/toolhost/start`; `POST /api/toolhost/stop` and `/restart` act on the
-  owned container, and `limes-console down` removes it best-effort (only when its labels match — a foreign same-name container is never touched);
+- is started lazily (at console startup only when active tools already exist, on first tool activation, or by `POST /api/toolhost/start`);
+  `POST /api/toolhost/stop` and `/restart` act on the owned container, and `limes-console down` removes it best-effort (only when its labels
+  match — a foreign same-name container is never touched);
 - reports real state at `GET /api/toolhost` and in the **Toolhost** view: `{mode, url, image, status, detail, updated_at}` with `status` one of
   `running`, `stopped`, `starting`, `failed`, `unsupported`, `external`. A missing image is a soft `failed` with a build hint
   (`just image-toolhost`); the console keeps running and active DB tools stay unserved until the image exists and it starts.
@@ -1281,7 +1304,10 @@ export LIMES_TOOLHOST_URL="http://limes-toolhost-external:19876"
 ```
 
 Bound to `0.0.0.0:19876` **inside** the private network and never published (`serve` executes artifacts). `LIMES_TOOLHOST_STATE` (or
-`LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) persists idempotency records across restarts. A host toolhost on `127.0.0.1` is
+`LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) persists idempotency records across restarts. The **managed container sets
+`LIMES_TOOLHOST_STATE=/state/idempotency.json` on the `<home>/tools/state` mount**, so started/finished idempotency facts survive container
+recreate; it still never auto-retries an unknown outcome, and the state only records those call facts (never a task queue). Back up
+`tools/state/` with `tools/`. A hand-run/external toolhost sets its own state env/volume. A host toolhost on `127.0.0.1` is
 unreachable from a gateway container; Kubernetes uses a Service/Pod name (its example is unchanged this iteration:
 [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033)).
 
@@ -1329,8 +1355,9 @@ limes-mcp call limes_tools hello_tool '{"text":"x"}'
 The call appears in the gateway ledger as `mcp:<server>/<tool>`; the result is ordinary untrusted tool output. Arbitrary commands are refused by the
 tool-first policy, and a call is one shell + CLI round trip (no typed `tools` import: ADR 0029).
 
-**Limits and safety.** The toolhost reads only `<home>/tools/active`, never `console.db`, and holds no DB/compiler/provider/MCP key. The active
-directory is mounted read-only; the toolhost stays on the private console network and is never published publicly (it executes artifacts).
+**Limits and safety.** The toolhost reads only `<home>/tools/active`, writes only `<home>/tools/state/idempotency.json`, never `console.db`, and
+holds no DB/compiler/provider/MCP key. The active directory is mounted read-only and the state directory read-write; the toolhost stays on the
+private console network and is never published publicly (it executes artifacts).
 `limes:code-moonbit` is the only builder image. Quotas, size limits and digest validation reject clearly and never truncate. The **Proposals** view
 is the UI for DB tools; the **MCP** view configures person MCP servers; no marketplace or OCI publication. Back up `<home>/tools/`, `console.db` and
 the secret store together; catalogs are derived. A separated sandbox cannot reach the gateway, so networked MCP there waits for the broker in
@@ -1387,7 +1414,7 @@ A console-started session is an ordinary session directory plus a launch record.
 `LIMES_LAUNCHER=none`); **soft-stop** a socket session (`POST /api/sessions/{id}/stop`; 409 when not running/live; 501 for K8s; legacy local uses
 `host.pid` + `SIGUSR1`); **delete/stop** (`DELETE /api/sessions/{id}` removes the containers/Pods after checking labels/ownership and keeps the
 session record; a local gateway can outlive its agent until then); **message** through the read-only human channel (for a finished socket session a
-message replaces the exited containers and resumes the session, keeping its model, grants, spend ceiling and `project_id`); **attach human files** (running only; no message/sources change); **prune** only
+message replaces the exited containers and continues with the host's explicit `--resume`: the new message is the task and the host prepends its factual recovery briefing from the journal/checkpoint — started-without-finished operations stay **unknown**, and a legacy session with no journal proceeds with the new task while stating that no journal exists; it keeps the model, grants, spend ceiling and `project_id`; continuation is person-triggered only, with no auto-resume/auto-retry/replay); **attach human files** (running only; no message/sources change); **prune** only
 `ephemeral/` (`GET /api/retention` candidates; `POST /api/retention/prune`; token holder; rows/snapshots are not pruned; staging is TTL-swept);
 **attach files** / **keep deliverables** ([Files and outputs](#files-and-outputs)); and **create from a repo/project, manage Projects, export a patch
 and push a branch** ([Repository sources](#repository-sources-git-p1b), [Projects](#projects), [Export/push](#export-a-patch-and-push-a-branch)).

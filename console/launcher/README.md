@@ -21,7 +21,8 @@ records and file-fact metadata), so it can be tested and used on its own.
 
 | file | what it holds |
 |---|---|
-| `types.mbt` | constants (including `LIMES_AUDIT_FILE` and `gateway_default_user`), enums (runtime profile, SELinux mode, pull policy, backend), `SessionSpec`/`SessionHandle`/`SessionStatus`, `AuditMount`, launch record, diagnostics, env types, JSON shapes |
+| `types.mbt` | constants (including `LIMES_AUDIT_FILE` and `gateway_default_user`), enums (runtime profile, SELinux mode, pull policy, backend), `SessionSpec` (incl. `resume : Bool`, default false — person-triggered continuation only)/`SessionHandle`/`SessionStatus`, `AuditMount`, launch record, diagnostics, env types, JSON shapes |
+| `inspect.mbt` | local runtime `inspect` parsing: id/labels/state/image/network plus `user`, `env` and bind `mounts` (`InspectInfo`, `InspectMount`), used to verify the managed toolhost's durable state bind/env/user before reuse |
 | `config.mbt` | `LauncherSettings::from_env` (the launcher-local parser for every `LIMES_LAUNCHER*` variable) |
 | `util.mbt` | paths (including absolute/ancestor checks for the audit mount), env filtering, JSON accessors, boundary-safe truncation, debug quoting, timestamps |
 | `process.mbt` | child-process runner: no inherited environment, optional stdin, timeout, Windows `.cmd` handling, `ETXTBSY` retry |
@@ -40,7 +41,7 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-dir `git.token` (parent of `LIMES_CONSOLE_SECRETS_DIR`, then `LIMES_CONSOLE_CONFIG_DIR`, then a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
 | `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only reader/writer of secret values |
 | `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/` with backup + multi-skill rollback; manifest SHA-256 over commit + sorted files), `skill_set_enabled` (`.disabled-<name>` rename + row update with rollback), `skill_delete` (staged dirs + DB row + restore on DB failure), `skills_dir` |
-| `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
+| `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `<host_home>/tools/state:/state` rw + `LIMES_TOOLHOST_STATE=/state/idempotency.json` (ADR 0037 durable idempotency), `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels, launcher-user/keep-id rules and durable-config reuse check; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
@@ -57,7 +58,7 @@ pub async fn launcher_from_config(settings : LauncherSettings, home : String) ->
 pub async fn Launcher::start(self, spec : SessionSpec) -> Result[SessionHandle, String]
 pub async fn Launcher::status(self, handle : SessionHandle) -> Result[SessionStatus, String]
 pub async fn Launcher::stop(self, handle : SessionHandle) -> Result[Unit, String]
-pub async fn Launcher::continue_session(self, handle : SessionHandle, message : String, owner : String?) -> Result[SessionHandle, String]
+pub async fn Launcher::continue_session(self, handle : SessionHandle, message : String, owner : String?, project_id~ : String? = None) -> Result[SessionHandle, String]
 pub async fn Launcher::diagnose(self, handle : SessionHandle) -> Result[SessionDiagnostics?, String]
 pub async fn Launcher::soft_stop(self, handle : SessionHandle) -> Result[Unit, String]
 ```
@@ -107,9 +108,16 @@ ephemeral tree.
 
 A finished socket session can be continued: `continue_session` inspects the old agent container
 (which must still exist), recovers `LIMES_MODEL` from its environment, verifies and removes the
-exited gateway and agent by labels and captured ID, and calls `start` with the same session id
-and the new message as the task. The host's `--session` resume path keeps the transcript, counters
-and ephemeral work copy; `socket_seed_ephemeral_workspace` skips an existing `work` directory so a
+exited gateway and agent by labels and captured ID, and calls `start` with the same session id,
+the new message as the task and `SessionSpec.resume = true` (the only place it is set; create
+requests and `SessionSpec::new`/`Default` leave it false). The socket agent `Cmd` then appends
+`--resume` before the new task, so the host builds its factual recovery briefing and includes the
+new task (ADR 0037); the legacy local argv helper mirrors `--resume` when `spec.resume` is true,
+but `Launcher::continue_session` is socket-only — `Local`/`K8s` return "not supported", and the
+K8s Pod manifest refuses `spec.resume = true` with "continuing a finished session is not
+supported by the Kubernetes launcher". Nothing sets `resume` automatically after a crash,
+restart or container exit. The host's `--session` path keeps the transcript, counters and
+ephemeral work copy; `socket_seed_ephemeral_workspace` skips an existing `work` directory so a
 resume does not overwrite prior edits. The server triggers this only for a socket session whose
 host lock is free; running sessions still append to the inbox.
 
@@ -315,12 +323,23 @@ pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart
 - **Managed local toolhost (`toolhost.mbt`):** the console's socket launcher starts/keeps one
   container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`
   (default `limes-toolhost:dev`; a published tag works), mounts `<host_home>/tools/active`
-  read-only at `/tools`, runs `serve --tools-dir /tools --listen 0.0.0.0:19876`, publishes no
-  host port and carries `app.kubernetes.io/name=limes`, `limes/console-role=toolhost`,
-  `limes/console-managed-by=limes-console`. Start is idempotent; stop/restart act only on a
-  container whose labels match (a foreign same-name container is never replaced, stopped or
-  adopted). `LIMES_TOOLHOST_URL` set → mode `external` (no lifecycle); Kubernetes → mode
-  `managed`/`unsupported`; a missing image is a soft `failed` with a build hint, never a throw.
+  read-only at `/tools` **and `<host_home>/tools/state` read-write at `/state`**, sets
+  `LIMES_TOOLHOST_STATE=/state/idempotency.json`, runs as the launcher user (root bootstrap
+  hands the state dir/file to that user; rootless Podman gets `keep-id`; rootful
+  Podman/Docker/Kiri omit it), runs `serve --tools-dir /tools --listen 0.0.0.0:19876`, publishes
+  no host port and carries `app.kubernetes.io/name=limes`, `limes/console-role=toolhost`,
+  `limes/console-managed-by=limes-console`. Pure builders:
+  `toolhost_create_body(settings, host_tools_active, host_state_dir, image, network, selinux,
+  userns_keep_id)` and `toolhost_local_run_arguments(settings, host_tools_active, host_state_dir,
+  image, network, selinux, userns_keep_id)`. Start is idempotent per labels; a running owned
+  container is reused only when image, network and durable state bind (source/dest/rw), env
+  `LIMES_TOOLHOST_STATE` and `Config.User` all match — otherwise it is replaced, so a
+  pre-durable running container from before the upgrade is replaced automatically; a foreign
+  same-name container is never replaced, stopped or adopted. A root-run console chowns
+  `<home>/tools/state` (and an existing regular `idempotency.json`) to `settings.user`; a failed
+  chown is a soft `failed` status. `LIMES_TOOLHOST_URL` set → mode
+  `external` (no lifecycle); Kubernetes → mode `managed`/`unsupported`; a missing image is a
+  soft `failed` with a build hint, never a throw.
   Status/detail is persisted in the `toolhost` singleton row. `down` on Linux best-effort
   removes the owned container; the Windows launcher's `up`/`down` also replace/remove a stale
   owned `limes-toolhost` with the same exact labels (foreign containers untouched).
@@ -666,7 +685,9 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   `.disabled-<name>`, which the host scan skips). The managed toolhost is local/ socket
   only: K8s reports `unsupported` (its Deployment/Service is separately applied and unchanged),
   `LIMES_TOOLHOST_URL` external mode has no lifecycle, status is reported state rather than a
-  health loop, and a missing image is a soft `failed`. Windows `up`/`down` clean up a stale
+  health loop, and a missing image is a soft `failed`. Its `<home>/tools/state` mount keeps
+  started/finished idempotency facts across recreate (ADR 0037) and it still never auto-retries
+  an unknown outcome. Windows `up`/`down` clean up a stale
   owned `limes-toolhost` (exact labels; foreign containers untouched). No MCP server-side
   MCP discovery is person-triggered only (no automatic/background discovery), and there is no secret reveal.
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure

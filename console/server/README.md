@@ -4,9 +4,12 @@ The only package in the rewritten console that imports MoonBack. Every other con
 (`console/core`, `console/session`, `console/launcher`, `console/db`) is HTTP-free, so the
 web framework is isolated to this boundary and could be replaced without touching the control
 plane's rules. The server writes **no files** and no launch/file-fact/human-file rows: those
-are written by `console/launcher`/`console/core` through `console/db`; it reads the launch/
+are written by `console/launcher` through `console/db`; it reads the launch/
 audit state back through the launcher (and uses `@db.control_db_path` to name
-`<home>/console.db` in the stop-404 error). Its DB writes are P1b project CRUD:
+`<home>/console.db` in the stop-404 error). It is the composition root for ADR 0037: `build_state` installs the
+SQLite audit sink (`audit.mbt` → `@core.install_audit_sink`) so core's audit port still writes
+the same append-only `console_audit` rows, and `mcp_registry.mbt` loads provider/MCP/active-tool
+rows and maps them to core records. Its DB writes are P1b project CRUD:
 `projects.mbt` inserts/updates/deletes project rows through `console/db` for `/api/projects`
 (audited through `console/core`), Phase 1 tool sedimentation: tool/build/grant/control-event
 rows for `/mcp` and `/api/tool-proposals` through `console/db`, ADR 0035 person registry
@@ -15,7 +18,11 @@ rows through `console/db` for `/api/providers`, `/api/mcp-servers`, `/api/secret
 `GET,HEAD /api/audit` (`audit.mbt`), with artifact files written by
 `console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`
 and the managed toolhost container by `console/launcher/toolhost.mbt` (the server writes no
-files). The toolhost never reads or writes `console.db`; the server never runs tools.
+files). `console/core` production code no longer imports `console/db` (ADR 0037); the server's
+direct `@db` references are within the gate's **131** baseline (`scripts/check-console-layers.sh`,
+Phase 3 debt). The toolhost never reads or writes `console.db`; the server never runs tools;
+the console's person-triggered continuation calls the socket launcher's `continue_session`
+(`--resume`).
 
 The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
 `auth.rs`). The rules below were checked against a real `target/debug/limes-console` over

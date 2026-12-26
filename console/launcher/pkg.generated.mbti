@@ -658,7 +658,7 @@ pub let toolhost_command_args : Array[String]
 
 pub let toolhost_container_name : String
 
-pub fn toolhost_create_body(String, String, String, Bool) -> @json.Json
+pub fn toolhost_create_body(LauncherSettings, String, String, String, String, Bool, Bool) -> @json.Json
 
 pub let toolhost_image_var : String
 
@@ -668,7 +668,7 @@ pub fn toolhost_labels_owned(Map[String, String]) -> Bool
 
 pub let toolhost_listen_address : String
 
-pub fn toolhost_local_run_arguments(LauncherSettings, String, String, String, Bool) -> Array[String]
+pub fn toolhost_local_run_arguments(LauncherSettings, String, String, String, String, Bool, Bool) -> Array[String]
 
 pub let toolhost_managed_by_label : String
 
@@ -851,6 +851,16 @@ pub(all) struct InspectInfo {
   exit_code : Int32?
   image : String?
   network : String?
+  user : String?
+  env : Map[String, String]
+  mounts : Array[InspectMount]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct InspectMount {
+  source : String
+  destination : String
+  rw : Bool
 }
 
 pub(all) struct K8sLauncher {
@@ -1058,6 +1068,7 @@ pub(all) struct SessionSpec {
   mut grants : SessionGrants
   mut request_id : String?
   mut project_id : String?
+  mut resume : Bool
 }
 pub fn SessionSpec::new(String) -> Self
 pub impl Default for SessionSpec

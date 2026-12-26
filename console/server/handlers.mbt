@@ -1156,6 +1156,9 @@ async fn handle_create(
     },
     request_id,
     project_id: recorded_project_id,
+    // A create request starts a new run, never a continuation. Only the person-triggered
+    // continuation path sets resume=true.
+    resume: false,
   }
   let requested = session
   // The session mounts its own catalog (<home>/mcp/catalogs/<session>.json); pick up a

@@ -79,6 +79,9 @@ async fn build_state(
   launcher : @launcher.Launcher,
   legacy_echo : Bool,
 ) -> ServerState {
+  // Composition root: install the SQLite audit sink before any handler can record an
+  // action. `console/core` owns the port; the server wires `console/db` into it.
+  install_db_audit_sink()
   let state : ServerState = {
     config,
     launcher,

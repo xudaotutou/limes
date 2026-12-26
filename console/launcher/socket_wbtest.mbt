@@ -207,6 +207,12 @@ async test "socket: start creates two labelled containers with key only in gatew
           "agent gets LIMES_SKILLS=/skills",
         )
         check(
+          request_body.contains(
+            "\"Cmd\":[\"run\",\"--session\",\"socket-test-1\",\"a socket-launched task\"]",
+          ),
+          "a new session never passes --resume: " + request_body,
+        )
+        check(
           request_body.contains("app.kubernetes.io/name"),
           "agent has ownership labels",
         )
@@ -811,6 +817,13 @@ async test "socket: continuation keeps grants, model, spend ceiling and project 
   check(
     agent_create.contains("LIMES_MODEL=zai/glm-5.3"),
     "continuation keeps the previous model",
+  )
+  check(
+    agent_create.contains(
+      "\"Cmd\":[\"run\",\"--session\",\"socket-cont-1\",\"--resume\",\"a follow-up task\"]",
+    ),
+    "person-triggered continuation passes --resume with the new task: " +
+    agent_create,
   )
   check(
     agent_create.contains("LIMES_ALLOW_SHELL=1"),

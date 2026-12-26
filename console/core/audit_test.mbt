@@ -1,47 +1,57 @@
-// Black-box tests for the console's append-only action audit (ported from
-// console_audit.rs), including JSON escaping, nested home creation and the DB rows.
-// Append-only immutability (UPDATE/DELETE triggers) is enforced by `console/db` and
-// covered by its own tests; this file asserts the rows the console writes.
+// Black-box tests for the console's append-only action audit: the entry shape, the pure
+// JSON serializer, the action vocabulary, the composition-time audit-sink port and its
+// predictable no-sink behavior. The SQLite `console_audit` rows written by the installed
+// sink (including `detail`, nested home creation and append-only triggers) are covered by
+// the server audit-sink tests and `console/db` tests.
 
 ///|
-fn open_audit_db(home : String) -> @db.ControlDb raise {
-  match @db.open_control_db(home) {
-    Ok(value) => value
-    Err(error) => fail("could not open the console DB: " + error)
+/// A minimal in-memory sink: captures each forwarded append and reports `<home>/console.db`
+/// as its store path.
+fn audit_capture_sink(
+  homes : Array[String],
+  entries : Array[@core.ConsoleAuditEntry],
+  details : Array[String],
+) -> @core.ConsoleAuditSink {
+  @core.ConsoleAuditSink::{
+    append: fn(home, entry, detail) {
+      homes.push(home)
+      entries.push(entry)
+      details.push(detail)
+      Ok(())
+    },
+    store_path: fn(home) { home + "/console.db" },
   }
 }
 
 ///|
-fn audit_rows(home : String) -> Array[@db.AuditRow] raise {
-  let db = open_audit_db(home)
-  defer db.close()
-  match db.list_audit() {
-    Ok(rows) => rows
-    Err(error) => fail("could not list the audit rows: " + error)
-  }
-}
-
-///|
-test "audit: entries are appended as rows with the documented fields" {
+test "audit: entries are forwarded through the installed sink with the documented fields" {
   let home = temp_dir("audit")
   defer cleanup(home)
+  let homes : Array[String] = []
+  let entries : Array[@core.ConsoleAuditEntry] = []
+  let details : Array[String] = []
+  @core.install_audit_sink(audit_capture_sink(homes, entries, details))
+  defer @core.clear_audit_sink()
 
   @core.record(home, "alice", @core.ACTION_LAUNCH, "s1", true)
   @core.record(home, "bob", @core.ACTION_MESSAGE, "s1", false)
 
-  let rows = audit_rows(home)
-  assert_eq(rows.length(), 2)
-  assert_eq(rows[0].user, "alice")
-  assert_eq(rows[0].action, "launch")
-  assert_eq(rows[0].session, "s1")
-  assert_eq(rows[0].ok, true)
-  assert_eq(rows[0].ts > 0L, true)
-  assert_eq(rows[0].seq < rows[1].seq, true)
-  assert_eq(rows[1].user, "bob")
-  assert_eq(rows[1].action, "message")
-  assert_eq(rows[1].session, "s1")
-  assert_eq(rows[1].ok, false)
-  assert_eq(rows[1].ts > 0L, true)
+  assert_eq(entries.length(), 2)
+  assert_eq(homes[0], home)
+  assert_eq(homes[1], home)
+  assert_eq(entries[0].user, "alice")
+  assert_eq(entries[0].action, "launch")
+  assert_eq(entries[0].session, "s1")
+  assert_eq(entries[0].ok, true)
+  assert_eq(entries[0].ts > 0UL, true)
+  assert_eq(entries[1].user, "bob")
+  assert_eq(entries[1].action, "message")
+  assert_eq(entries[1].session, "s1")
+  assert_eq(entries[1].ok, false)
+  assert_eq(entries[1].ts > 0UL, true)
+  assert_eq(entries[1].ts >= entries[0].ts, true)
+  assert_eq(details[0], "")
+  assert_eq(details[1], "")
 
   // The legacy JSONL file is no longer written by the console.
   assert_eq(@fs.path_exists(home + "/" + @core.CONSOLE_AUDIT_FILE), false)
@@ -80,12 +90,17 @@ test "audit: entries are appended as rows with the documented fields" {
 }
 
 ///|
-test "audit: caller values are stored verbatim and JSON escaping cannot forge a record" {
+test "audit: caller values are forwarded verbatim and JSON escaping cannot forge a record" {
   let home = temp_dir("audit-escape")
   defer cleanup(home)
+  let homes : Array[String] = []
+  let entries : Array[@core.ConsoleAuditEntry] = []
+  let details : Array[String] = []
+  @core.install_audit_sink(audit_capture_sink(homes, entries, details))
+  defer @core.clear_audit_sink()
 
   // Values are validated upstream, but even an unvalidated value must stay one value
-  // (typed SQLite columns, and one escaped JSON string in the pure serializer).
+  // (typed entries, and one escaped JSON string in the pure serializer).
   let entry : @core.ConsoleAuditEntry = {
     ts: 42UL,
     user: "a\"b\\c\nd",
@@ -97,10 +112,11 @@ test "audit: caller values are stored verbatim and JSON escaping cannot forge a 
     Ok(_) => ()
     Err(error) => fail("append failed: " + error)
   }
-  let rows = audit_rows(home)
-  assert_eq(rows.length(), 1)
-  assert_eq(rows[0].user, "a\"b\\c\nd")
-  assert_eq(rows[0].ts, 42L)
+  assert_eq(entries.length(), 1)
+  assert_eq(homes[0], home)
+  assert_eq(entries[0].user, "a\"b\\c\nd")
+  assert_eq(entries[0].ts, 42UL)
+  assert_eq(details[0], "")
   let line = entry.to_json_line()
   assert_eq(line.contains("\n"), false)
   let parsed = @json.parse(line) catch {
@@ -117,29 +133,41 @@ test "audit: caller values are stored verbatim and JSON escaping cannot forge a 
 }
 
 ///|
-test "audit: append creates the home directory when it does not exist" {
-  let root = temp_dir("audit-nested")
-  defer cleanup(root)
-  let home = root + "/nested/deep"
-  match
-    @core.append(home, {
-      ts: 1UL,
-      user: "alice",
-      action: @core.ACTION_STOP,
-      session: "s1",
-      ok: true,
-    }) {
-    Ok(_) => ()
-    Err(error) => fail("append failed: " + error)
+test "audit: append fails predictably and record warns without an installed sink" {
+  let home = temp_dir("audit-no-sink")
+  defer cleanup(home)
+  @core.clear_audit_sink()
+  let entry : @core.ConsoleAuditEntry = {
+    ts: 1UL,
+    user: "alice",
+    action: @core.ACTION_STOP,
+    session: "s1",
+    ok: true,
   }
-  let rows = audit_rows(home)
-  assert_eq(rows.length(), 1)
-  assert_eq(rows[0].action, "stop")
-  assert_eq(rows[0].ts, 1L)
+  match @core.append(home, entry) {
+    Ok(_) => fail("append must fail without an installed sink")
+    Err(error) => assert_true(error.contains("audit sink is not installed"))
+  }
+  // `record` stays best-effort: a missing sink is a warning, never a failed call or a
+  // legacy JSONL write.
+  @core.record(home, "alice", @core.ACTION_STOP, "s1", true)
+  assert_eq(@fs.path_exists(home + "/" + @core.CONSOLE_AUDIT_FILE), false)
+
+  // A failing sink is likewise best-effort for `record`, while `append` surfaces the error.
+  @core.install_audit_sink(@core.ConsoleAuditSink::{
+    append: fn(_home, _entry, _detail) { Err("store unavailable") },
+    store_path: fn(home) { home + "/console.db" },
+  })
+  defer @core.clear_audit_sink()
+  @core.record(home, "alice", @core.ACTION_STOP, "s1", true)
+  match @core.append(home, entry) {
+    Ok(_) => fail("append must surface the sink error")
+    Err(error) => assert_eq(error, "store unavailable")
+  }
 }
 
 ///|
-test "audit: the eleven action constants keep their documented wire values" {
+test "audit: the 25 action constants keep their documented wire values" {
   assert_eq(@core.ACTION_LAUNCH, "launch")
   assert_eq(@core.ACTION_STOP, "stop")
   assert_eq(@core.ACTION_MESSAGE, "message")
@@ -151,12 +179,31 @@ test "audit: the eleven action constants keep their documented wire values" {
   assert_eq(@core.ACTION_PROJECT_CREATE, "project_create")
   assert_eq(@core.ACTION_PROJECT_UPDATE, "project_update")
   assert_eq(@core.ACTION_PROJECT_DELETE, "project_delete")
+  assert_eq(@core.ACTION_PROVIDER_CREATE, "provider_create")
+  assert_eq(@core.ACTION_PROVIDER_UPDATE, "provider_update")
+  assert_eq(@core.ACTION_PROVIDER_DELETE, "provider_delete")
+  assert_eq(@core.ACTION_MCP_SERVER_CREATE, "mcp_server_create")
+  assert_eq(@core.ACTION_MCP_SERVER_UPDATE, "mcp_server_update")
+  assert_eq(@core.ACTION_MCP_SERVER_DELETE, "mcp_server_delete")
+  assert_eq(@core.ACTION_SKILL_IMPORT, "skill_import")
+  assert_eq(@core.ACTION_SKILL_UPDATE, "skill_update")
+  assert_eq(@core.ACTION_SKILL_DELETE, "skill_delete")
+  assert_eq(@core.ACTION_SECRET_SET, "secret_set")
+  assert_eq(@core.ACTION_SECRET_DELETE, "secret_delete")
+  assert_eq(@core.ACTION_TOOLHOST_START, "toolhost_start")
+  assert_eq(@core.ACTION_TOOLHOST_STOP, "toolhost_stop")
+  assert_eq(@core.ACTION_TOOLHOST_RESTART, "toolhost_restart")
 }
 
 ///|
-test "audit: optional detail is stored on the row, defaults empty and keeps the legacy line shape" {
+test "audit: optional detail is forwarded, defaults empty and keeps the legacy line shape" {
   let home = temp_dir("audit-detail")
   defer cleanup(home)
+  let homes : Array[String] = []
+  let entries : Array[@core.ConsoleAuditEntry] = []
+  let details : Array[String] = []
+  @core.install_audit_sink(audit_capture_sink(homes, entries, details))
+  defer @core.clear_audit_sink()
 
   @core.record(
     home,
@@ -183,15 +230,15 @@ test "audit: optional detail is stored on the row, defaults empty and keeps the 
     Err(error) => fail("append with detail failed: " + error)
   }
 
-  let rows = audit_rows(home)
-  assert_eq(rows.length(), 3)
-  assert_eq(rows[0].detail, "{\"name\":\"p1\"}")
-  assert_eq(rows[1].detail, "")
+  assert_eq(entries.length(), 3)
+  assert_eq(details[0], "{\"name\":\"p1\"}")
+  assert_eq(details[1], "")
   assert_eq(
-    rows[2].detail,
+    details[2],
     "{\"id\":\"sec_1\",\"kind\":\"api_key\",\"label\":\"label\"}",
   )
-  // The pure pre-SQLite line serializer is unchanged: detail is a DB column, not part of
+  assert_eq(entries[2].ts, 7UL)
+  // The pure pre-SQLite line serializer is unchanged: detail is a store column, not part of
   // the historical JSONL shape.
   let line = @core.ConsoleAuditEntry::{
     ts: 42UL,

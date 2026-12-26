@@ -389,6 +389,8 @@ $LIMES_HOME/
   tools/candidates/<tl_id>/                        proposed tool manifest + entry (host-owned; 0755/0644)
   tools/active/<name>/                             materialized active DB tools (read-only for the toolhost;
                                                    removed on revoke)
+  tools/state/idempotency.json                     managed toolhost idempotency facts (started/finished/unknown;
+                                                   mounted rw at /state, host-owned, never in console.db)
   skills/<name>/                                   Git-imported skill bytes (host-owned; read-only at /skills)
   skills/.disabled-<name>/                         Disabled skill bytes (hidden; skipped by the host scan)
   mcp/catalog.json, mcp/catalogs/<session>.json    global and per-session MCP catalogs (derived from DB
@@ -528,8 +530,8 @@ downgrade) — back up before upgrading. The legacy importer is
 unchanged (only `outputs`/`pinned` rows; never creates `declared` rows) and is covered by
 [local-first](local-first.md#legacy-files-imported-once-then-imported).
 
-**What stays a file:** `sessions/<id>/` records, `audit/usage.jsonl` (gateway ledger), `memory/transcript.json`, the human channel (`inbox.jsonl`,
-`files/`, `project.md`), `workspaces/` seeds (including `.git`), `ephemeral/`, snapshot blobs, `tools/candidates/` + `tools/active/`, imported skill
+**What stays a file:** `sessions/<id>/` records (including `journal.jsonl`/`checkpoints/`), `audit/usage.jsonl` (gateway ledger), `memory/transcript.json`, the human channel (`inbox.jsonl`,
+`files/`, `project.md`), `workspaces/` seeds (including `.git`), `ephemeral/`, snapshot blobs, `tools/candidates/` + `tools/active/` + `tools/state/` (managed-toolhost idempotency facts), imported skill
 bytes under `skills/`, pushed remote branches, MCP catalogs, the console **secret store** (`<secrets_dir>/<sec_…>`), config/keys (`config.json`,
 `git.token`), and (P2, local only) transient `host-bridge.json` (not part of a backup). Tool proposals/builds/grants/control events and the person
 registries are DB rows (v6); no secret value, provider key or Git token enters the DB. `human_files` rows are in the DB but bytes are on the human channel (K8s `limes-human-channels`, read-only at `/human`). Full path map:
@@ -537,17 +539,32 @@ registries are DB rows (v6); no secret value, provider key or Git token enters t
 
 **Ownership and security.** `console/db` (the sixth console package) is the only writer; it reaches SQLite through `moonbit-community/sqlite3@0.2.5`
 (Apache-2.0, SQLite 3.49.1, native+wasm, transitive `moonbitlang/async` 0.22.7/0.22.11), statically linked, and owns the schema, migrations and
-one-time legacy importer. `console/launcher` and `console/core` call it; `console/server` writes no files and no launch/file-fact rows directly — its
-DB writes are project rows (`/api/projects`), tool/build/grant/control-event rows (`/api/tool-proposals`, `/mcp`) and person registry rows
-(`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`) through `console/db`, with artifact files written by
-`console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`, and the managed toolhost container by
-`console/launcher/toolhost.mbt`. The toolhost reads only `<home>/tools/active` and never reads or writes `console.db`. The DB
+one-time legacy importer. `console/launcher` still calls it directly (within the recorded baseline; Phase 3 debt), and `console/server` writes no
+files and no launch/file-fact rows directly — its DB writes are project rows (`/api/projects`), tool/build/grant/control-event rows
+(`/api/tool-proposals`, `/mcp`) and person registry rows (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`)
+through `console/db`, with artifact files written by `console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`,
+and the managed toolhost container by `console/launcher/toolhost.mbt`. `console/core` production code no longer imports `console/db`: it owns
+domain records (`ProviderRecord`/`McpServerRecord`) and an audit sink port installed by the server, so the same append-only `console_audit`
+rows (detail included) are still written through `console/db`. The toolhost reads only `<home>/tools/active`, writes only its own state under
+`<home>/tools/state`, and never reads or writes `console.db`. The DB
 is host-owned and outside the agent's write reach (local `/state` read-only; on K8s on the console's own PVC); it is not encrypted and has no per-user
 ACLs — the token holder can read every row, and backups must be protected like session records and the audit ledger. `DELETE`/stop/rollback errors and
 warnings name `<home>/console.db` where they used to name `launches.jsonl`.
 
+**Storage layers and remaining debt (ADR 0037).** [ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the target layering
+(interfaces → core/ports → durable adapter `console/durable`, SQLite adapter `console/db`, runtime adapter `console/launcher`) and one
+writer per fact; the compact diagrams/matrix are in
+[architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane). Implemented now: core off `@db` (domain records +
+audit sink port), the layer gate `scripts/check-console-layers.sh` (only `console/db` imports SQLite/names `@db`; core imports neither;
+server/launcher `@db` baselines are printed and must not increase), console continuation via host `--resume`, and the managed toolhost `tools/state`
+mount. Not implemented / debt: `console/durable` and a console journal/checkpoint read model; the file store still lives in `console/launcher`
+(Phase 2); server/launcher direct `@db` calls within the baseline (Phase 3); no schema-v7 outbox or reconciler (Phase 4) — durable-first is the
+rule, but a crash between a DB row and a derived file can leave the projection missing/stale until the next explicit boundary. Console
+continuation is person-triggered only; no auto-resume/retry/replay; a missing-journal legacy session runs the new task and states that no journal
+exists; empty `--resume` with no journal still errors. `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate.
+
 **Backup and restore** ([local-first](local-first.md#backup-and-restore)): online `.backup`/`VACUUM INTO`, or stop and copy DB + `-wal`/`-shm`
-together; restore stopped at `<home>/console.db`. Keep snapshots, `tools/candidates/` + `tools/active/` (no automatic rematerialization), imported skills (`skills/`), **the secret store
+together; restore stopped at `<home>/console.db`. Keep snapshots, `tools/candidates/` + `tools/active/` (no automatic rematerialization) + `tools/state/` (managed-toolhost idempotency facts; restore with `tools/`), imported skills (`skills/`), **the secret store
 (`<config>/secrets`)** and the matching DB, seeds, the human channel and session records in the same backup set; `human_files` rows and human bytes must
 be restored together. A DB restored without the secret store leaves providers/MCP servers without credentials (clear lease failure, not silent loss). On K8s: `console.db`,
 snapshots, `tools/` and catalogs on `limes-console-state`; human bytes/`project.md` on `limes-human-channels`; repo seeds/session records on the
@@ -601,8 +618,9 @@ and the set is a launch-time list of files, not a registry. The image ships both
 ```
 limes run [--session <id>] [--task-file <f>] [--allow-subagents] [--resume]
            [--ephemeral [--apply]] <task>               run one session (--resume with no task:
-                                                       recovery briefing; --ephemeral works in a
-                                                       copy and returns a diff; --apply writes it)
+                                                       recovery briefing; --resume <task>: briefing
+                                                       + new task, no auto-retry; --ephemeral works
+                                                       in a copy and returns a diff; --apply writes it)
 limes sessions [--json]                                list sessions
 limes show <id>                                        a session's record and result
 limes journal <id> [--json] [--summary]                durable journal facts / derived read model
@@ -790,6 +808,23 @@ With Kubernetes, a StatefulSet or Job with a PVC and `restartPolicy: OnFailure` 
 `limes run --session <id> --resume`. The console does not auto-resume a session and the host does not auto-retry a journal `started` record.
 `journal.jsonl` marks started-without-finished operations `unknown`; inspect external systems before retrying.
 
+**Explicit resume forms (host).** A bare `limes run --session <id> --resume` turns the factual recovery briefing itself into the task (it
+errors when the session has no journal: "nothing durable to resume"). `limes run --session <id> --resume "<new task>"` builds the same
+briefing and **includes the new task** as this run's task: the briefing states the original task (from the first `session.started` fact,
+falling back to `meta.json`), unknown started operations, resume count, delivered human messages, checkpoint state and recent facts, then
+`New task from the person: <task>`; it gives no retry/replay advice. A **legacy session with no journal** (or a restored record without
+durable facts) still runs the new task and states explicitly that no journal exists; it does not error or invent facts (it writes
+`session.started` for the new task, since it has no prior journal events). Ask the model to inspect unknown operations; nothing on the host or
+console retries, replays or resumes on its own.
+
+**Console continuation (person-triggered).** For a finished socket session, a message from the console replaces the exited containers and
+starts the next run with `--resume <message>`: the new message is the task and the host prepends its factual recovery briefing (the same
+facts as above; no auto-retry). This is the only console continuation path; after a crash/restart or container exit nothing resumes
+automatically, and K8s and legacy local continuation stay unsupported (`continue_session` refuses; the K8s Pod manifest also refuses a resume
+spec). A legacy/no-journal session takes the new-task path above.
+The console itself does not read or render the journal/checkpoint; a console durable read model (`console/durable`) is Phase 2 of
+[ADR 0037](adr/0037-durable-and-sqlite-layers.md).
+
 Journal events carry a schema version (`v`, currently `1`; a line without it reads as version 1). `session.resumed` records `resume_count`, and the
 recovery briefing states that number as a fact (how a person/model sees a crash loop; neither host nor console acts on it). The host journals each
 delivered human line as a `human.message` fact (`offset` = end byte offset in the inbox, `bytes`/`sha256` of the line, `preview` capped at 200 chars),
@@ -844,8 +879,10 @@ auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](
   `tool_granted`, `tool_rejected`, `tool_revoked`, `tool_propose_denied`), separate from `console_audit`. The grant is a capability/safety decision, not
   a judgment on the abstraction.
 4. **Serve:** locally the console's socket launcher starts and reports the managed `limes-toolhost` container from `LIMES_TOOLHOST_IMAGE` (default
-   `limes-toolhost:dev`, released as `ghcr.io/xudaotutou/limes-toolhost`), with `<home>/tools/active` mounted read-only at `/tools` and `serve
-   --tools-dir /tools --listen 0.0.0.0:19876`; status/start/stop/restart are in the **Toolhost** view or `/api/toolhost`. A missing image is a soft
+   `limes-toolhost:dev`, released as `ghcr.io/xudaotutou/limes-toolhost`), with `<home>/tools/active` mounted read-only at `/tools`, `<home>/tools/state`
+   mounted read-write at `/state` and `LIMES_TOOLHOST_STATE=/state/idempotency.json`, and `serve --tools-dir /tools --listen 0.0.0.0:19876`; the
+   idempotency facts survive container recreate (still no auto-retry), and status/start/stop/restart are in the **Toolhost** view or
+   `/api/toolhost`. A missing image is a soft
    failure reported with a build hint; active tools are then recorded/granted but `served:false`, not listed or callable. `LIMES_TOOLHOST_URL` is only
    an external override (mode `external`; hand-run command: [local-first](local-first.md#3-toolhost-managed-local-container)); K8s keeps its
    pre-v0.21 toolhost Deployment/Service and `LIMES_TOOLHOST_URL`. While served, active DB tools appear as catalog servers `limes_tool_<name>` at
@@ -862,8 +899,9 @@ auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](
 ### Person-managed MCP servers and external artifacts (ADR 0035)
 
 1. **Serve** manifests directly with `limes-toolhost serve <manifest...> --listen ...` (host loopback, or a `limes-toolhost` container on a private
-   network bound to `0.0.0.0` inside; set a persistent `LIMES_TOOLHOST_STATE` when idempotency keys must survive restart; it records
-   started/succeeded/failed/unknown facts but never retries a call itself) or point `LIMES_TOOLHOST_URL` at a hand-run toolhost.
+   network bound to `0.0.0.0` inside; set a persistent `LIMES_TOOLHOST_STATE` when idempotency keys must survive restart — the console-managed
+   container already sets `/state/idempotency.json` on `<home>/tools/state`; it records started/succeeded/failed/unknown facts but never retries a
+   call itself) or point `LIMES_TOOLHOST_URL` at a hand-run toolhost.
 2. **Add the server** in the **MCP** view or `POST /api/mcp-servers`: `{name, url, auth_header?, tools?, artifact?, credential?|credential_ref?,
    sessions?, enabled?}`. The person supplies the tool list (or stores `tools: []` for a later discovery pass); no registry file and no probe on
    add — **Discover tools** runs the console-side probe on demand. For a local Wasm artifact, include the optional `artifact` metadata (`visibility: "session"` requires a non-empty allowlist), and reference a

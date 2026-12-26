@@ -256,6 +256,12 @@ pub fn local_agent_arguments(
   args.push("run")
   args.push("--session")
   args.push(session)
+  // Person-initiated continuation only (`SessionSpec.resume`). The host builds the durable
+  // recovery briefing for the existing session and includes the new task; nothing here
+  // resumes a session automatically.
+  if spec.resume {
+    args.push("--resume")
+  }
   args.push(spec.task)
   args
 }

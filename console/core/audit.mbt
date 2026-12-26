@@ -25,7 +25,11 @@
 // (validate_user_name, validate_session_id) and are stored as typed SQLite values (not JSON
 // text), so a newline cannot forge an extra record.
 //
-// Writes go through `console/db` (one SQLite transaction per row, WAL + synchronous=FULL).
+// Core owns the action vocabulary, entry shape and best-effort policy; the append-only store
+// is a port. The composition root installs a `ConsoleAuditSink` with `install_audit_sink`:
+// the server installs the SQLite adapter (`console/db.append_audit`, one transaction per row,
+// WAL + synchronous=FULL), and tests install an in-memory sink. Without an installed sink,
+// `append` fails predictably and `record` warns without failing the request.
 
 ///|
 /// Legacy name of the pre-SQLite audit file. `console/db` imports it once and renames it
@@ -178,7 +182,38 @@ pub fn ConsoleAuditEntry::to_json_line(self : ConsoleAuditEntry) -> String {
 }
 
 ///|
-/// Append one audit entry to the `console_audit` table in `<home>/console.db`.
+/// The audit store port installed at composition time. `core` never imports the SQLite
+/// adapter: the server maps the adapter's `append_audit` and `control_db_path` onto this
+/// shape, while tests install an in-memory sink.
+pub(all) struct ConsoleAuditSink {
+  /// Append one entry (with its optional schema-v6 detail) to the append-only audit store.
+  /// `home` is the console state root; the sink owns the store location and row shape.
+  append : (String, ConsoleAuditEntry, String) -> Result[Unit, String]
+  /// Human-readable store location for the best-effort warning in `record`.
+  store_path : (String) -> String
+}
+
+///|
+/// The installed audit sink, or `None` before composition installs one.
+let installed_audit_sink : Ref[ConsoleAuditSink?] = Ref(None)
+
+///|
+/// Install the audit sink used by `append` and `record`. Called by the server's composition
+/// root (and by tests); installing again replaces the previous sink.
+pub fn install_audit_sink(sink : ConsoleAuditSink) -> Unit {
+  installed_audit_sink.val = Some(sink)
+}
+
+///|
+/// Remove the installed audit sink. Production never calls this; tests use it to check the
+/// predictable no-sink behavior.
+pub fn clear_audit_sink() -> Unit {
+  installed_audit_sink.val = None
+}
+
+///|
+/// Append one audit entry through the installed audit sink (the server wires it to the
+/// `console_audit` table in `<home>/console.db`).
 ///
 /// `detail` is the optional schema-v6 target detail: a small JSON object string (for example
 /// `{"name":"p1"}` or `{"id":"sec_...","kind":"credential","label":"p1 key"}`), never a secret
@@ -188,15 +223,13 @@ pub fn append(
   entry : ConsoleAuditEntry,
   detail~ : String = "",
 ) -> Result[Unit, String] {
-  @db.append_audit(
-    home,
-    entry.ts.reinterpret_as_int64(),
-    entry.user,
-    entry.action,
-    entry.session,
-    entry.ok,
-    detail~,
-  )
+  match installed_audit_sink.val {
+    Some(sink) => (sink.append)(home, entry, detail)
+    None =>
+      Err(
+        "console audit sink is not installed (install_audit_sink must run at composition time)",
+      )
+  }
 }
 
 ///|
@@ -224,8 +257,15 @@ pub fn record(
   match append(home, entry, detail~) {
     Ok(_) => ()
     Err(error) =>
-      eprintln(
-        "limes-console: warning: could not append to \{@db.control_db_path(home)}: \{error}",
-      )
+      match installed_audit_sink.val {
+        Some(sink) =>
+          eprintln(
+            "limes-console: warning: could not append to \{(sink.store_path)(home)}: \{error}",
+          )
+        None =>
+          eprintln(
+            "limes-console: warning: could not append an audit record under \{home}: \{error}",
+          )
+      }
   }
 }

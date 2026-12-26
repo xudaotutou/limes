@@ -37,6 +37,8 @@ pub fn usage() -> &'static str {
       [--ephemeral [--apply]] <task>               run one session (one task);
                                                    --resume with no task builds a factual
                                                    recovery briefing from the journal;
+                                                   --resume <task> includes that briefing
+                                                   and the new task (no automatic retry);
                                                    --ephemeral works in a copy and returns a
                                                    diff, --apply writes it back;
                                                    sub-agents are off unless allowed here
@@ -199,17 +201,30 @@ async fn run(args: &[String]) -> Result<()> {
         }
         None => task_parts.join(" "),
     };
-    let task = if resume && task.trim().is_empty() {
-        let original = sessions::read_meta(&id)
+    let original_task = if resume {
+        sessions::read_meta(&id)
             .ok()
             .and_then(|meta| {
                 meta.get("task")
                     .and_then(|task| task.as_str())
                     .map(str::to_string)
             })
-            .unwrap_or_default();
-        crate::journal::recovery_briefing(&sessions::session_dir(&id), &original)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let task = if resume && task.trim().is_empty() {
+        // Bare `--resume`: the briefing itself is the task, as before.
+        crate::journal::recovery_briefing(&sessions::session_dir(&id), &original_task)
             .map_err(|error| anyhow!("{error}"))?
+    } else if resume {
+        // `--resume <task>`: the factual briefing plus the new task. This is explicit only;
+        // nothing in the host resumes a session on its own.
+        crate::journal::recovery_briefing_with_task(
+            &sessions::session_dir(&id),
+            &original_task,
+            &task,
+        )
     } else {
         task
     };

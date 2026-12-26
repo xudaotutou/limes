@@ -52,6 +52,19 @@ pub let toolhost_command_args : Array[String] = [
   "serve", "--tools-dir", "/tools", "--listen", "0.0.0.0:19876",
 ]
 
+///|
+/// The container-side mount point for the toolhost's durable idempotency state.
+let toolhost_state_target : String = "/state"
+
+///|
+/// Environment variable naming the persistent toolhost idempotency state file.
+let toolhost_state_var : String = "LIMES_TOOLHOST_STATE"
+
+///|
+/// The idempotency state file inside the managed toolhost container. The toolhost records
+/// started/finished facts here and never retries a call itself.
+let toolhost_state_path : String = "/state/idempotency.json"
+
 // --- ownership labels -----------------------------------------------------------------
 
 ///|
@@ -217,11 +230,18 @@ fn toolhost_stopped_status(image : String, detail : String) -> ToolhostStatus {
 // --- shared preparation ---------------------------------------------------------------
 
 ///|
-/// Create `<home>/tools/active` (0755 so the toolhost image user can read it) and return
-/// its resolved path.
-async fn prepare_toolhost_tools_dir(home : String) -> Result[String, String] {
+/// Create `<home>/tools/active` (0755 so the toolhost image user can read it) and
+/// `<home>/tools/state` (0700, durable idempotency state) and return their resolved paths.
+/// A root-run console hands the state directory (and an existing state file) to
+/// `settings.user` — the launcher user the toolhost runs as — so the toolhost can write its
+/// started/finished facts; a non-root console already owns what it creates.
+async fn prepare_toolhost_tools_dir(
+  settings : LauncherSettings,
+  home : String,
+) -> Result[(String, String), String] {
   let tools = join_path(home, "tools")
   let active = join_path(tools, "active")
+  let state = join_path(tools, "state")
   for dir in [tools, active] {
     @fs.mkdir(dir, permission=0o755, recursive=true, allow_existing=true) catch {
       error =>
@@ -233,12 +253,54 @@ async fn prepare_toolhost_tools_dir(home : String) -> Result[String, String] {
       _ => ()
     }
   }
-  Ok(@fs.realpath(active)) catch {
+  @fs.mkdir(state, permission=0o700, recursive=true, allow_existing=true) catch {
     error =>
-      Err(
+      return Err(
+        "could not create the toolhost state directory \{debug_quote(state)}: \{error.to_string()}",
+      )
+  }
+  @fs.chmod(state, 0o700) catch {
+    _ => ()
+  }
+  let active_real = @fs.realpath(active) catch {
+    error =>
+      return Err(
         "could not resolve the toolhost tools directory \{debug_quote(active)}: \{error.to_string()}",
       )
   }
+  let state_real = @fs.realpath(state) catch {
+    error =>
+      return Err(
+        "could not resolve the toolhost state directory \{debug_quote(state)}: \{error.to_string()}",
+      )
+  }
+  if host_is_root() {
+    let (agent_owner, _) = match root_ownership(settings.user) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    let state_paths : Array[String] = [state_real]
+    let state_file = join_path(state_real, "idempotency.json")
+    let state_file_is_regular = try (
+      @fs.kind(state_file, follow_symlink=false) is Regular
+    ) catch {
+      _ => false
+    }
+    if state_file_is_regular {
+      state_paths.push(state_file)
+    }
+    match
+      chown_paths(
+        agent_owner,
+        state_paths,
+        "the toolhost container runs as \{agent_owner} and writes its durable idempotency state",
+        false,
+      ) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
+  }
+  Ok((active_real, state_real))
 }
 
 ///|
@@ -426,17 +488,55 @@ fn toolhost_labels_json() -> Json {
 }
 
 ///|
+/// Whether a running container already has the durable state bind, env and user the
+/// managed toolhost needs. A container created before durable idempotency existed lacks
+/// them and is replaced rather than reused, otherwise the state would stay ephemeral.
+fn toolhost_durable_config_matches(
+  info : InspectInfo,
+  host_state_dir : String,
+  user : String,
+) -> Bool {
+  let mut has_state_mount = false
+  for mount in info.mounts {
+    if mount.destination == toolhost_state_target &&
+      mount.source == host_state_dir &&
+      mount.rw {
+      has_state_mount = true
+    }
+  }
+  let state_env = info.env.get(toolhost_state_var) == Some(toolhost_state_path)
+  let user_matches = match info.user {
+    Some(actual) => actual == user
+    None => false
+  }
+  has_state_mount && state_env && user_matches
+}
+
+///|
+/// Rootless Podman maps the launcher user with `keep-id`; rootful Podman rejects it and
+/// Docker/Kiri never use it. Mirrors the agent/gateway rule in `socket.mbt`.
+async fn toolhost_userns_keep_id(settings : LauncherSettings) -> Bool {
+  settings.profile is RuntimeProfile::Podman && !host_is_root()
+}
+
+///|
 /// The Engine API create body for the managed toolhost: no host port, read-only rootfs,
-/// the tools directory read-only at `/tools`, on the console network, no provider key.
+/// the tools directory read-only at `/tools`, the durable idempotency state directory
+/// read-write at `/state` with `LIMES_TOOLHOST_STATE` naming the state file inside it, the
+/// container running as the launcher user, on the console network, no provider key.
 pub fn toolhost_create_body(
+  settings : LauncherSettings,
   host_tools_active : String,
+  host_state_dir : String,
   image : String,
   network : String,
   selinux : Bool,
+  userns_keep_id : Bool,
 ) -> Json {
   let host_config : Map[String, Json] = {
     "Binds": socket_binds_json([
       bind_mount(host_tools_active, toolhost_tools_target, true, selinux),
+      bind_mount(host_state_dir, toolhost_state_target, false, selinux),
     ]),
     "NetworkMode": Json::string(network),
     "ReadonlyRootfs": Json::boolean(true),
@@ -447,9 +547,19 @@ pub fn toolhost_create_body(
     "NanoCpus": json_int(1000000000),
     "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
   }
+  // Rootless Podman keeps the launcher user mapped inside the container (like the agent
+  // and gateway); rootful Podman, Docker and Kiri omit the field.
+  if userns_keep_id {
+    host_config["UsernsMode"] = Json::string("keep-id")
+  }
+  let env : Array[(String, String)] = [
+    (toolhost_state_var, toolhost_state_path),
+  ]
   Json::object({
     "Image": Json::string(image),
+    "User": Json::string(settings.user),
     "Cmd": socket_json_string_array(toolhost_command_args),
+    "Env": socket_env_json(env),
     "Labels": toolhost_labels_json(),
     "HostConfig": Json::object(host_config),
   })
@@ -488,7 +598,7 @@ async fn engine_start_toolhost(
   image : String,
   exchange : ToolhostExchange,
 ) -> Result[ToolhostStatus, String] {
-  let active = match prepare_toolhost_tools_dir(home) {
+  let (active, state) = match prepare_toolhost_tools_dir(settings, home) {
     Ok(value) => value
     Err(error) => return Ok(toolhost_failed_status(image, error))
   }
@@ -506,6 +616,10 @@ async fn engine_start_toolhost(
       )
   }
   let host_tools = match socket_map_host_path(active, home_real, host_home) {
+    Ok(value) => value
+    Err(error) => return Ok(toolhost_failed_status(image, error))
+  }
+  let host_state = match socket_map_host_path(state, home_real, host_home) {
     Ok(value) => value
     Err(error) => return Ok(toolhost_failed_status(image, error))
   }
@@ -528,9 +642,10 @@ async fn engine_start_toolhost(
           ),
         )
       }
-      // Reuse only a container matching the requested image and network. A stale
-      // console-managed container from an earlier start (for example after
-      // LIMES_TOOLHOST_IMAGE changed) is replaced instead of silently serving the old image.
+      // Reuse only a container matching the requested image, network and durable-state
+      // configuration (bind, env and user). A stale console-managed container from an
+      // earlier start — including one created before durable state existed — is replaced
+      // instead of silently serving the old image or keeping idempotency ephemeral.
       let image_matches = match info.image {
         Some(value) => value == image
         None => true
@@ -540,7 +655,15 @@ async fn engine_start_toolhost(
           strip_trailing_slashes(value) == strip_trailing_slashes(network)
         None => true
       }
-      if info.running == Some(true) && image_matches && network_matches {
+      let durable_matches = toolhost_durable_config_matches(
+        info,
+        host_state,
+        settings.user,
+      )
+      if info.running == Some(true) &&
+        image_matches &&
+        network_matches &&
+        durable_matches {
         return Ok(
           toolhost_running_status(
             image, "reused the running managed toolhost container",
@@ -564,7 +687,10 @@ async fn engine_start_toolhost(
     None => ()
   }
   let selinux = toolhost_selinux(settings)
-  let body = toolhost_create_body(host_tools, image, network, selinux).stringify()
+  let userns_keep_id = toolhost_userns_keep_id(settings)
+  let body = toolhost_create_body(
+    settings, host_tools, host_state, image, network, selinux, userns_keep_id,
+  ).stringify()
   let created = match
     engine_api(
       exchange,
@@ -630,7 +756,7 @@ async fn engine_start_toolhost(
   Ok(
     toolhost_running_status(
       image,
-      "started the managed toolhost container on \{network} (tools: \{toolhost_tools_target} read-only)",
+      "started the managed toolhost container on \{network} (tools: \{toolhost_tools_target} read-only, state: \{toolhost_state_target})",
     ),
   )
 }
@@ -804,19 +930,30 @@ async fn local_ensure_toolhost_network(
 }
 
 ///|
-/// The `run` argv for the managed toolhost through the legacy local CLI runtime. No
-/// `--user` (the toolhost image runs as its own user), no host port, read-only rootfs,
-/// tools read-only, fixed `serve --tools-dir /tools --listen 0.0.0.0:19876`.
+/// The `run` argv for the managed toolhost through the legacy local CLI runtime. Runs as
+/// `settings.user` (so it can write the durable state bind), adds `--userns=keep-id` only
+/// for rootless Podman, no host port, read-only rootfs, tools read-only at `/tools`, state
+/// read-write at `/state` with `LIMES_TOOLHOST_STATE`, fixed
+/// `serve --tools-dir /tools --listen 0.0.0.0:19876`.
 pub fn toolhost_local_run_arguments(
   settings : LauncherSettings,
   host_tools_active : String,
+  host_state_dir : String,
   image : String,
   network : String,
   selinux : Bool,
+  userns_keep_id : Bool,
 ) -> Array[String] {
   let args : Array[String] = [
     "run", "-d", "--name", toolhost_container_name, "--network", network,
   ]
+  if userns_keep_id {
+    args.push("--userns=keep-id")
+  }
+  if profile_supports_user(settings.profile) {
+    args.push("--user")
+    args.push(settings.user)
+  }
   for pair in toolhost_labels() {
     args.push("--label")
     args.push("\{pair.0}=\{pair.1}")
@@ -838,6 +975,10 @@ pub fn toolhost_local_run_arguments(
   args.push("/tmp:rw,size=64m")
   args.push("-v")
   args.push(bind_mount(host_tools_active, toolhost_tools_target, true, selinux))
+  args.push("-v")
+  args.push(bind_mount(host_state_dir, toolhost_state_target, false, selinux))
+  args.push("-e")
+  args.push("\{toolhost_state_var}=\{toolhost_state_path}")
   args.push(image)
   for item in toolhost_command_args {
     args.push(item)
@@ -851,7 +992,7 @@ async fn local_start_toolhost(
   home : String,
   image : String,
 ) -> Result[ToolhostStatus, String] {
-  let active = match prepare_toolhost_tools_dir(home) {
+  let (active, state) = match prepare_toolhost_tools_dir(settings, home) {
     Ok(value) => value
     Err(error) => return Ok(toolhost_failed_status(image, error))
   }
@@ -874,8 +1015,9 @@ async fn local_start_toolhost(
           ),
         )
       }
-      // Reuse only a container matching the requested image and network; see the Engine
-      // API path above. A stale owned container is replaced, a foreign one was refused above.
+      // Reuse only a container matching the requested image, network and durable-state
+      // configuration; see the Engine API path above. A stale owned container is replaced,
+      // a foreign one was refused above.
       let image_matches = match info.image {
         Some(value) => value == image
         None => true
@@ -885,7 +1027,15 @@ async fn local_start_toolhost(
           strip_trailing_slashes(value) == strip_trailing_slashes(network)
         None => true
       }
-      if info.running == Some(true) && image_matches && network_matches {
+      let durable_matches = toolhost_durable_config_matches(
+        info,
+        state,
+        settings.user,
+      )
+      if info.running == Some(true) &&
+        image_matches &&
+        network_matches &&
+        durable_matches {
         return Ok(
           toolhost_running_status(
             image, "reused the running managed toolhost container",
@@ -917,8 +1067,9 @@ async fn local_start_toolhost(
     None => ()
   }
   let selinux = toolhost_selinux(settings)
+  let userns_keep_id = toolhost_userns_keep_id(settings)
   let args = toolhost_local_run_arguments(
-    settings, active, image, network, selinux,
+    settings, active, state, image, network, selinux, userns_keep_id,
   )
   let run = match local_runtime_run(settings, args) {
     Ok(value) => value
@@ -941,7 +1092,7 @@ async fn local_start_toolhost(
   Ok(
     toolhost_running_status(
       image,
-      "started the managed toolhost container on \{network} (tools: \{toolhost_tools_target} read-only)",
+      "started the managed toolhost container on \{network} (tools: \{toolhost_tools_target} read-only, state: \{toolhost_state_target})",
     ),
   )
 }

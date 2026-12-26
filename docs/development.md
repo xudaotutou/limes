@@ -84,7 +84,7 @@ per-module `moon` command takes no `--target` flag:
 | `kernel/` | `wasm` | the kernel component |
 | `gateway/` | `native` | the credential gateway, two dynamic artifacts (host glibc for tests, musl for the image; needs a C toolchain) |
 | `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
-| `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`down`/`serve`, HTTP adapter, config/token authentication, person-managed provider/MCP/skill/secret/toolhost control plane, launcher (incl. managed local toolhost), session reader |
+| `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`down`/`serve`, HTTP adapter, config/token authentication, person-managed provider/MCP/skill/secret/toolhost control plane, launcher (incl. managed local toolhost with durable state), session reader; `console/core` is off `console/db` (domain records + audit sink port), `console/durable` is the target durable read model/file-store package (not created yet) |
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
 | `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; in the `limes:code-moonbit` builder image, never in the runtime image, never holds a credential (ADR 0022 §3, ADR 0029) |
 
@@ -97,10 +97,18 @@ alone calls SQLite via `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1; transit
 0.22.7 and resolved 0.22.11), schema v1–v6 with migrations and legacy import. P1a/P1b helpers are in
 `console/launcher/` (`human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`); ADR 0035 adds
 `console/db/registry.mbt` (providers, MCP servers, skills, secret metadata, toolhost),
-`console/launcher/{secrets,skills,toolhost}.mbt`, `console/core` provider/MCP control over DB rows, and
-`console/server/registries.mbt`. Schema/DB detail:
+`console/launcher/{secrets,skills,toolhost}.mbt`, `console/core` provider/MCP control, and
+`console/server/registries.mbt`. ADR 0037 (storage layers) moved core's DB/audit access out: core owns
+`ProviderRecord`/`McpServerRecord`/`ActiveToolRecord` and a `ConsoleAuditSink` port, `console/server/mcp_registry.mbt`
+loads DB rows and maps them and `console/server/audit.mbt` installs the SQLite sink; the file store still lives in
+`console/launcher` and `console/server`/`console/launcher` still call `@db` directly within the recorded
+**131**/**28** baselines. `console/durable` (read-only durable-fact read model over the host journal/checkpoint/
+toolhost state, plus the target file-store home) is **not created yet** (Phase 2); `scripts/check-console-layers.sh`
+gates the SQLite/core rules and the baselines. Schema/DB detail:
 [operations](operations.md#console-state-store-sqlite-wal),
-[architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files).
+[architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files),
+[architecture storage layers](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane),
+[ADR 0037](adr/0037-durable-and-sqlite-layers.md).
 
 ```bash
 just moon-check     # moon check --deny-warn across the workspace
@@ -165,6 +173,12 @@ just bridge-test                     # P2: built Linux bridge binary E2E with a 
   `launcher`, `session` and `db` stay framework-free. `scripts/check-console-security.sh` gates MoonBack
   confinement, provider-key/process names outside `launcher`/`src`, and the file-write allow-list (`console/db` for
   `.imported` renames; no vendored `sqlite3.c`).
+- **Storage-layer gate (ADR 0037).** `scripts/check-console-layers.sh` (run in `just check`) enforces that only
+  `console/db` imports `moonbit-community/sqlite3` or names `@db` in production files, that `console/core`
+  production code (and `pkg.generated.mbti`) imports no `console/db`/mentions no `@db`, and prints the direct
+  `@db` counts in `console/server` and `console/launcher` against the recorded baseline (**131** server / **28**
+  launcher — Phase 3 debt; lowering them means lowering the constants). This gate is separate from
+  `check-console-security.sh`; source checks are not a substitute for tests or smoke.
 - **Two session readers.** Rust `crates/session` (CLI + `limes watch`) and MoonBit `console/session` share the
   `tests/fixtures/sessions/` parity corpus pinned in `just check`; the golden harness covers the console end to end
   ([ADR 0023](../docs/adr/0023-two-readers-one-contract.md)).
@@ -417,8 +431,11 @@ kernel/src/prompt.mbt             everything the model sees, ~450 words
 kernel/gen-agent/, kernel/gen-agent-plan/, kernel/gen/
                                   wit-bindgen output (committed; just bindings re-applies)
 crates/host/src/main.rs            the CLI entry point
-crates/host/src/cli.rs             run / sessions / show / watch (timeline + live command tail)
-                                   / say / stop / ship / adopt / doctor
+crates/host/src/cli.rs             run (--session / --resume [task] factual briefing + optional
+                                   new task) / sessions / show / watch / say / stop / ship /
+                                   adopt / doctor
+crates/host/src/journal.rs         the host-owned hash-chained journal, verified checkpoint,
+                                   recovery briefing and `limes journal --summary` read model
 crates/host/src/agent_host.rs      the imports: process, batch, stop-on/hang, streaming, live
                                    command log, disk, HTTP, meter
 crates/host/src/tasks.rs           background tasks and sub-agents, one driver thread per tree
@@ -439,27 +456,33 @@ console/server/                    the only MoonBack importer: routes, middlewar
                                    sources, diff, artifacts, P1a `/human-files`, `/api/host`; reads
                                    from launcher/db), P1b `/api/projects`, `/export/patch`, `/push`,
                                    the model-facing `/mcp` control endpoint and `/api/tool-proposals`
-                                   (Phase 1 tool sedimentation), and ADR 0035 person APIs
+                                   (Phase 1 tool sedimentation), ADR 0035 person APIs
                                    (`registries.mbt`: providers, MCP servers, secrets, skills,
                                    toolhost; writes through `console/db` /
-                                   `console/launcher/{tools,secrets,skills,toolhost}.mbt`)
+                                   `console/launcher/{tools,secrets,skills,toolhost}.mbt`), DB row →
+                                   core record mapping (`mcp_registry.mbt`) and the SQLite audit sink
+                                   (`audit.mbt`); direct `@db` baseline recorded by the layer gate
 console/core/                      config (incl. person label, secret store and tool env), ids,
-                                   token authentication, console audit (25 actions, via
-                                   `console/db`), quota, retention, MCP control + effective
-                                   control/catalog helpers (DB `mcp_servers` + DB active tools +
-                                   `limes_control`, per-session catalogs), and LLM provider
-                                   registry/lease over DB rows + the secret store
+                                   token authentication, console audit (25 actions, through the
+                                   composition-installed `ConsoleAuditSink` port — no `console/db`
+                                   import), quota, retention, core `ProviderRecord`/`McpServerRecord`/
+                                   `ActiveToolRecord` + MCP control/effective catalog helpers
+                                   (`limes_control`, per-session catalogs), and LLM provider
+                                   registry/lease over core records + the secret store
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
-                                   legacy host-CLI profiles, K8s Pods, launch records (via `console/db`),
-                                   probes; session file store (`files.mbt`: uploads, sources, workspace,
-                                   snapshot blobs, artifacts, `FileLimits`), P1a human files
+                                   person-triggered continuation (`continue_session` → `--resume`),
+                                   legacy host-CLI profiles, K8s Pods, launch records (via `console/db`,
+                                   direct baseline), probes; session file store (`files.mbt`: uploads,
+                                   sources, workspace, snapshot blobs, artifacts, `FileLimits` — still
+                                   here until Phase 2 moves it to `console/durable`), P1a human files
                                    (`human_files.mbt`), the declared-manifest reader
                                    (`artifact_manifest.mbt`: `outputs/artifacts.json`), P1b Git
                                    clone/push/token/project materialization (`git.mbt`), the Phase 1
                                    tool artifact store (`tools.mbt`: validation, candidates, active
                                    materialization), the console secret store (`secrets.mbt`),
                                    Git-imported skills (`skills.mbt`) and the managed local
-                                   `limes-toolhost` container (`toolhost.mbt`)
+                                   `limes-toolhost` container (`toolhost.mbt`: tools/state rw at
+                                   `/state`, `LIMES_TOOLHOST_STATE`, launcher-user/keep-id rules)
 console/db/                        sixth console package: SQLite through
                                    `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm;
                                    transitive `moonbitlang/async`, declared 0.22.7 and resolved
@@ -471,7 +494,9 @@ console/db/                        sixth console package: SQLite through
                                    `chmod`/`rename` externs only; no C files or hand-written SQLite
                                    bindings); only package that calls SQLite; statically linked;
                                    ADR 0032/ADR 0033/ADR 0035
-console/session/                   MoonBit session reader for the console
+console/session/                   MoonBit read model for the session directory (the host owns the
+                                   record; journal/checkpoint read model belongs to target
+                                   `console/durable`, not created yet)
 console/tests/                     black-box contract harness, fake runtimes, golden store (P1a
                                    human files/declared manifest, P1b Git/Projects/push/patch and
                                    P2 host bridge are covered by package/UI/smoke tests, not the
@@ -503,7 +528,9 @@ crates/tool-contract/               tool manifest/digest/policy contract + share
 crates/toolhost/                    limes-toolhost: serve (manifest mode or --tools-dir directory
                                     mode, per-tool /mcp/<name>, hot reload)/run/register a verified
                                     tool artifact (no DB, compiler or credential; shells out to
-                                    moonrun)
+                                    moonrun); durable idempotency facts in LIMES_TOOLHOST_STATE
+                                    (the console-managed container uses /state/idempotency.json on
+                                    <home>/tools/state), started/finished only, never auto-retried
 forge/                              limes-forge (MoonBit): build/test/inspect a tool artifact
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
@@ -524,6 +551,10 @@ tests/                            offline checks + mock OpenAI endpoint and mock
                                   tool plane (the latter runs in `just check`); P2
                                   `host_bridge_tests.sh` (`just bridge-test`, in `just check`)
                                   drives the built Linux bridge binary with a scripted picker
+scripts/                          source gates and doc checks called by `just check`:
+                                  `check_imports.sh`, `check-console-security.sh`,
+                                  `check-console-layers.sh` (ADR 0037 layer gate), `check-names.sh`,
+                                  `check-docs.sh` + `check-doc-anchors.py`, `check-deploy-state.sh`
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
 deploy/container/Containerfile    Alpine + static limes + dynamic-musl gateway + libssl3 +
                                   mcp + audit + components

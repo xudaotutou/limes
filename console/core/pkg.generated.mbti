@@ -2,7 +2,6 @@
 package "limes/console/core"
 
 import {
-  "limes/console/db",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
   "moonbitlang/x/fs",
@@ -203,6 +202,8 @@ pub fn bearer_token(String?) -> String?
 
 pub fn candidates(String, UInt64, UInt64) -> Array[PruneCandidate]
 
+pub fn clear_audit_sink() -> Unit
+
 pub fn constant_time_eq(Bytes, Bytes) -> Bool
 
 pub fn constant_time_eq_str(String, String) -> Bool
@@ -218,6 +219,8 @@ pub fn dirname(String) -> String
 pub fn hex_lower(Int32) -> String
 
 pub fn host_is_loopback(String) -> Bool
+
+pub fn install_audit_sink(ConsoleAuditSink) -> Unit
 
 pub fn is_blank(String) -> Bool
 
@@ -282,6 +285,17 @@ pub fn validate_user_name(String, String) -> Result[Unit, String]
 // Errors
 
 // Types and methods
+pub(all) struct ActiveToolRecord {
+  id : String
+  name : String
+  version : String
+  description : String
+  manifest_json : String
+  wasm_sha256 : String
+  scope : String
+  session_id : String?
+}
+
 pub(all) struct ArtifactMeta {
   name : String
   version : String
@@ -339,6 +353,11 @@ pub(all) struct ConsoleAuditEntry {
   ok : Bool
 }
 pub fn ConsoleAuditEntry::to_json_line(Self) -> String
+
+pub(all) struct ConsoleAuditSink {
+  append : (String, ConsoleAuditEntry, String) -> Result[Unit, String]
+  store_path : (String) -> String
+}
 
 pub(all) struct Identity {
   user : String
@@ -423,14 +442,13 @@ pub(all) struct McpControl {
 pub fn McpControl::artifacts(Self) -> Array[(String, ArtifactMeta)]
 pub fn McpControl::catalog_json(Self, String) -> @json.Json
 pub fn McpControl::disabled() -> Self
-pub fn McpControl::from_db(String, String) -> Result[Self, String]
-pub fn McpControl::from_rows(Array[@db.McpServerRow], Map[String, Array[String]], String) -> Result[Self, String]
+pub fn McpControl::from_rows(Array[McpServerRecord], Map[String, Array[String]], String) -> Result[Self, String]
 pub fn McpControl::lease(Self, String, String) -> Result[McpLease, String]
 pub fn McpControl::policy_json(Self, String) -> @json.Json
 pub fn McpControl::server(Self, String) -> McpServer?
 pub fn McpControl::session_allows(Self, String, String) -> Bool
 pub fn McpControl::tools_json(Self) -> @json.Json
-pub fn McpControl::with_dynamic(Self, String, String, Bool, String) -> Result[Self, String]
+pub fn McpControl::with_dynamic(Self, Array[ActiveToolRecord], String, Bool, String) -> Result[Self, String]
 pub fn McpControl::write_all_session_catalogs(Self, String) -> Result[Unit, String]
 pub fn McpControl::write_catalog(Self, String) -> Result[Unit, String]
 pub fn McpControl::write_session_catalog(Self, String, String) -> Result[Unit, String]
@@ -454,6 +472,16 @@ pub(all) struct McpServer {
   session_header : Bool
 }
 
+pub(all) struct McpServerRecord {
+  name : String
+  url : String
+  auth_header : String
+  credential_ref : String?
+  tools_json : String
+  artifact_json : String?
+  enabled : Bool
+}
+
 pub(all) struct McpTool {
   name : String
   description : String
@@ -468,8 +496,7 @@ pub(all) struct ProviderControl {
   secrets_dir : String
 }
 pub fn ProviderControl::disabled() -> Self
-pub fn ProviderControl::from_db(String, String) -> Result[Self, String]
-pub fn ProviderControl::from_rows(Array[@db.ProviderRow], Map[String, String], String) -> Result[Self, String]
+pub fn ProviderControl::from_rows(Array[ProviderRecord], Map[String, String], String) -> Result[Self, String]
 pub fn ProviderControl::lease(Self, String, String?) -> Result[ProviderLease, String]
 
 pub(all) struct ProviderLease {
@@ -479,6 +506,17 @@ pub(all) struct ProviderLease {
   api_key : String
   api_tags : Array[String]
   anthropic_version : String?
+}
+
+pub(all) struct ProviderRecord {
+  name : String
+  base_url : String
+  style : String
+  api_tags_json : String
+  anthropic_version : String?
+  credential_ref : String?
+  is_default : Bool
+  enabled : Bool
 }
 
 pub(all) struct PruneCandidate {

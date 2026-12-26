@@ -1,5 +1,4 @@
 import {
-  "limes/console/db",
   "moonbitlang/core/async",
   "moonbitlang/core/async/os_error",
   "moonbitlang/core/encoding/utf8",

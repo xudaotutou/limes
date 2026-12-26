@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1918 shell checks + 263 Rust tests + 786 MoonBit tests, all offline
+just check   # 1930 shell checks + 265 Rust tests + 791 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,17 +27,19 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1918** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1930** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
-**263** Rust tests, **786** MoonBit tests on main (wasm 116, js **111**, native **559**; console **497**
-= src 98, server 83, core 73, launcher 154, session 41, db 48), **111** UI js tests, **1,593**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 6 `ok` lines),
+**265** Rust tests, **791** MoonBit tests on main (wasm 116, js **111**, native **564**; console **502**
+= src 98, server 86, core 73, launcher 156, session 41, db 48), **111** UI js tests, **1,593**
 wire assertions, **143** Node bridge/launcher tests (`node --test
-tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
+tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
 release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
 `/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills, the
-`limes-console-secrets` PVC and schema v6) and were not run in the local loop.
+`limes-console-secrets` PVC and schema v6) and ADR 0037 (the managed toolhost's `/state`
+bind, `LIMES_TOOLHOST_STATE`, `User: 1000:1000`, `0700` state dir/owner, and no `tools/state`
+before explicit start) and were not run in the local loop.
 
 **On this page:** [Offline suites](#offline-suites) · [CI and release jobs](#ci-and-release-jobs) ·
 [The local host bridge (P2)](#the-local-host-bridge-p2) ·
@@ -152,7 +154,13 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the directory name; the prompt names the index exactly once and contains no skill content.
 - **The durable journal**: the host writes a hash-chained journal of session, LLM and command
   facts; `limes run --session <id> --resume` marks started-without-finished operations unknown
-  and passes a factual recovery briefing without executing a next action. Events carry schema
+  and passes a factual recovery briefing without executing a next action. `--resume <new task>`
+  builds the same briefing and **includes the new task** as this run's task (original task from
+  the first `session.started` fact, falling back to `meta.json`; the task has no
+  retry/replay advice; `session.resumed` records the prompt as its task fact; a legacy
+  no-journal run writes `session.started` with the new task). A legacy session
+  with **no journal** still runs the new task and states explicitly that no journal exists; a
+  bare `--resume` with no task still errors. Events carry schema
   `v: 1` (an older line without it reads as 1; the chain covers raw bytes); `session.resumed`
   records `resume_count`, stated as a fact in the briefing; command facts include workdir and
   duration in ms. Waits are facts: `task.wait` records the waited task, `timeout_s`,
@@ -162,12 +170,34 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   started-without-finished operations by call id and, for tasks, task id. A checkpoint carries
   recovery-start facts as of the writing turn (`resumeCount`, `pendingCalls`, `waitingTasks`),
   reported when present; an older checkpoint renders unchanged. The suite covers journal
-  creation, explicit resume, unknown-command facts, background task started/finished without
+  creation, explicit resume, unknown-command facts, `--resume <task>` (briefing + new task,
+  unknowns stay unknown, no recommendation words) and the no-journal legacy case (new task
+  runs with an explicit "no journal exists" fact; bare `--resume` errors), background task
+  started/finished without
   duplicate terminal records, wait facts, sub-agent parent facts, checkpoint recovery facts
   re-derived independently, checkpoint verification wired into resume (stale checkpoint
   reported, falls back to inbox offset 0), human delivery facts (`human.message`, no
   re-delivery when a verified checkpoint covers it), checkpoint digest verification and
   torn-tail detection.
+- **Storage layers (ADR 0037, Phase 1)**: `tests/journal_tests.sh` runs the real host
+  `--resume <task>` path (briefing + new task in the transcript, unknown operations stay
+  unknown, no `should`/`recommend`/`safe to retry` words, `session.resumed` task fact, legacy
+  `session.started` with the new task) and
+  the legacy/no-journal path (new task runs with an explicit "no journal exists" fact; bare
+  `--resume` still exits non-zero). `console/core` blackbox tests cover the audit-sink port
+  (in-memory capture, no-sink predictable failure/warning) and provider/MCP control built
+  from core domain records (no `@db` rows). `console/server/audit_sink_wbtest.mbt` installs
+  the SQLite sink and asserts the `console_audit` rows, schema-v6 `detail`, nested-home
+  creation, idempotent reinstall and best-effort-vs-error failure behaviour; the append-only
+  UPDATE/DELETE trigger assertions remain in `console/db/db_wbtest.mbt`. `console/launcher` tests cover `SessionSpec.resume` → `--resume` in the socket
+  and legacy argv, the K8s Pod manifest refusing a resume spec, the socket continuation
+  setting resume only for the person-triggered path, and the managed toolhost create body
+  and local argv (state bind rw at `/state`, `LIMES_TOOLHOST_STATE=/state/idempotency.json`,
+  launcher user, rootless Podman keep-id, no host port), durable-config reuse/replace, root
+  state-dir ownership and lazy start. `scripts/check-console-layers.sh` (in `just check`)
+  enforces the SQLite/core rules and prints the direct-`@db` baselines (**131** server /
+  **28** launcher; Phase 3 debt) without letting them grow. No test exercises an outbox or
+  reconciler: they do not exist (Phase 4).
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -457,8 +487,11 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 786** = wasm 116 + js **111** + native **559** (console **497** =
-  src 98, server 83, core 73, launcher 154, session 41, db 48; gateway 54; forge 8). ADR 0035
+  **MoonBit totals on main: 791** = wasm 116 + js **111** + native **564** (console **502** =
+  src 98, server 86, core 73, launcher 156, session 41, db 48; gateway 54; forge 8). ADR 0037
+  adds server +3 (`audit_sink_wbtest.mbt`) and launcher +2 (resume argv / K8s refusal; toolhost
+  state assertions extend existing tests), Rust host +2 (`journal.rs`), and shell +12 (6
+  `journal_tests.sh` + 6 layer-gate `ok` lines). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -501,7 +534,12 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   (`LIMES_PERSON_LABEL`), owner attribution with every session visible to the token holder,
   quotas on the person, retention report/prune and the 25-action audit trail; the ADR 0035
   registry APIs (providers, MCP servers, write-only secrets, skills, toolhost) and DB v5
-  tests; with fake runtimes/Engine exchange, the
+  tests; ADR 0037 storage layers: the audit-sink port and SQLite sink rows/detail,
+  core-owned provider/MCP/active-tool records, `SessionSpec.resume`/continuation argv and
+  the K8s resume refusal, managed-toolhost durable state bind/env/user/keep-id/reuse, and
+  `scripts/check-console-layers.sh` (only `console/db` imports SQLite/names `@db`; core
+  off `console/db`; server/launcher `@db` baselines **131**/**28** printed and ratcheted);
+  with fake runtimes/Engine exchange, the
   launcher's argv, labels, rollback and stop, the gateway-only local audit mount and refusal
   rules, the root-console ownership spec (root-only assertions skip when not root), the
   **socket launcher** (`LIMES_LAUNCHER=socket`, `kiri-socket` alias, profiles
@@ -715,7 +753,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1918** shell checks in `just check`).
+  assertions (part of the **1930** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test

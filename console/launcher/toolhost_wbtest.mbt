@@ -33,22 +33,61 @@ fn toolhost_inspect_body(
   exit_code : Int32,
   image~ : String = "limes-toolhost:dev",
   network~ : String = "limes-console-net",
+  id~ : String = "toolhost-id",
+  user~ : String = "1000:1000",
+  state_source~ : String = "/host/state/tools/state",
+  include_state_mount~ : Bool = true,
+  include_state_env~ : Bool = true,
+  include_user~ : Bool = true,
 ) -> String {
-  let fields : Array[String] = []
+  let label_fields : Map[String, Json] = Map([])
   for pair in labels {
-    fields.push("\"" + pair.0 + "\":" + @json.Json::string(pair.1).stringify())
+    label_fields.set(pair.0, @json.Json::string(pair.1))
   }
-  "{\"Id\":\"toolhost-id\",\"Config\":{\"Image\":" +
-  @json.Json::string(image).stringify() +
-  ",\"Labels\":{" +
-  fields.join(",") +
-  "}},\"HostConfig\":{\"NetworkMode\":" +
-  @json.Json::string(network).stringify() +
-  "},\"State\":{\"Running\":" +
-  (if running { "true" } else { "false" }) +
-  ",\"ExitCode\":" +
-  exit_code.to_string() +
-  "}}"
+  let env : Array[Json] = []
+  if include_state_env {
+    env.push(@json.Json::string("LIMES_TOOLHOST_STATE=/state/idempotency.json"))
+  }
+  let mounts : Array[Json] = []
+  if include_state_mount {
+    mounts.push(
+      @json.Json::object({
+        "Type": @json.Json::string("bind"),
+        "Source": @json.Json::string(state_source),
+        "Destination": @json.Json::string("/state"),
+        "RW": @json.Json::boolean(true),
+      }),
+    )
+  }
+  let config : Map[String, Json] = {
+    "Image": @json.Json::string(image),
+    "Labels": @json.Json::object(label_fields),
+    "Env": @json.Json::array(env),
+  }
+  if include_user {
+    config["User"] = @json.Json::string(user)
+  }
+  @json.Json::object({
+    "Id": @json.Json::string(id),
+    "Config": @json.Json::object(config),
+    "Mounts": @json.Json::array(mounts),
+    "HostConfig": @json.Json::object({
+      "NetworkMode": @json.Json::string(network),
+    }),
+    "State": @json.Json::object({
+      "Running": @json.Json::boolean(running),
+      "ExitCode": @json.Json::number(exit_code.to_double()),
+    }),
+  }).stringify()
+}
+
+///|
+/// `stat -c <format>` for the state-directory ownership/mode assertions (Linux).
+async fn toolhost_stat(path : String, format : String) -> String {
+  match run_program("stat", ["-c", format, path], filtered_env(), None, None) {
+    Ok(output) if output.exit_code == 0 => output.stdout.trim().to_owned()
+    _ => ""
+  }
 }
 
 ///|
@@ -88,8 +127,8 @@ test "toolhost: labels and pure builders pin name, network, bind, command and no
 
   let settings = toolhost_test_settings()
   let args = toolhost_local_run_arguments(
-    settings, "/host/state/tools/active", "limes-toolhost:test", "limes-console-net",
-    false,
+    settings, "/host/state/tools/active", "/host/state/tools/state", "limes-toolhost:test",
+    "limes-console-net", false, false,
   )
   @debug.assert_eq(args[0], "run")
   check(toolhost_has(args, "--name"), "name flag")
@@ -101,6 +140,26 @@ test "toolhost: labels and pure builders pin name, network, bind, command and no
   check(
     array_has(args, "/host/state/tools/active:/tools:ro"),
     "tools mounted read-only",
+  )
+  check(
+    array_has(args, "/host/state/tools/state:/state"),
+    "durable state mounted read-write at /state",
+  )
+  check(!toolhost_has(args, "/host/state/tools/state:/state:ro"), "state is rw")
+  check(
+    array_has(args, "LIMES_TOOLHOST_STATE=/state/idempotency.json"),
+    "state env names the durable idempotency file",
+  )
+  check(toolhost_index_of(args, "--user") > 0, "--user flag")
+  check(array_has(args, "1000:1000"), "toolhost runs as the launcher user")
+  check(!toolhost_has(args, "--userns=keep-id"), "docker/kiri omit userns")
+  let args_keep = toolhost_local_run_arguments(
+    settings, "/host/state/tools/active", "/host/state/tools/state", "limes-toolhost:test",
+    "limes-console-net", false, true,
+  )
+  check(
+    toolhost_has(args_keep, "--userns=keep-id"),
+    "rootless podman local argv uses keep-id",
   )
   check(!toolhost_has(args, "-p"), "no host port is published")
   check(!toolhost_has(args, "--publish"), "no host port is published")
@@ -114,15 +173,24 @@ test "toolhost: labels and pure builders pin name, network, bind, command and no
   ])
 
   let body = toolhost_create_body(
-    "/host/state/tools/active", "limes-toolhost:test", "limes-console-net", false,
+    settings, "/host/state/tools/active", "/host/state/tools/state", "limes-toolhost:test",
+    "limes-console-net", false, false,
   )
   let text = body.stringify()
   check(text.contains("\"Image\":\"limes-toolhost:test\""), text)
+  check(
+    text.contains("\"User\":\"1000:1000\""),
+    "toolhost runs as user: " + text,
+  )
   check(
     text.contains(
       "\"Cmd\":[\"serve\",\"--tools-dir\",\"/tools\",\"--listen\",\"0.0.0.0:19876\"]",
     ),
     text,
+  )
+  check(
+    text.contains("\"Env\":[\"LIMES_TOOLHOST_STATE=/state/idempotency.json\"]"),
+    "state env in create body: " + text,
   )
   check(text.contains("\"NetworkMode\":\"limes-console-net\""), text)
   check(text.contains("\"ReadonlyRootfs\":true"), text)
@@ -130,10 +198,24 @@ test "toolhost: labels and pure builders pin name, network, bind, command and no
     text.contains("\"/host/state/tools/active:/tools:ro\""),
     "tools bind in create body: " + text,
   )
+  check(
+    text.contains("\"/host/state/tools/state:/state\""),
+    "durable state bind in create body: " + text,
+  )
+  check(!text.contains("tools/state:/state:ro"), "state bind is rw")
+  check(!text.contains("\"UsernsMode\""), "docker/kiri omit UsernsMode")
   check(text.contains("\"limes/console-role\":\"toolhost\""), text)
   check(text.contains("\"limes/console-managed-by\":\"limes-console\""), text)
   check(!text.contains("PortBindings"), "no host port in create body")
   check(!text.contains("LIMES_API_KEY"), "toolhost body carries no key")
+  let body_keep = toolhost_create_body(
+    settings, "/host/state/tools/active", "/host/state/tools/state", "limes-toolhost:test",
+    "limes-console-net", false, true,
+  ).stringify()
+  check(
+    body_keep.contains("\"UsernsMode\":\"keep-id\""),
+    "rootless podman create body uses UsernsMode keep-id",
+  )
 }
 
 ///|
@@ -268,7 +350,7 @@ fn toolhost_fake_exchange(fake : ToolhostFake) -> ToolhostExchange {
 
 ///|
 #cfg(not(platform="windows"))
-async test "toolhost engine start: absent container is created, started and bound read-only; network created when missing" {
+async test "toolhost engine start: absent container is created with tools read-only and durable state; network created when missing" {
   let root = temp_root("limes-toolhost-start")
   let settings = toolhost_test_settings()
   let home = join_path(root, "state")
@@ -288,35 +370,78 @@ async test "toolhost engine start: absent container is created, started and boun
   @debug.assert_eq(status.status, "running")
   @debug.assert_eq(status.url, "http://limes-toolhost:19876")
   @debug.assert_eq(status.image, "limes-toolhost:test")
-  // Tools dir is created host-owned under <home>/tools/active.
+  // Tools dir is created host-owned under <home>/tools/active; durable idempotency state
+  // lives beside it under <home>/tools/state (0700).
   let active = join_path(join_path(home, "tools"), "active")
+  let state = join_path(join_path(home, "tools"), "state")
   check(
     @fs.kind(active, follow_symlink=false) is @fs.FileKind::Directory,
     "tools/active created",
   )
+  check(
+    @fs.kind(state, follow_symlink=false) is @fs.FileKind::Directory,
+    "tools/state created alongside tools/active",
+  )
+  let mode = toolhost_stat(state, "%a")
+  if mode.length() > 0 {
+    @debug.assert_eq(mode, "700")
+  }
+  // Durable state alone is not an active tool: the lazy start rule still sees no tool.
+  check(
+    !tools_active_nonempty(home),
+    "state dir does not count as an active tool",
+  )
   let real_home = @fs.realpath(home) catch { _ => home }
   let real_active = @fs.realpath(active) catch { _ => active }
-  let expected_host_bind = if real_home == home {
-    "/host/state/tools/active"
-  } else {
-    "/host/state/tools/active"
-  }
+  let real_state = @fs.realpath(state) catch { _ => state }
   check(
     real_active.has_suffix("tools/active"),
     "resolved tools dir: " + real_active,
   )
+  check(
+    real_state.has_suffix("tools/state"),
+    "resolved state dir: " + real_state,
+  )
+  if host_is_root() {
+    let owner = toolhost_stat(state, "%u:%g")
+    if owner.length() > 0 {
+      @debug.assert_eq(owner, settings.user)
+    }
+  }
   // Requests: network inspect (404), network create, container inspect (404), create,
-  // start. The mapping is /host/state/tools/active even when the console home is a temp
-  // path under the host-visible /host/state root.
+  // start. The mapping is /host/state/tools/{active,state} even when the console home is
+  // a temp path under the host-visible /host/state root.
   @debug.assert_eq(fake.requests, [
     "GET /networks/limes-console-net", "POST /networks/create", "GET /containers/limes-toolhost/json",
     "POST /containers/create?name=limes-toolhost", "POST /containers/toolhost-id/start",
   ])
   check(fake.requests.length() == 5, fake.requests.join("\n"))
-  let create_body = if fake.bodies.length() >= 2 { fake.bodies[1] } else { "" }
+  let create_body = if fake.bodies.length() >= 1 {
+    fake.bodies[fake.bodies.length() - 1]
+  } else {
+    ""
+  }
   check(
     create_body.contains(":/tools:ro"),
     "tools bind is read-only: " + create_body,
+  )
+  check(
+    create_body.contains("/host/state/tools/state:/state"),
+    "durable state bind is rw at /state: " + create_body,
+  )
+  check(
+    create_body.contains(
+      "\"Env\":[\"LIMES_TOOLHOST_STATE=/state/idempotency.json\"]",
+    ),
+    "state env names its durable file: " + create_body,
+  )
+  check(
+    create_body.contains("\"User\":\"1000:1000\""),
+    "toolhost runs as settings.user: " + create_body,
+  )
+  check(
+    !create_body.contains("\"UsernsMode\":\"keep-id\""),
+    "non-Podman profile omits keep-id: " + create_body,
   )
   check(
     create_body.contains("limes-toolhost:test"),
@@ -325,13 +450,13 @@ async test "toolhost engine start: absent container is created, started and boun
   check(!create_body.contains("PortBindings"), "no host port is published")
   check(create_body.contains("0.0.0.0:19876"), "listens on the console network")
   check(!create_body.contains("LIMES_API_KEY"), "no key in toolhost body")
-  let _ = expected_host_bind
+  let _ = real_home
   cleanup(root)
 }
 
 ///|
 #cfg(not(platform="windows"))
-async test "toolhost engine start: idempotent reuse of a running owned container, replacement of a stopped one, foreign refusal" {
+async test "toolhost engine start: idempotent reuse only with durable state config; stale, stopped and foreign containers handled" {
   let root = temp_root("limes-toolhost-idem")
   let settings = toolhost_test_settings()
   let home = join_path(root, "state")
@@ -379,6 +504,74 @@ async test "toolhost engine start: idempotent reuse of a running owned container
   check(
     stale.requests.contains("POST /containers/create?name=limes-toolhost"),
     stale.requests.join("\n"),
+  )
+
+  // Running owned but created before durable state existed (no state bind/env/user): not
+  // reused; replaced so idempotency moves from ephemeral to `<home>/tools/state`.
+  let pre_durable = toolhost_fake()
+  pre_durable.container = Some(
+    toolhost_inspect_body(
+      owned_labels,
+      true,
+      0,
+      include_state_mount=false,
+      include_state_env=false,
+      include_user=false,
+    ),
+  )
+  let pre_durable_status = match
+    engine_start_toolhost(
+      settings,
+      home,
+      "limes-toolhost:dev",
+      toolhost_fake_exchange(pre_durable),
+    ) {
+    Ok(value) => value
+    Err(error) => fail("pre-durable replacement failed: " + error)
+  }
+  @debug.assert_eq(pre_durable_status.status, "running")
+  check(
+    pre_durable.requests.contains("DELETE /containers/toolhost-id?force=1"),
+    pre_durable.requests.join("\n"),
+  )
+  check(
+    pre_durable.requests.contains("POST /containers/create?name=limes-toolhost"),
+    pre_durable.requests.join("\n"),
+  )
+  let pre_durable_body = if pre_durable.bodies.length() >= 1 {
+    pre_durable.bodies[pre_durable.bodies.length() - 1]
+  } else {
+    ""
+  }
+  check(
+    pre_durable_body.contains("/host/state/tools/state:/state"),
+    "replacement mounts durable state: " + pre_durable_body,
+  )
+
+  // Running owned with the state mount/env but the wrong user: replaced, because the
+  // container must run as the launcher user to write the state directory.
+  let wrong_user = toolhost_fake()
+  wrong_user.container = Some(
+    toolhost_inspect_body(owned_labels, true, 0, user="0:0"),
+  )
+  let wrong_user_status = match
+    engine_start_toolhost(
+      settings,
+      home,
+      "limes-toolhost:dev",
+      toolhost_fake_exchange(wrong_user),
+    ) {
+    Ok(value) => value
+    Err(error) => fail("wrong-user replacement failed: " + error)
+  }
+  @debug.assert_eq(wrong_user_status.status, "running")
+  check(
+    wrong_user.requests.contains("DELETE /containers/toolhost-id?force=1"),
+    wrong_user.requests.join("\n"),
+  )
+  check(
+    wrong_user.requests.contains("POST /containers/create?name=limes-toolhost"),
+    wrong_user.requests.join("\n"),
   )
 
   // Stopped owned: delete by captured ID, then create+start.
@@ -573,12 +766,25 @@ async test "toolhost engine stop and status: owned, absent, foreign and failed s
 
 ///|
 #cfg(not(platform="windows"))
-async test "toolhost local start, status and stop through the runtime CLI" {
+async test "toolhost local start, reuse, status and stop through the runtime CLI" {
   let root = temp_root("limes-toolhost-local")
   let state = join_path(root, "state")
   let args_log = join_path(root, "args.log")
   let exists_marker = join_path(root, "exists")
   let script = join_path(root, "fake-runtime")
+  @fs.mkdir(state, recursive=true, allow_existing=true) catch {
+    error => fail("create state dir: " + error.to_string())
+  }
+  let home_real = @fs.realpath(state) catch { _ => state }
+  let inspect_json = toolhost_inspect_body(
+    toolhost_labels(),
+    true,
+    0,
+    id="local-toolhost-id",
+    image="limes-toolhost:test",
+    network="limes-console-net",
+    state_source=join_path(home_real, "tools/state"),
+  )
   @fs.write_text(
     script,
     "#!/bin/sh\n" +
@@ -592,7 +798,7 @@ async test "toolhost local start, status and stop through the runtime CLI" {
     exists_marker +
     "\" ]; then\n" +
     "      printf '%s\\n' '[" +
-    "{\"Id\":\"local-toolhost-id\",\"Config\":{\"Labels\":{\"app.kubernetes.io/name\":\"limes\",\"limes/console-role\":\"toolhost\",\"limes/console-managed-by\":\"limes-console\"}},\"State\":{\"Running\":true,\"ExitCode\":0}}" +
+    inspect_json +
     "]'\n" +
     "      exit 0\n" +
     "    fi\n" +
@@ -617,7 +823,8 @@ async test "toolhost local start, status and stop through the runtime CLI" {
   settings.profile = RuntimeProfile::Docker
   settings.host_home = None
   let home = state
-  // Start absent: run with the fixed command, tools bind and no host port.
+  // Start absent: run with the fixed command, tools bind (ro), state bind (rw), user, env
+  // and no host port.
   let status = match
     toolhost_start(settings, home, "limes-toolhost:test", None) {
     Ok(value) => value
@@ -632,10 +839,37 @@ async test "toolhost local start, status and stop through the runtime CLI" {
   let log = @fs.read_text(args_log) catch { _ => "" }
   check(log.contains("run -d --name limes-toolhost"), log)
   check(log.contains("--network limes-console-net"), log)
+  check(log.contains("--user 1000:1000"), log)
   check(log.contains("serve --tools-dir /tools --listen 0.0.0.0:19876"), log)
   check(log.contains(":/tools:ro"), log)
+  check(
+    log.contains(join_path(home_real, "tools/state") + ":/state"),
+    "durable state mounted rw: " + log,
+  )
+  check(log.contains("LIMES_TOOLHOST_STATE=/state/idempotency.json"), log)
+  check(!log.contains("--userns=keep-id"), log)
   check(!log.contains("--publish"), log)
   check(!log.contains(" -p "), log)
+  // A second start while the owned container has the durable state config reuses it
+  // instead of starting another container.
+  let before_reuse = @fs.read_text(args_log) catch { _ => "" }
+  let reuse = match
+    toolhost_start(settings, home, "limes-toolhost:test", None) {
+    Ok(value) => value
+    Err(error) => fail("local reuse failed: " + error)
+  }
+  @debug.assert_eq(reuse.status, "running")
+  check(reuse.detail.contains("reused"), reuse.detail)
+  let after_reuse = @fs.read_text(args_log) catch { _ => "" }
+  let reuse_tail = if after_reuse.length() >= before_reuse.length() {
+    after_reuse[before_reuse.length():].to_owned()
+  } else {
+    after_reuse
+  }
+  check(
+    !reuse_tail.contains("run -d"),
+    "reuse did not run a container: " + reuse_tail,
+  )
   // Status running, then stop removes it, then status is stopped.
   match toolhost_status(settings) {
     Ok(value) => @debug.assert_eq(value.status, "running")
