@@ -504,7 +504,7 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1927** shell checks, **253** Rust tests,
+  and component version lines. Current v0.21.2: **1927** shell checks, **263** Rust tests,
   **785** MoonBit tests (wasm 116 / js **111** / native **558**; console **496** = src 98,
   server 83, core 73, launcher 153, session 41, db 48; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **143** Node bridge/launcher tests, golden **43/43**

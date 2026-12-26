@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1927 shell checks + 253 Rust tests + 785 MoonBit tests, all offline
+just check   # 1927 shell checks + 263 Rust tests + 785 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -30,7 +30,7 @@ below say what each suite covers, not how many lines it prints.
 **Totals on main (post-v0.21.2):** **1927** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 130 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
-**253** Rust tests, **785** MoonBit tests on main (wasm 116, js **111**, native **558**; console **496**
+**263** Rust tests, **785** MoonBit tests on main (wasm 116, js **111**, native **558**; console **496**
 = src 98, server 83, core 73, launcher 153, session 41, db 48), **111** UI js tests, **1,593**
 wire assertions, **143** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
