@@ -396,7 +396,11 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   only workspaces under the state root (`<home>/workspaces/<session>`). Soft stop (`kill?signal=SIGUSR1`;
   `limes` is PID 1) is covered by fake-Engine unit tests and the CI container smoke
   (`CONSOLE_CONTAINER_TESTS_REQUIRE=1` makes that phase required in CI); no live soft-stop run on
-  Docker/Podman is recorded from this dev container. **Kubernetes soft stop remains 501.** `start` creates
+  Docker/Podman is recorded from this dev container. **One live Linux+Kiri run is recorded**
+  (2026-12-26, Alma9/Kiri 0.3.3): a root-bootstrap `limes-console setup --runtime kiri`/`start`
+  container, P2 bridge, seeded provider, `POST /api/sessions` agent+gateway pair, console lease,
+  mock provider call, ledger write and `down` (see [verification](verification.md#real-runtime-evidence-not-part-of-just-check));
+  Docker/Podman, rootless/rootful Podman, macOS and Windows/WSL remain live-unverified. **Kubernetes soft stop remains 501.** `start` creates
   `limes-console-net` with label `limes/console-network=limes-launcher` and refuses a same-named network with a
   missing or different label; it refuses `$HOME` itself, `/`, `/root` and `/tmp` as the state home. Root bootstrap
   (rootful Podman, Docker or Kiri) runs the console container as `0:0` with the chown rules and no `keep-id` or
@@ -519,7 +523,8 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     `workspaces/<session>/sources/`, snapshots at `files/<session>/artifacts/`.
 
   - **Evidence.** Console/UI tests + the container smoke cover this; tests are in [verification](verification.md);
-    golden stays 43; no live Docker/Podman/K8s run is recorded.
+    golden stays 43; no live Docker/Podman/K8s run is recorded (the Alma9/Kiri containerized
+  console run is recorded under verification).
 
 ## Local host bridge (P2)
 
@@ -679,8 +684,10 @@ picker path is unproven live. Limits and boundaries:
   both run as that uid); the profile is Docker-shaped and gets no `--userns=keep-id`. On Linux a non-root console
   container also gets the socket's numeric group and group `0` (Kiri's bind-mounted socket appears `root:root`
   `0660`); a root bootstrap gets neither. `--user` picks the container uid, not isolation; the socket launcher
-  keeps the same rule for `kiri` (its `docker`/`podman` profiles are generalized and not Kiri); real runtime smoke
-  remains unverified.
+  keeps the same rule for `kiri` (its `docker`/`podman` profiles are generalized and not Kiri).
+  A live Alma9/Kiri 0.3.3 run of the containerized console (`setup`/`start`/session/down, root
+  bootstrap) is recorded in [verification](verification.md#real-runtime-evidence-not-part-of-just-check); Windows/Kiri
+  WSL, rootless/rootful Podman and the other profiles remain live-unverified.
 - **macOS is served by the Node launcher, not a native console build, and has no live run in this tree.**
   `tools/limes-launcher up/down/status` supports Docker Desktop, OrbStack and Colima: the console state is a
   named Docker volume (`limes-console-state` → `/state`; SQLite WAL stays on the VM filesystem, never a host
@@ -696,7 +703,8 @@ picker path is unproven live. Limits and boundaries:
   locally built arm64 images (only the console image has a native arm64 build path here). The host `limes`
   CLI (sessions/`watch`) reads files under the host `$LIMES_HOME`, so it does not see console sessions whose
   state lives in the macOS Docker volume; use the console UI/API (or export/backup the volume) there.
-- **Windows/Kiri launch is Node-only, with no live Windows/Kiri runner in this tree.** `up`/`down`/`status`
+- **Windows/Kiri launch is Node-only, with no live Windows/WSL runner in this tree.** (The Linux
+  Kiri path on Alma9 is exercised live; it does not exercise the Node `up`/`down` entry or WSL.) `up`/`down`/`status`
   forward the same console env knobs as Linux `start`, default the state to `<WSL home>/.limes`, refuse DrvFs
   state dirs and unsafe roots, `chmod 700` the WSL secrets dir, probe both images before creating anything, and
   stop a bridge before Docker on `down`; `bridgeStateFileFor` refuses a WSL path without a distro. Real

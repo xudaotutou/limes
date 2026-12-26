@@ -143,6 +143,65 @@ The pure kernel component remains as a **test fixture** (`build/fixtures/limes-k
 
 The diagram above is the runtime boundary; the **control plane** is a separate container in every deployment shape ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). No host-native console server exists: the host supplies runtime/cluster, volumes, launcher API and MCP/toolhost network; `limes-console serve` lives in `limes-console:dev`.
 
+### Local-first topology (containerized console)
+
+On a single machine the console is **always a container**. The host runs only the short-lived **host entry** (create/remove the console container and start/stop the P2 bridge), the **container runtime daemon**, the host-side state/config directories, and the browser. The browser talks to the console container for UI/API and **directly** to the loopback host bridge for folder grants; session containers are created by the console through the Engine API on the mounted runtime socket.
+
+```mermaid
+flowchart TB
+  subgraph HOST["Host machine — Linux/Kiri · Windows+WSL/Kiri · macOS Docker Desktop/OrbStack/Colima"]
+    direction LR
+    BROWSER["Browser<br/>http://127.0.0.1:18991<br/>+ bridge loopback URL"]
+    ENTRY["Host entry (not the console)<br/>Linux: limes-console setup/start/down<br/>Windows/macOS: tools/limes-launcher up/down/status"]
+    BRIDGE["P2 host bridge (host process)<br/>127.0.0.1:&lt;ephemeral&gt;<br/>host-bridge.json · no console.db/token"]
+    DAEMON["Container runtime daemon<br/>Kiri · Docker · Podman"]
+    HOSTFS["Host directories<br/>state: /home/you/.limes (WSL ext4) · macOS volume<br/>config: config.json + secrets/ + git.token"]
+    ENTRY -->|"create network + console container; spawn bridge; wait health"| DAEMON
+    ENTRY -->|"spawn / stop; 0600 state file"| BRIDGE
+    HOSTFS -->|"/state rw · /config ro · /config/secrets rw"| CONSOLE
+  end
+
+  subgraph NET["limes-console-net (bridge network)"]
+    CONSOLE["limes-console:dev container<br/>limes-console serve + static UI<br/>socket launcher · console.db · registries<br/>secret store · lease endpoints"]
+    AGENT["agent container (limes:dev)<br/>limes + wasm components<br/>no provider key · no /config"]
+    GW["gateway container<br/>NetworkMode=container:&lt;agent&gt;<br/>leases provider from console<br/>writes /audit/usage.jsonl only"]
+    TOOLHOST["limes-toolhost container<br/>serve --tools-dir /tools<br/>reads active tools only"]
+    CONSOLE -->|"Engine API over mounted socket<br/>create/start/stop/inspect agent+gateway"| DAEMON
+    CONSOLE -->|"internal lease<br/>http://limes-console:18991/internal/provider/lease"| GW
+    CONSOLE -->|"tools/active read-only"| TOOLHOST
+    AGENT -->|"127.0.0.1:18990 via shared network namespace"| GW
+    AGENT -->|"MCP http://limes-toolhost:19876/mcp"| TOOLHOST
+  end
+
+  BROWSER <-->|"UI + /api/* · Bearer console token"| CONSOLE
+  BROWSER <-->|"folder grants · Bearer bridge token"| BRIDGE
+  CONSOLE -.->|"GET /api/host only advertises URL+token<br/>never calls bridge or learns a path"| BRIDGE
+  GW -->|"HTTPS with leased key"| PROVIDER["Provider / local mock"]
+```
+
+**Boundaries the diagram keeps straight:**
+
+- **The host entry is not the console.** `limes-console` (Linux) or `tools/limes-launcher` (Windows/Kiri, macOS) only creates the network and console container, starts/stops the P2 bridge, waits for `/api/health` and prints the one-time token. On Linux `start` then blocks (or `--detach`); on Windows/macOS `up` returns because the bridge child outlives it. Nothing serves `/api/*` on the host.
+- **The console container is the control plane.** It runs `serve` + UI, owns `/state/console.db`, the registries, file store, secret store and lease endpoints, and creates session containers through the mounted runtime socket. It never mounts a host folder and never learns a bridge picker path.
+- **Session agent containers get no `/config` and no credential.** They receive the read-only state binds they need (`/state`, `/work`, `/skills`, `/human`), run `limes` + the wasm component and call the gateway at `127.0.0.1:18990` in a shared network namespace. The gateway is the only session container with the leased provider/MCP credential and the only writer of `/audit/usage.jsonl`.
+- **The P2 bridge is the one other host process.** It is loopback-only, holds in-memory grants and `<state>/host-bridge.json` (`0600`, no token); the browser calls it directly. The console only advertises `host_bridge: {url, token}` through authenticated `GET /api/host`.
+- **Kubernetes is a different launcher, not this host topology** (`LIMES_LAUNCHER=k8s`; no host bridge; Pods instead of containers; parked this iteration).
+
+**Host encodings — same container, different entry and bindings:**
+
+| | Linux Docker/Podman/Kiri | Windows + Kiri/WSL | macOS Docker Desktop/OrbStack/Colima |
+|---|---|---|---|
+| host entry | native `limes-console setup`/`start`/`down` | Node `tools/limes-launcher up`/`down`/`status` | same Node launcher |
+| runtime socket | Docker/Podman default, or `--socket`; **Kiri: `/run/kiri/docker.sock`** (mounted at `/run/runtime.sock`) | Kiri socket in WSL, mounted at `/var/run/docker.sock` | host forwarder socket for Node; VM-side `--daemon-socket` (`/var/run/docker.sock`) mounted for the console |
+| console `/state` | host dir `$LIMES_HOME` (local FS; root bootstrap owns it) | default `<WSL home>/.limes` on WSL ext4 (DrvFs refused) | named Docker volume `limes-console-state` |
+| config + secrets | `~/.config/limes` + `secrets/` | `%APPDATA%\limes` + `secrets/` | `~/.config/limes` + `secrets/` |
+| console user | root bootstrap `0:0`; non-root `uid:gid` + socket group (+ group `0` for Kiri) | image user 1000 + socket gid + group `0` | `0:0` |
+| P2 picker | zenity/kdialog or `LIMES_HOST_BRIDGE_PICKER` | PowerShell `FolderBrowserDialog` | `osascript` |
+
+**Live Kiri example (Alma9, verified 2026-12-26).** Kiri 0.3.3 runs as a Linux daemon on the Alma9 host with `/run/kiri/docker.sock`; the console was started as root with `limes-console setup --runtime kiri --socket /run/kiri/docker.sock --image limes:dev --console-image limes-console:dev` and `limes-console start --detach --no-open`. The console container mounted `/root/limes-live/state:/state`, `/root/limes-live/config:/config:ro`, `/root/limes-live/config/secrets:/config/secrets`, and `/run/kiri/docker.sock:/run/runtime.sock:ro`, ran as `0:0` on `limes-console-net` (label `limes/console-network=limes-launcher`), published `127.0.0.1:18991`, and `GET /api/health` returned `{"ok":true}`. The P2 bridge ran as a host process and `GET /api/host` returned its loopback URL/token; the host `host-bridge.json` lived in the state directory.
+
+A session created through `POST /api/sessions` then produced `limes-kiri-live-3` (agent, user `1000:1000`, on `limes-console-net`, seed `/work` read-only, `/state` read-only plus writable session/ephemeral dirs, `/human` and `/skills` read-only) and `limes-kiri-live-3-gateway` (`NetworkMode=container:<agent>`, only `/audit` mounted, `LIMES_PROVIDER_LEASE=1`, `LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991`). The gateway leased the console-seeded provider, called a host mock at `172.18.0.1:18080` (the `limes-console-net` gateway), and wrote `/state/audit/usage.jsonl`; the session finished `done` with `turns=1`, `in_tokens=120`, `out_tokens=30` and `summary="hello from Kiri live smoke"`. `limes-console down` stopped the host bridge (`host-bridge.json` removed) and removed the console container, leaving session containers and state untouched as documented. The console image and the fresh `limes:dev` runtime image were built locally from this tree with `kiri build`; Kiri's old Dec-16 `limes:dev` image predated provider leasing and failed the same session with `no credential`, which is the expected version mismatch rather than a console bug.
+
 | where | what runs / lives | does not |
 |---|---|---|
 | host machine | container runtime daemon (Docker/Podman/Kiri); host entry (`limes-console setup`/`start`/`down`/`bridge` Linux, `tools/limes-launcher up`/`down`/`status`/`bridge` Windows/Kiri); local-only **host bridge** (P2) + `host-bridge.json`; state home (`$LIMES_HOME`); config dir (`config.json`, console-owned `secrets/`, optional `git.token`); runtime socket | run console server, agent or gateway (`start` bootstraps); bridge runs host-side, reaches only the picked folder, never reads `console.db` or holds console/provider token |

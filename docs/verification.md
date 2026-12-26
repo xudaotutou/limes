@@ -770,6 +770,22 @@ the current source was exercised through the real console and gateway:
 - **Windows/Kiri socket E2E.** A console container on Kiri's WSL socket, sibling session
   containers, provider call and continuation were exercised as recorded in
   [Console on Windows and Kiri](kiri-local.md#verification).
+- **Containerized console on Linux + Kiri (2026-12-26, Alma9).** The Linux host entry was run
+  against Kiri 0.3.3 on the Alma9 host (`/run/kiri/docker.sock`, root bootstrap): the console
+  image and a fresh `limes:dev` runtime image were built from this tree on the host with
+  `kiri build`; `limes-console setup --runtime kiri --socket /run/kiri/docker.sock --no-pull`
+  and `start --detach --no-open` created `limes-console` on `limes-console-net`
+  (`172.18.0.2`, label `limes/console-network=limes-launcher`, mounts state/config/secrets/
+  `/run/runtime.sock`, user `0:0`); `/api/health` returned `{"ok":true}`, `/api/host` exposed
+  a live host bridge, and `down` stopped the bridge/removed the console. A seeded provider
+  (inline credential, mock at `172.18.0.1:18080`) plus `POST /api/sessions` launched
+  `limes-kiri-live-3` agent (`1000:1000`, read-only `/work`, `/state`, `/human`, `/skills` plus
+  writable session/ephemeral) and its `NetworkMode=container:<agent>` gateway (only `/audit`
+  mounted, lease env set); the gateway leased the provider from the console, wrote the
+  hash-chained `audit/usage.jsonl`, and the session finished `done` (`turns=1`, 120/30 tokens,
+  `summary="hello from Kiri live smoke"`). The first attempt used Kiri's older pre-lease
+  `limes:dev` image and failed with `no credential`, confirming the session image must be built
+  from the current tree; the live-built images were not the published release images.
 - **Not run:** a real model provider over HTTPS (no key; the provider was a local HTTP
   mock), a real Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s
   channel, a desktop browser, Windows, and installers/signed binaries.
@@ -785,11 +801,13 @@ the current source was exercised through the real console and gateway:
   Outside `just check` but run in CI/release: `just moon-console-smoke`/`-golden`,
   `just ui-test`, `just edge-test` and the Node launcher tests.
 - **No live recorded run from this tree:** Docker/Podman/Kubernetes console plus
-  file/repo/project/DB/tool flows (and P2 host bridge); a live DB run; WAL on Windows/Kiri
-  DrvFs (unsupported); a real model provider over HTTPS (no key; the provider was a local HTTP
-  mock); a real Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s channel, a desktop
-  browser, Windows, and installers/signed binaries; the PowerShell picker itself
-  (injectable/unit-tested, no Windows CI runner).
+  file/repo/project/DB/tool flows (and P2 host bridge); WAL on Windows/Kiri DrvFs
+  (unsupported); macOS launch/volume/picker/browser; rootless vs rootful Podman; a real model
+  provider over HTTPS (no key; the provider was a local HTTP mock); a real
+  Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s channel, a desktop browser,
+  Windows, and installers/signed binaries; the PowerShell/osascript pickers
+  (injectable/unit-tested, no Windows/macOS CI runner). The Alma9/Kiri containerized console
+  session above is recorded for the Linux+Kiri shape only.
 - **Design limits:** PDF/Office previews are download-only; P1a has no human-file
   delete/overwrite; PR/`gh`, SSH remotes, force push, zip bundles, live project checkouts,
   multi-repo/GitHub App flows, the MCP `record_artifact` call form, a tool-first
