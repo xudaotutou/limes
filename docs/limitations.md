@@ -356,8 +356,8 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   Alpine/Kiri smokes). The **containerized Linux bootstrap** is covered by fake-Engine tests and the
   Docker/CI-only `tests/console_container_tests.sh` (skips without Docker/images) but has **not** been
   recorded on a real local Docker/Podman host from this tree. Still unverified: a real model provider over
-  HTTPS (the provider was a local HTTP mock), real Docker/Podman/kubectl runtimes, Kubernetes or the Kiri k3s
-  channel, a desktop browser opener, Windows, installers/signed binaries.
+  HTTPS (the provider was a local HTTP mock), real Docker/Podman/kubectl runtimes, Kubernetes or the parked/archived Kiri k3s
+  channel ([archive/k3s](../archive/k3s/README.md)), a desktop browser opener, Windows, installers/signed binaries.
 - **All views use the Luna CSS Style API, but rendering is still unproven and the sheet is runtime-generated.**
   `ui/site/index.html` is a **1,831 B** base/token layer only (11 selectors, 39 declarations), with no view
   selector, `@media` block or keyframe in the shell; views (incl. P2 panels, the v0.21.0 registry/Secrets/
@@ -377,7 +377,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   `ui`, `integration`, `packaging` for CI; `verify`, `artifacts`, `integration`, `publish` for release).
   Release covers the offline suite, console smoke/golden, the toolhost image build + fixture smoke, UI
   bundle + wire test, Rust integration/edge/launcher, the runtime/console/toolhost images and the container
-  console/socket-launcher smoke; the **`limes:code-moonbit` builder**, the Kiri-slim console variant and
+  console/socket-launcher smoke; the **`limes:code-moonbit` builder**, the slim local console variant and
   `just bindings` remain main/PR CI only, and a tag relies on main CI at that commit. v0.21.2 publishes the
   toolhost image from `release.yml` (verify/artifacts/publish) and CI `packaging` passes
   `LIMES_TOOLHOST_IMAGE=limes-toolhost:dev` to the container smoke. **P2 adds no new job or workflow

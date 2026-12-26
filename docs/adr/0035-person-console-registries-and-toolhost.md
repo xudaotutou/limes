@@ -208,3 +208,23 @@ requires a provider-key source on K8s (`validate_k8s_settings` accepts lease-onl
 when a key source is still configured under lease, startup warns once that it is ignored.
 K8s toolhost lifecycle and skill delivery remain out of scope. See
 [ADR 0036](0036-console-audit-detail.md) for the schema-v6 audit detail/read API.
+
+## Update 2026-12-26 — lazy optional toolhost, slim local image, archived K3s and legacy docs
+
+The toolhost is now **optional and lazy** on the local socket path: with no materialized tool
+under `<home>/tools/active/`, console startup starts no toolhost container and reports
+`stopped`; it starts on demand when a tool is activated (auto-activation or a person grant),
+on explicit `POST /api/toolhost/start`, or at startup only if active tools already exist. A
+previously started owned toolhost keeps running until `stop`/`down`. A missing toolhost image
+remains a soft `failed` with a build hint. `GET /api/toolhost`, the `start`/`stop`/`restart`
+actions, labels, mounts, network and DB row are unchanged; `served` follows the running
+state as before. This makes a minimal local install two images (`limes:dev` +
+`limes-console:dev`); `just image-toolhost` is optional.
+
+`Containerfile.console` now defaults to the **slim local** image (`WITH_KUBECTL=0`):
+`just console-image` builds `limes-console:dev` without `kubectl`, `just console-image-k8s`
+builds the full `limes-console-k8s:dev`, and the release pipeline still builds/publishes the
+full `ghcr.io/xudaotutou/limes-console` with `WITH_KUBECTL=1` for K8s. The Kiri/K3s single-node
+channel (scripts, overlays, guide) is parked under `archive/k3s/` and out of `just check`; the
+K8s manifests and full console image remain. Legacy host-CLI docs are archived under
+`archive/legacy-host-cli/`; the code remains compatibility/test-only.

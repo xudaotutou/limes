@@ -18,7 +18,7 @@ name: release
 # console/socket-launcher path.
 #
 # The dev-image checks CI's `packaging` job owns and this workflow does not publish (the
-# code-moonbit builder image and the Kiri-slim console variant) stay on main/PR CI; the
+# code-moonbit builder image and the slim local console variant) stay on main/PR CI; the
 # release gate above covers the artifacts and images that are actually released.
 #
 # amd64 only: the host is a musl cross-build and the gateway is a MoonBit native build
@@ -512,14 +512,16 @@ jobs:
                exit 1 ;;
           esac
 
-      # The console image is the MoonBit control plane + static UI + kubectl, no key. The
-      # static console binary comes from the `artifacts` job. The smoke test checks token
-      # refusal and /api/health.
+      # The published console image is the full MoonBit control plane + static UI + kubectl
+      # (for the K8s backend), no key. The local image default is slim; the release build
+      # opts into WITH_KUBECTL=1 explicitly. The static console binary comes from the
+      # `artifacts` job. The smoke test checks token refusal, /api/health and kubectl.
       - name: Build the console image for the smoke test
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/container/Containerfile.console
+          build-args: WITH_KUBECTL=1
           load: true
           tags: limes-console:release
           labels: ${{ steps.console-meta.outputs.labels }}
@@ -529,6 +531,7 @@ jobs:
       - name: Smoke-test the console image before publishing
         run: |
           docker run --rm limes-console:release --help | grep -q LIMES_CONSOLE_TOKEN
+          docker run --rm --entrypoint sh limes-console:release -c 'command -v kubectl >/dev/null'
           if docker run --rm limes-console:release serve >/tmp/console-no-token.out 2>&1; then
             echo "the console image started with no token" >&2; exit 1
           fi
@@ -636,6 +639,7 @@ jobs:
         with:
           context: .
           file: deploy/container/Containerfile.console
+          build-args: WITH_KUBECTL=1
           push: true
           tags: ${{ steps.console-meta.outputs.tags }}
           labels: ${{ steps.console-meta.outputs.labels }}

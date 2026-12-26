@@ -1,8 +1,7 @@
 # The three static hostPath volumes and their pre-created claims for the single-node
-# Kustomize install. The document section below is copied verbatim from
-# deploy/console-k3s-single-node.yaml (the validated Kiri single-node design) so the two
-# install paths share the same PV/PVC names, host paths and claim shape;
-# tests/deploy_tests.sh checks that the data lines stay identical.
+# Kustomize install. The document section below follows the parked Kiri/K3s single-node
+# design (archive/k3s/console-k3s-single-node.yaml) with the same PV/PVC names, host paths
+# and claim shape; the archived overlays are not built or tested.
 #
 # Read k8s/components/session-storage-single-node/kustomization.yaml first: hostPath is
 # single-node only, the host directories must exist owned by uid 1000 before the first

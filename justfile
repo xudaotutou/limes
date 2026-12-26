@@ -651,20 +651,21 @@ host-agent TASK="" SESSION="" workdir=WORKDIR: host
 image: kernel host-musl gateway-musl mcp-musl audit-musl
     {{PODMAN}} build -t limes:dev -f deploy/container/Containerfile .
 
-# The console image is separate: the control plane carries kubectl and the static UI, never
-# the provider key. `deploy/console.yaml` is its Kubernetes manifest.
-# build the console image
+# The console image is separate: the control plane carries the static UI and never the
+# provider key. The local image is slim (no kubectl); `deploy/console.yaml` is the Kubernetes
+# manifest and needs the full K8s image (`console-image-k8s`, published to GHCR).
+# build the local console image (slim: no kubectl)
 console-image: console-musl ui
-    {{PODMAN}} build -t limes-console:dev -f deploy/container/Containerfile.console .
+    {{PODMAN}} build -t limes-console:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
 
-# Local Kiri/Docker console image: no kubectl (K8s-only, 51.8 MiB installed in Alpine 3.20)
-console-image-kiri: console-musl ui
-    {{PODMAN}} build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
+# Kubernetes console image: kubectl is K8s-only (51.8 MiB installed in Alpine 3.20)
+console-image-k8s: console-musl ui
+    {{PODMAN}} build -t limes-console-k8s:dev --build-arg WITH_KUBECTL=1 -f deploy/container/Containerfile.console .
 
-# Both console images from one static console build (CI runs this; full = K8s, kiri = local)
+# Both console images from one static console build (CI runs this; dev = local slim, k8s = full)
 console-images: console-musl ui
-    {{PODMAN}} build -t limes-console:dev -f deploy/container/Containerfile.console .
-    {{PODMAN}} build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
+    {{PODMAN}} build -t limes-console:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
+    {{PODMAN}} build -t limes-console-k8s:dev --build-arg WITH_KUBECTL=1 -f deploy/container/Containerfile.console .
 
 # The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
 # `limes:dev`, so it depends on `image` and inherits the component, the entrypoint, the

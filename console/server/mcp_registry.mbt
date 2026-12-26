@@ -154,15 +154,64 @@ fn refresh_mcp_registry(state : ServerState) -> Unit {
 }
 
 ///|
-/// Server-startup initialization: start the managed toolhost idempotently on the socket
-/// backend when no external override is set (soft failure: status is stored as
-/// `failed`/`unsupported` and the console keeps running with DB tools unserved), refresh the
-/// stored toolhost state otherwise, load the provider control, and derive the first
-/// effective MCP control/catalogs. Never throws: a registry problem is a warning, not a
+/// Start the managed toolhost on the socket backend and persist its state. Soft: a missing
+/// image or runtime error becomes a `failed` row and a warning; the console keeps running.
+/// `warn_failure` is false when the caller only refreshes state without needing the toolhost.
+async fn start_managed_toolhost(
+  state : ServerState,
+  warn_failure : Bool,
+) -> Unit {
+  let config = state.config
+  let settings = launcher_settings_from(config)
+  let now = @launcher.now_seconds()
+  let row = match
+    @launcher.toolhost_start(settings, config.home, config.toolhost_image, None) {
+    Ok(status) => toolhost_row_from_status(state, status, now)
+    Err(error) => toolhost_failed_row(state, error, now)
+  }
+  match persist_toolhost_row(state, row) {
+    Ok(stored) =>
+      if warn_failure && stored.status != "running" {
+        eprintln(
+          "limes-console: warning: managed toolhost is " +
+          stored.status +
+          " (" +
+          stored.detail +
+          "); active DB tools stay unserved until it starts",
+        )
+      }
+    Err(error) =>
+      eprintln(
+        "limes-console: warning: could not store the toolhost state: " + error,
+      )
+  }
+}
+
+///|
+/// Ensure the managed toolhost is up before an active tool must be served (auto-activation
+/// or a person grant). No-op for external overrides and non-socket launchers; best effort.
+async fn ensure_managed_toolhost(state : ServerState) -> Unit {
+  let config = state.config
+  if config.toolhost_url.trim().length() > 0 {
+    return
+  }
+  if !(config.launcher.backend is @core.LauncherBackend::Socket) {
+    return
+  }
+  start_managed_toolhost(state, true)
+}
+
+///|
+/// Server-startup initialization: the managed toolhost is optional and lazy. With at least
+/// one materialized active tool under `<home>/tools/active/`, start it idempotently on the
+/// socket backend; with none, start **no** container and only refresh the stored state (a
+/// previously started toolhost stays up until stopped or `down`; a fresh install reports
+/// `stopped`). A missing image is a soft `failed` status with a hint; the console keeps
+/// running with DB tools unserved. External override, provider control and the first MCP
+/// catalogs are handled as before. Never throws: a registry problem is a warning, not a
 /// failed startup.
 async fn initialize_registries(state : ServerState) -> Unit {
   let config = state.config
-  let now = @launcher.now_seconds()
   if config.toolhost_url.trim().length() > 0 {
     let row = toolhost_external_row(
       state, "LIMES_TOOLHOST_URL is set; the console uses the external toolhost and manages no container",
@@ -175,32 +224,16 @@ async fn initialize_registries(state : ServerState) -> Unit {
         )
     }
   } else if config.launcher.backend is @core.LauncherBackend::Socket {
-    let settings = launcher_settings_from(config)
-    let row = match
-      @launcher.toolhost_start(
-        settings,
-        config.home,
-        config.toolhost_image,
-        None,
-      ) {
-      Ok(status) => toolhost_row_from_status(state, status, now)
-      Err(error) => toolhost_failed_row(state, error, now)
-    }
-    match persist_toolhost_row(state, row) {
-      Ok(stored) =>
-        if stored.status != "running" {
-          eprintln(
-            "limes-console: warning: managed toolhost is " +
-            stored.status +
-            " (" +
-            stored.detail +
-            "); active DB tools stay unserved until it starts",
-          )
-        }
-      Err(error) =>
-        eprintln(
-          "limes-console: warning: could not store the toolhost state: " + error,
-        )
+    if @launcher.tools_active_nonempty(config.home) {
+      start_managed_toolhost(state, true)
+    } else {
+      // No active Wasm tools: do not start a container. Refresh the stored state so a
+      // stale `running` row is not trusted; an existing owned toolhost keeps running until
+      // Stop/down (explicit Start also keeps it up).
+      match toolhost_refresh(state) {
+        Ok(_) => ()
+        Err(_) => ()
+      }
     }
   } else {
     // No managed toolhost on this backend (or no launcher): record the real state so a

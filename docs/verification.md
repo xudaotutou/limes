@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1927 shell checks + 263 Rust tests + 785 MoonBit tests, all offline
+just check   # 1920 shell checks + 263 Rust tests + 786 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,11 +27,11 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1927** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1920** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 130 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
-**263** Rust tests, **785** MoonBit tests on main (wasm 116, js **111**, native **558**; console **496**
-= src 98, server 83, core 73, launcher 153, session 41, db 48), **111** UI js tests, **1,593**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
+**263** Rust tests, **786** MoonBit tests on main (wasm 116, js **111**, native **559**; console **497**
+= src 98, server 83, core 73, launcher 154, session 41, db 48), **111** UI js tests, **1,593**
 wire assertions, **143** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
@@ -457,8 +457,8 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 785** = wasm 116 + js **111** + native **558** (console **496** =
-  src 98, server 83, core 73, launcher 153, session 41, db 48; gateway 54; forge 8). ADR 0035
+  **MoonBit totals on main: 786** = wasm 116 + js **111** + native **559** (console **497** =
+  src 98, server 83, core 73, launcher 154, session 41, db 48; gateway 54; forge 8). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -626,7 +626,7 @@ bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `ju
 `integration` — `just kernel`, `cargo test --release -p limes --test concurrency` and
 `--test provider_conformance` (rust-cache `shared-key: test`); `packaging` —
 `limes-toolhost:dev` and `limes:code-moonbit` builds + smokes; `limes:dev`; both console
-image variants via `just PODMAN=docker console-images` (Kiri-slim has no `kubectl`, full keeps
+image variants via `just PODMAN=docker console-images` (local default `limes-console:dev` has no `kubectl`, K8s `limes-console-k8s:dev` keeps
 it, both `--help` on Alpine); `just console-container-test` with
 `CONSOLE_CONTAINER_TESTS_REQUIRE=1` and `LIMES_TOOLHOST_IMAGE=limes-toolhost:dev`.
 
@@ -642,7 +642,7 @@ summary). **Coverage:** offline suite/MoonBit/shell/bwrap/security/docs/tool-loo
 UI bundle + wire in CI `ui` + release `artifacts`; Rust integration/edge/launcher in CI
 `integration`/`test` + release `integration`; images + container smoke in CI `packaging` (dev
 images) + release `publish` (`:release`), with the toolhost image also published there.
-**Main/PR CI only:** the `limes:code-moonbit` builder image, Kiri-slim and `just bindings`;
+**Main/PR CI only:** the `limes:code-moonbit` builder image, the slim console variant and `just bindings`;
 a tag relies on main CI at the same commit. The toolhost image is published by `release.yml`
 (and built/smoked in `verify`, carried in `artifacts`, rebuilt/pushed in `publish`). Branch/tag-protection contexts change (`ci` no longer
 runs on tags; release jobs are `verify`/`artifacts`/`integration`/`publish`).
@@ -715,7 +715,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1927** shell checks in `just check`).
+  assertions (part of the **1920** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test

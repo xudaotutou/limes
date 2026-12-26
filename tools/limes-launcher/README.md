@@ -106,11 +106,12 @@ the host. `LIMES_GIT_TOKEN*` are never forwarded: use `<config>/git.token`. Inva
 URL values are rejected by the console at startup; `LIMES_LAUNCHER_USER` is validated before
 the container is created. The default image is the **unified** console image `limes-console:dev`
 (the static console + UI + curl + `kubectl`; `just console-image`). The no-`kubectl` slim
-image `limes-console-kiri:dev` remains available with `--image limes-console-kiri:dev`
-(`just console-image-kiri`, or `kiri build -t limes-console-kiri:dev --build-arg
-WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`); `kubectl` is only used by
-the Kubernetes launcher backend (51.8 MiB installed in Alpine 3.20), so the slim image is an
-optional way to shrink a local-only install. `up` never pulls images. Two further environment-only settings are passed through:
+`limes-console:dev` is the local slim image (no `kubectl`): `just console-image`, or
+`kiri build -t limes-console:dev -f deploy/container/Containerfile.console-image .`;
+`kubectl` is only used by the Kubernetes launcher backend (51.8 MiB installed in Alpine 3.20),
+so local installs no longer carry it. The full `limes-console-k8s:dev` (or published
+`ghcr.io/xudaotutou/limes-console`) is for Kubernetes; pass `--image` if you only have that
+one. `up` never pulls images. Two further environment-only settings are passed through:
 `LIMES_PERSON_LABEL` (forwarded only when non-empty; the console defaults to `person`) and
 `LIMES_TOOLHOST_IMAGE` (the image for the console-managed local `limes-toolhost` container;
 default `limes-toolhost:dev`; a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.0`
@@ -217,7 +218,7 @@ provide; the only thing Compose would add for the console container — auto-res
 | `LIMES_LAUNCHER_PROVIDER_LEASE` | `1` — the local gateway leases from the console (no `provider.key`) |
 | `LIMES_CONSOLE_CONFIG_DIR` | `/config` (config-dir `git.token` fallback) |
 | `LIMES_CONSOLE_SECRETS_DIR` | `/config/secrets` (the console-owned secret store) |
-| `LIMES_TOOLHOST_IMAGE` | image for the console-managed local `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE` on the host; default `limes-toolhost:dev`) |
+| `LIMES_TOOLHOST_IMAGE` | image for the optional, lazily started console-managed `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE` on the host; default `limes-toolhost:dev`; no container starts while no Wasm tool is active) |
 | `LIMES_PERSON_LABEL` | the person label when `LIMES_PERSON_LABEL` is set on the host (otherwise the console's `person` default) |
 | `LIMES_LAUNCHER_IMAGE` | the session image (`--session-image`, default `limes:dev`) |
 | `LIMES_LAUNCHER_API_BASE` | optional provider base for launched sessions (`--api-base`, e.g. `http://host.docker.internal:3425/v1`) |

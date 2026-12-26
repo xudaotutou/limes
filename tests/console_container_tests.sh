@@ -18,6 +18,7 @@
 #               run without bridge env is the explicit `host_bridge:null` case.
 #   API         `GET /api/health` is public; `GET /api/tools` needs the printed token and
 #               answers a tools array; `GET /api/toolhost` reports the managed toolhost
+#               (lazy: stopped until a Wasm tool is active or POST /api/toolhost/start)
 #               (running from LIMES_TOOLHOST_IMAGE when present, else a soft failed status
 #               and the console stays healthy); `GET /api/providers` / `/api/secrets` are empty
 #               until the person seeds a provider through the API
@@ -1706,8 +1707,8 @@ def db_base():
             mode, url, image, status = toolhost_rows[0]
             expect("db-base: toolhost row is managed at the network URL with the configured image",
                    (mode, url, image), ("managed", "http://limes-toolhost:19876", E("TOOLHOST_IMAGE")))
-            expect_true("db-base: toolhost status is running or failed (soft failure without the image)",
-                        status in ("running", "failed"), "status=%r" % (status,))
+            expect_true("db-base: toolhost is stopped when no Wasm tool is active (lazy start)",
+                        status == "stopped", "status=%r" % (status,))
         source_cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
         expect_true("db-base: sources has the v3 nullable url/ref/commit columns",
                     {"url", "ref", "commit"} <= source_cols, "columns=%r" % (sorted(source_cols),))
@@ -3544,24 +3545,34 @@ if ! assert_host_bridge "first start" "$TMP/start1.out" "$TMP/start1.err"; then
   finish
 fi
 
-# The console starts (or reports) the managed local toolhost container. On a socket
-# launcher with no LIMES_TOOLHOST_URL override it uses LIMES_TOOLHOST_IMAGE and
-# http://limes-toolhost:19876; a missing image is a soft failed status, not a dead console.
+# The managed toolhost is optional and lazy: with no active Wasm tool the console starts
+# no container and reports it stopped. POST /api/toolhost/start brings it up on a socket
+# launcher with LIMES_TOOLHOST_IMAGE at http://limes-toolhost:19876; a missing image is a
+# soft failed status, not a dead console.
 api GET /api/toolhost
 check "GET /api/toolhost answers 200" "200" "$API_CODE"
 check "GET /api/toolhost reports managed mode, the toolhost image and the network URL" \
   "managed|$TOOLHOST_IMAGE|http://limes-toolhost:19876" \
   "$(api_field mode)|$(api_field image)|$(api_field url)"
+check "GET /api/toolhost is stopped before any Wasm tool is active (no container started)" \
+  "stopped" "$(api_field status)"
+if docker container inspect "$TOOLHOST_NAME" >/dev/null 2>&1; then
+  bad "the toolhost container was started without an active Wasm tool"
+else
+  ok "no toolhost container exists while no Wasm tool is active"
+fi
+api POST /api/toolhost/start
+check "POST /api/toolhost/start answers 200" "200" "$API_CODE"
 TOOLHOST_STATUS=$(api_field status)
 case "$TOOLHOST_STATUS" in
   running)
     TOOLHOST_RUNNING=1
-    ok "GET /api/toolhost reports the managed toolhost running"
+    ok "POST /api/toolhost/start reports the managed toolhost running"
     export TOOLHOST_NAME
     run_checks python3 "$TMP/assert.py" toolhost
     ;;
   failed)
-    ok "GET /api/toolhost reports a soft failed status (image unavailable)"
+    ok "POST /api/toolhost/start reports a soft failed status (image unavailable)"
     case "$(api_field detail)" in
       *"$TOOLHOST_IMAGE"*|*image*|*Image*)
         ok "the failed toolhost status names the missing image" ;;
@@ -3570,7 +3581,7 @@ case "$TOOLHOST_STATUS" in
     esac
     ;;
   *)
-    bad "unexpected managed toolhost status: $TOOLHOST_STATUS ($(api_field detail))" ;;
+    bad "unexpected managed toolhost status after start: $TOOLHOST_STATUS ($(api_field detail))" ;;
 esac
 
 api GET /api/tools
@@ -3812,7 +3823,8 @@ MOCK
       export TOOLHOST_NAME
       run_checks python3 "$TMP/assert.py" toolhost
     else
-      check "GET /api/toolhost after restart keeps the soft failed status" "managed|failed" \
+      check "GET /api/toolhost after restart reports stopped/failed when no toolhost runs" \
+        "managed|stopped|managed|failed" \
         "$(api_field mode)|$(api_field status)"
     fi
 

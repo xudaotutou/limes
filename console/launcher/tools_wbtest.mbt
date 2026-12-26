@@ -635,3 +635,18 @@ async test "tools: candidate store and atomic active materialization use 0755/06
   check(!fh_exists(candidate), "candidate removed")
   cleanup(join_path(home, ".."))
 }
+
+///|
+async test "tools: tools_active_nonempty ignores missing/hidden entries and sees active tools" {
+  let home = fh_home("tools-active-check")
+  check(!tools_active_nonempty(home), "no tools/active yet -> false")
+  let active_root = join_path(join_path(home, "tools"), "active")
+  @fs.mkdir(active_root, recursive=true)
+  check(!tools_active_nonempty(home), "empty tools/active -> false")
+  // Atomic materialization staging siblings are hidden and must not count as active tools.
+  @fs.mkdir(join_path(active_root, ".tmp-tool-123"), recursive=true)
+  check(!tools_active_nonempty(home), "hidden .tmp-* staging dirs do not count")
+  @fs.mkdir(join_path(active_root, "real-tool"), recursive=true)
+  check(tools_active_nonempty(home), "a materialized active tool -> true")
+  cleanup(join_path(home, ".."))
+}

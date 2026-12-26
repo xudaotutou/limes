@@ -12,8 +12,9 @@
 #      /var/lib/limes/session-records, /var/lib/limes/usage-ledger and
 #      /var/lib/limes/human-channels. hostPath ignores fsGroup; without them the console
 #      starts but session Pods fail to write their record, the ledger is not collected, and
-#      human messages cannot be written. On Kiri, scripts/kiri-session-storage.ps1 runs the
-#      same `install -d` through kiri exec; the command is in k8s/README.md.
+#      human messages cannot be written. The parked Kiri/K3s storage helper (which ran the
+#      same `install -d` through kiri exec) is archived under archive/k3s/; the command is
+#      in k8s/README.md.
 #   2. the `limes` Namespace exists (the base also defines it; apply updates it);
 #   3. Secret `limes-console-token`, data key `token`   — the console's bearer token;
 #   4. Secret `limes-credentials`, data key `provider-key` — the provider key a session

@@ -253,9 +253,9 @@ jobs:
     # these are only built and smoked here: the toolhost service image (`limes-toolhost:dev`,
     # static toolhost + moonrun; release.yml publishes the same Containerfile as
     # `ghcr.io/xudaotutou/limes-toolhost`), the code-moonbit builder image (MoonBit + forge + toolhost),
-    # the runtime image (`limes:dev`), both console image variants (the unified
-    # `limes-console:dev` that keeps kubectl and the no-kubectl Kiri-slim
-    # `limes-console-kiri:dev`), and the containerized console + socket launcher smoke
+    # the runtime image (`limes:dev`), both console image variants (the local slim
+    # `limes-console:dev` and the kubectl-carrying `limes-console-k8s:dev`), and the
+    # containerized console + socket launcher smoke
     # (`tests/console_container_tests.sh`). The console image variants are built here (from
     # one static console build) because this job already builds the console image and runs
     # the container smoke; the `test` job no longer duplicates that image build.
@@ -418,28 +418,26 @@ jobs:
           just PODMAN=docker gateway-musl image
           just PODMAN=docker console-images
 
-      # The console image has two variants from one Containerfile: the full image keeps
-      # kubectl for the k8s backend; the Kiri-slim one (`WITH_KUBECTL=0`, the local
-      # Kiri/Docker default) must not carry it. Prove both build, the slim one has no
-      # kubectl, and the static console runs on Alpine (`--help`). These assertions moved
-      # here from the `test` job so the images are built once, in the job that already has
-      # the console image and the container smoke.
-      - name: Check the console image variants (full keeps kubectl, Kiri-slim does not)
+      # The console image has two variants from one Containerfile: the local default
+      # (`limes-console:dev`, `WITH_KUBECTL=0`) must not carry kubectl; the Kubernetes image
+      # (`limes-console-k8s:dev`, `WITH_KUBECTL=1`) keeps it. Prove both build, the slim one
+      # has no kubectl, the full one has it, and the static console runs on Alpine (`--help`).
+      - name: Check the console image variants (local default slim, K8s full)
         run: |
-          docker run --rm --entrypoint sh limes-console-kiri:dev -c '
+          docker run --rm --entrypoint sh limes-console:dev -c '
             test -x /usr/local/bin/limes-console &&
             test -f /ui/index.html && test -f /ui/app.js &&
             command -v curl >/dev/null &&
             ! command -v kubectl >/dev/null &&
-            echo "kiri-slim: console + UI + curl, no kubectl"
+            echo "local: console + UI + curl, no kubectl"
           '
-          docker run --rm --entrypoint sh limes-console:dev -c '
+          docker run --rm --entrypoint sh limes-console-k8s:dev -c '
             test -x /usr/local/bin/limes-console &&
             command -v kubectl >/dev/null &&
-            echo "full: console + kubectl"
+            echo "k8s: console + kubectl"
           '
-          docker run --rm limes-console-kiri:dev --help >/dev/null
           docker run --rm limes-console:dev --help >/dev/null
+          docker run --rm limes-console-k8s:dev --help >/dev/null
 
       # End-to-end on a real Docker daemon: `limes-console setup` + `start --detach --no-open`
       # as root (the script re-execs itself through sudo), the console container's labels,
@@ -467,4 +465,4 @@ jobs:
 # `integration` and `packaging` jobs run on main pushes, pull requests and manual dispatches.
 # The packaging job proves the dev images build and run (the toolhost dev tag here is the
 # same Containerfile release.yml publishes as ghcr.io/<repo>-toolhost); the builder image and
-# Kiri-slim variant stay CI-only.
+# slim local console variant stay CI-only.

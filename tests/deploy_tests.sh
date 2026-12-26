@@ -26,10 +26,6 @@ K8S_COMPONENT_DIR=$ROOT/k8s/components/session-storage-single-node
 K8S_COMPONENT=$K8S_COMPONENT_DIR/kustomization.yaml
 K8S_STORAGE=$K8S_COMPONENT_DIR/session-storage.yaml
 K8S_CONSOLE_PATCH=$K8S_COMPONENT_DIR/console-patch.yaml
-KIRI_SESSION_STORAGE=$ROOT/deploy/console-k3s-single-node.yaml
-KIRI_CONSOLE_PATCH=$ROOT/deploy/console-k3s-console-patch.yaml
-KIRI_STORAGE_SCRIPT=$ROOT/scripts/kiri-session-storage.ps1
-KIRI_DOC=$ROOT/docs/kiri-console-deploy.md
 fails=0
 
 ok() { printf 'ok   %s\n' "$1"; }
@@ -51,10 +47,8 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 flat() { tr '\n' ' ' < "$1" | tr -s '[:space:]' ' '; }
 DEPLOY_FLAT=$TMP/deploy.flat
 K8S_FLAT=$TMP/k8s.flat
-KIRI_FLAT=$TMP/kiri.flat
 flat "$DEPLOY_DOC" > "$DEPLOY_FLAT"
 flat "$K8S_README" > "$K8S_FLAT"
-flat "$KIRI_DOC" > "$KIRI_FLAT"
 
 has() { # file label pattern
   case "$1" in
@@ -344,10 +338,10 @@ if printf '%s\n' "$secret_pvc_block" | grep -qF -- 'accessModes: ["ReadWriteOnce
 else
   bad "console: limes-console-secrets PVC is not a ReadWriteOnce 1Gi claim"
 fi
-if grep -qE 'LIMES_CONSOLE_SECRETS_DIR|console-secrets|/config/secrets' "$K8S_CONSOLE_PATCH" "$KIRI_CONSOLE_PATCH"; then
+if grep -qE 'LIMES_CONSOLE_SECRETS_DIR|console-secrets|/config/secrets' "$K8S_CONSOLE_PATCH"; then
   bad "console: a single-node storage patch touches the console secret store (base env/mount/volume wiring must survive unchanged)"
 else
-  ok "console: the Kustomize and Kiri single-node storage patches do not override or duplicate the base console secret-store env/mount/volume"
+  ok "console: the Kustomize single-node storage patch does not override or duplicate the base console secret-store env/mount/volume"
 fi
 if grep -qF 'automatically enables provider leasing' "$CONSOLE" &&
    grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$CONSOLE" &&
@@ -505,9 +499,8 @@ fi
 # ---- kustomize storage: shared session records and usage ledger ----------------------------
 # Both overlays include k8s/components/session-storage-single-node so the console and its
 # session Pods mount the same claims (session records, usage ledger, human channels). The
-# component cannot reference the Kiri files: kustomize's root-only loader rejects files
-# outside the component directory. Its two data files therefore mirror the validated Kiri
-# design verbatim, and these checks keep them identical.
+# K3s-specific reference overlays that this component once mirrored are parked under
+# archive/k3s/ (out of this test path); these checks assert the component's own shape.
 for f in "$K8S_COMPONENT" "$K8S_STORAGE" "$K8S_CONSOLE_PATCH"; do
   if [ -f "$f" ]; then ok "kustomize storage: ${f#"$ROOT"/} exists"; else bad "kustomize storage: missing ${f#"$ROOT"/}"; fi
 done
@@ -530,15 +523,6 @@ if grep -qE '^[[:space:]]*path:[[:space:]]*/var/lib/limes/session-records[[:spac
   ok "kustomize storage: three hostPath PVs are ReadWriteMany Retain and claims opt out of the default StorageClass"
 else
   bad "kustomize storage: the static hostPath PV/PVC shape (three paths, ReadWriteMany, Retain, storageClassName \"\") is incomplete"
-fi
-
-grep -vE '^[[:space:]]*(#|$)' "$KIRI_SESSION_STORAGE" > "$TMP/kiri-storage.data" 2>/dev/null || true
-grep -vE '^[[:space:]]*(#|$)' "$K8S_STORAGE" > "$TMP/component-storage.data" 2>/dev/null || true
-if [ -s "$TMP/kiri-storage.data" ] && [ -s "$TMP/component-storage.data" ] &&
-   diff -u "$TMP/kiri-storage.data" "$TMP/component-storage.data" > "$TMP/storage.diff"; then
-  ok "kustomize storage: PV/PVC data matches the validated Kiri single-node design"
-else
-  bad "kustomize storage: PV/PVC data drifted from deploy/console-k3s-single-node.yaml"
 fi
 
 if grep -qF 'name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records"' "$K8S_CONSOLE_PATCH" &&
@@ -567,54 +551,6 @@ else
   bad "kustomize storage: the console patch does not declare the limes-session-records, limes-usage-ledger and limes-human-channels volumes"
 fi
 
-grep -vE '^[[:space:]]*(#|$)' "$KIRI_CONSOLE_PATCH" > "$TMP/kiri-console-patch.data" 2>/dev/null || true
-grep -vE '^[[:space:]]*(#|$)' "$K8S_CONSOLE_PATCH" > "$TMP/component-console-patch.data" 2>/dev/null || true
-if [ -s "$TMP/kiri-console-patch.data" ] && [ -s "$TMP/component-console-patch.data" ] &&
-   diff -u "$TMP/kiri-console-patch.data" "$TMP/component-console-patch.data" > "$TMP/console-patch.diff"; then
-  ok "kustomize storage: console patch data matches the validated Kiri patch"
-else
-  bad "kustomize storage: console patch data drifted from deploy/console-k3s-console-patch.yaml"
-fi
-
-# ---- Kiri console deploy script: local tag also covers the secret-perms init container ---
-if grep -qF 'limes-console-secrets-perms=$Tag' "$ROOT/scripts/kiri-deploy-console.ps1" &&
-   grep -qF '"name":"limes-console-secrets-perms","imagePullPolicy":"Never"' "$ROOT/scripts/kiri-deploy-console.ps1" &&
-   grep -qF 'initContainers[*].name' "$ROOT/scripts/kiri-deploy-console.ps1"; then
-  ok "kiri deploy script: pins the secret-perms init container to the same local tag and Never pull policy"
-else
-  bad "kiri deploy script: the secret-perms init container image/pull policy is not pinned to the local tag"
-fi
-
-# ---- Kiri storage script and doc: all three host dirs and claims -------------------------
-for f in "$KIRI_STORAGE_SCRIPT" "$KIRI_DOC"; do
-  if [ -f "$f" ]; then ok "kiri storage: ${f#"$ROOT"/} exists"; else bad "kiri storage: missing ${f#"$ROOT"/}"; fi
-done
-if grep -qF '"/var/lib/limes/human-channels"' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF '"/var/lib/limes/session-records"' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF '"/var/lib/limes/usage-ledger"' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF 'delete pv limes-session-records limes-usage-ledger limes-human-channels' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF 'limes-session-records limes-usage-ledger limes-human-channels 2>&1' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF 'foreach ($claim in @("limes-session-records", "limes-usage-ledger", "limes-human-channels"))' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$KIRI_STORAGE_SCRIPT" &&
-   grep -qF '/state/human' "$KIRI_STORAGE_SCRIPT"; then
-  ok "kiri storage script: creates, checks, waits for and probes the human-channel host dir and claim"
-else
-  bad "kiri storage script: the human-channel host dir, claim check/wait/bind or console mount check is missing"
-fi
-if grep -qF 'limes-human-channels' "$KIRI_FLAT" &&
-   grep -qF '/var/lib/limes/human-channels' "$KIRI_FLAT" &&
-   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$KIRI_FLAT" &&
-   grep -qF '/state/human' "$KIRI_FLAT" &&
-   grep -qF 'subPath: <session>' "$KIRI_FLAT" &&
-   grep -qF '/human/inbox.jsonl' "$KIRI_FLAT" &&
-   grep -qF 'message API still refuses' "$KIRI_FLAT" &&
-   grep -qF 'UI disables messaging' "$KIRI_FLAT" &&
-   grep -qF 'scripts/kiri-session-storage.ps1' "$KIRI_FLAT"; then
-  ok "kiri doc: documents the three claims, human mount shapes, host dir and fail-closed messaging"
-else
-  bad "kiri doc: the human-channel claim, mount shape, host dir or fail-closed messaging is not documented"
-fi
-
 # ---- the operator walkthrough: Secrets before the install, both endpoints named ----------
 has "$K8S_README" "k8s README: in-cluster install command" 'apply -k k8s/overlays/magpie-in-cluster'
 has "$K8S_README" "k8s README: external install command" 'apply -k k8s/overlays/magpie-external'
@@ -626,10 +562,10 @@ has "$K8S_README" "k8s README: namespace override is documented" 'Namespace`? ob
 if grep -qF 'Single-node only' "$K8S_FLAT" &&
    grep -qE 'multi-node' "$K8S_FLAT" &&
    grep -qF 'ReadWriteMany' "$K8S_FLAT" &&
-   grep -qF 'scripts/kiri-session-storage.ps1' "$K8S_FLAT"; then
-  ok "k8s README: documents the single-node hostPath boundary, the multi-node RWX replacement and the Kiri path"
+   grep -qF 'archive/k3s/' "$K8S_FLAT"; then
+  ok "k8s README: documents the single-node hostPath boundary, the multi-node RWX replacement and the archived K3s channel"
 else
-  bad "k8s README: the single-node boundary, multi-node RWX replacement or Kiri path is not documented"
+  bad "k8s README: the single-node boundary, multi-node RWX replacement or archived K3s channel is not documented"
 fi
 if grep -qE 'install -d -o 1000 -g 1000 -m 0777' "$K8S_FLAT" &&
    grep -qF 'fsGroup' "$K8S_FLAT" &&
@@ -1116,7 +1052,7 @@ fi
 # host_bridge:null. The token is per-start and loopback-only, so no manifest may enable these
 # variables (documented comments in deploy/console.yaml are fine).
 bridge_env_hits=""
-for f in "$CONSOLE" "$K8S" "$KIRI_CONSOLE_PATCH" "$K8S_CONSOLE_PATCH" "$COMPOSE"; do
+for f in "$CONSOLE" "$K8S" "$K8S_CONSOLE_PATCH" "$COMPOSE"; do
   [ -f "$f" ] || continue
   if grep -nE 'LIMES_HOST_BRIDGE_(URL|TOKEN)' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' >/dev/null 2>&1; then
     bridge_env_hits="$bridge_env_hits $(basename "$f")"

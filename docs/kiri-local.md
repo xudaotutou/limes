@@ -52,7 +52,7 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
 | Windows with WSL2 and Kiri 0.3.3 running | the Engine API lives on the Kiri WSL socket; `kiri version` shows 0.3.3 and `kiri info` / `kiri engine status` show the engine is up |
 | a WSL2 distro the entry can use | the default distro is tried first; it needs `curl` (preferred) or `python3` to talk to the Unix socket |
 | Windows Node.js | tested with Node 26.13.1; the entry is standard-library only |
-| a console image in Kiri's image store | default `limes-console:dev` (`kiri images`); `--image limes-console-kiri:dev` selects the optional no-`kubectl` slim image; the entry never pulls, so build/import it first |
+| a console image in Kiri's image store | default `limes-console:dev` (`kiri images`): the local slim console image (no `kubectl`); the entry never pulls, so build/import it first |
 | a session runtime image in Kiri's image store | default `limes:dev`; override with `--session-image` / `LIMES_LAUNCHER_IMAGE` |
 | a writable config directory (no key required) | default `%APPDATA%\limes`; `--config-dir` points elsewhere. `up` creates it and its `0700` `secrets/` store; providers, MCP servers, skills and secrets are configured in the console. |
 
@@ -64,17 +64,18 @@ The default image for this path is the unified `limes-console:dev` (`just consol
 the static MoonBit console + UI + `curl` (the socket backend speaks HTTP over the Kiri Unix
 socket) + `kubectl` for the K8s launcher, plus `git` for P1b repository sources (clone/push
 run in the console, never the agent; agent images have no git; clone/push need egress to the
-Git remote). The optional slim build `limes-console-kiri:dev` is the same console without
-`kubectl` (`WITH_KUBECTL=0`; `kubectl` is only needed by `LIMES_LAUNCHER=k8s`, installed size
-51.8 MiB on Alpine 3.20); an image built before the socket launcher refuses
-`LIMES_LAUNCHER=socket`, so rebuild/import it first:
+Git remote). The local image `limes-console:dev` is the slim console (no `kubectl`;
+`kubectl` is only needed by `LIMES_LAUNCHER=k8s`, installed size 51.8 MiB on Alpine 3.20; the
+Kubernetes image is `limes-console-k8s:dev` / the published GHCR console image); an image built
+before the socket launcher refuses `LIMES_LAUNCHER=socket`, so rebuild/import it first:
 
-- Linux host with MoonBit and a static C link: `just console-image-kiri`.
+- Linux host with MoonBit and a static C link: `just console-image`.
 - Windows/macOS (no local static link): from the checkout
-  `kiri build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`
-  (its builder stage compiles the static console).
-- The K3s in-cluster console ([Console on Kiri](kiri-console-deploy.md)) needs the full
-  `limes-console:dev` because it calls `kubectl`.
+  `kiri build -t limes-console:dev -f deploy/container/Containerfile.console-image .`
+  (its builder stage compiles the static console; add `--build-arg WITH_KUBECTL=1` only for
+  a Kubernetes image).
+- The parked Kiri/K3s in-cluster channel is archived under [archive/k3s](../archive/k3s/README.md);
+  it needed the full console image (with `kubectl`) and is not part of the local path.
 
 ### The config directory and secret store
 
@@ -139,7 +140,7 @@ Flags override environment variables; see [the launcher README](../tools/limes-l
 |---|---|
 | `--state-dir DIR` | state directory (`LIMES_HOME` on the host, not the container); default `%USERPROFILE%\.limes` |
 | `--config-dir DIR` | config directory (`git.token`, console-owned `secrets/`); default `%APPDATA%\limes` |
-| `--image IMAGE` | console image; default `limes-console:dev` (unified); `limes-console-kiri:dev` is the optional no-`kubectl` slim image; never pulled |
+| `--image IMAGE` | console image; default `limes-console:dev` (local slim, no `kubectl`); never pulled |
 | `--session-image IMAGE` | runtime image for sessions the console launches; default `limes:dev` |
 | `--api-base URL` | provider API base for launched sessions, including `/v1`; e.g. `http://host.docker.internal:3425/v1` (inside Kiri a Windows-loopback provider is reachable through `host.docker.internal`, not the container's `127.0.0.1`) |
 | `--api-style STYLE` | `openai`, `anthropic` or `auto` for the provider wire style |
@@ -356,8 +357,9 @@ node --test tools/limes-launcher/test
 ```
 
 CI runs that suite, builds both console images (`just console-images` with `PODMAN=docker`),
-asserts Kiri-slim carries the console, UI and curl but no `kubectl` (full keeps `kubectl`), and
-that the console runs on Alpine (`--help`). Docker/CI-only `tests/console_container_tests.sh`
+asserts the local default `limes-console:dev` carries the console, UI and curl but no
+`kubectl` (the K8s `limes-console-k8s:dev` keeps `kubectl`), and that the console runs on
+Alpine (`--help`). Docker/CI-only `tests/console_container_tests.sh`
 exercises the containerized console + socket launcher on Docker (not Kiri): labels/network/env/
 mounts, create/delete, `down`, soft stop with a mock LLM. The unit suite covers argument
 parsing/env fallbacks, path mapping/refusals, create payload/labels/restart policy, log
@@ -376,8 +378,8 @@ socket `root:docker` gid 1001):
 - With the pre-socket `limes-console:dev` (2026-12-14), `up` captured
   `LIMES_LAUNCHER must be ... got "kiri-socket"` with the token redacted, removed the container
   and exited 2; `status` reported it absent (rollback, not a successful start).
-- After rebuilding from the socket-capable tree (tag later `limes-console-kiri:dev`, same
-  console) and starting with `up`, `/api/health` returned 200 and the socket worked (uid 1000,
+- After rebuilding from the socket-capable tree (the image is now the local slim
+  `limes-console:dev`) and starting with `up`, `/api/health` returned 200 and the socket worked (uid 1000,
   groups 0/1000/1001, socket `660 0 0`, sibling containers running); `DELETE /api/sessions/*`
   returned 200. `POST /api/sessions/*/stop` returned the then-documented 501 — **predating the
   socket-launcher soft stop** (`kill?signal=SIGUSR1`), covered by unit tests and the CI smoke;
@@ -456,6 +458,6 @@ is left untouched with a warning, and cleanup failures only warn).
 - [Launcher README](../tools/limes-launcher/README.md) — flags, payload, path rules, tests, code map.
 - [Local-first console](local-first.md) — Linux `limes-console setup`/`start`/`down` for the
   same shape; [The console](../console/README.md) — API, launcher backends, token auth.
-- [Console on kiri](kiri-console-deploy.md) — image build and k3s channel;
+- [Archive: Kiri/K3s channel](../archive/k3s/README.md) — parked image build and storage scripts;
   [Operations](operations.md), [Limitations](limitations.md), [Verification](verification.md);
   [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md).

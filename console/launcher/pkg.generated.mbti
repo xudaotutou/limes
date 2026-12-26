@@ -692,6 +692,8 @@ pub let toolhost_tools_target : String
 
 pub let toolhost_url_var : String
 
+pub async fn tools_active_nonempty(String) -> Bool
+
 pub fn truncate_text(String, Int32) -> String
 
 pub async fn upload_append(String, String, Bytes, FileLimits) -> Result[Int64, String]

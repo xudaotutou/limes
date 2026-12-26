@@ -7,10 +7,10 @@
 # Deployment is merged, not replaced: a plain `kubectl apply` of a partial object would clear
 # whatever it omits.
 #
-# The data below is deliberately the same as deploy/console-k3s-console-patch.yaml (the
-# validated Kiri single-node patch) and deploy/console-k3s-single-node.yaml: both install
-# paths keep the same claim names, launcher variables and mount/subPath shape.
-# tests/deploy_tests.sh checks the data lines stay identical.
+# The data below follows the parked Kiri/K3s single-node patch
+# (archive/k3s/console-k3s-console-patch.yaml) and the archived
+# archive/k3s/console-k3s-single-node.yaml: same claim names, launcher variables and
+# mount/subPath shape. The archived overlays are not built or tested.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

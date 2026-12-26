@@ -53,12 +53,14 @@ config schema and troubleshooting are in [local-first](local-first.md)):
   [local-first](local-first.md).
 - **MCP and toolhost (ADR 0035).** The console owns the MCP servers and their credentials in `console.db` + the secret store (`LIMES_CONSOLE_SECRETS_DIR`,
   local `/config/secrets`), and gives the gateway the internal URL/token and `LIMES_MCP_SESSION_TOKEN`; catalogs are derived files rewritten when DB
-  state changes. Locally the console's socket launcher starts/stops/restarts the managed `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, default
-  `limes-toolhost:dev`; released as `ghcr.io/xudaotutou/limes-toolhost`) on `limes-console-net` and reports status at `GET /api/toolhost`;
-  `LIMES_TOOLHOST_URL` is only an external override. K8s toolhost lifecycle and skill delivery stay out of scope; K8s console leasing accepts lease-only config (ignored key source warns once) and the console secret store is the `limes-console-secrets` PVC at `/config/secrets` (init container owns it for uid 1000; back it up with `console.db`).
+  state changes. Locally the console's socket launcher manages the optional `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, default
+  `limes-toolhost:dev`; released as `ghcr.io/xudaotutou/limes-toolhost`) on `limes-console-net` and reports status at `GET /api/toolhost`; it is
+  **lazy**: no Wasm tool → no container, start on first active tool or `POST /api/toolhost/start`, and `stop`/`down` remove it. `LIMES_TOOLHOST_URL`
+  is only an external override. K8s toolhost lifecycle and skill delivery stay out of scope; K8s console leasing accepts lease-only config (ignored key source warns once) and the console secret store is the `limes-console-secrets` PVC at `/config/secrets` (init container owns it for uid 1000; back it up with `console.db`).
 
 `serve` remains the env-driven in-container entry; `setup`/`start` are the host bootstrap. The legacy `LIMES_LAUNCHER=local|kiri|docker|podman`
-host-CLI launcher and host-run `serve` still work for compatibility and tests but are not a deployment shape.
+host-CLI launcher and host-run `serve` still work for compatibility and tests but are not a deployment shape; the old documentation is archived at
+[archive/legacy-host-cli/README.md](../archive/legacy-host-cli/README.md).
 
 ## Local host bridge
 

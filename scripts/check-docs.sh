@@ -31,13 +31,13 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # than the total): README/AGENTS publish only the aggregate; docs/verification.md may carry a
 # descriptive per-suite table that is updated with the suites, and the suites print their own
 # `ok` lines.
-EXPECTED_CHECKS=1927
+EXPECTED_CHECKS=1920
 
 # The other number: the MoonBit test total `just moon-test` reports — the kernel workspace,
 # the UI's js-target tests and the standalone gateway's native tests. Bump it with the test
 # sets in the same change; section 5 fails on a leftover %%MOON_TESTS%% placeholder or when
 # README/docs disagree with it.
-EXPECTED_MOON_TESTS=785
+EXPECTED_MOON_TESTS=786
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM

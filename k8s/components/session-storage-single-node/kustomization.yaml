@@ -58,10 +58,9 @@
 #     with sqlite3 ".backup"/"VACUUM INTO" (or a consistent DB+WAL/SHM copy) plus the
 #     snapshots and the human-channels host dir.
 #
-# Same names and shape as the validated Kiri single-node design in
-# deploy/console-k3s-single-node.yaml and deploy/console-k3s-console-patch.yaml: the two
-# install paths share the PV/PVC names and claims, so applying both never creates a second
-# incompatible scheme. Only one path needs to be applied.
+# Same names and shape as the parked Kiri single-node design, now archived under
+# archive/k3s/ (console-k3s-single-node.yaml and console-k3s-console-patch.yaml). That
+# channel is not built or tested; this component is the maintained K8s shape.
 #
 # Both overlays include this component by default. Remove the `components:` entry from an
 # overlay to opt out and return session Pods to emptyDir.
@@ -88,9 +87,9 @@
 #   cannot be collected, the console cannot write a human inbox, and file sources cannot
 #   write seeds or working copies (workspaces/ and ephemeral/ are subdirectories of
 #   session-records, so the same uid 1000 rule covers them); the PV's
-#   DirectoryOrCreate only creates a root-owned directory when the path is missing. On the
-#   Kiri single-node channel, `kiri exec kiri-k8s install -d ...` (which
-#   scripts/kiri-session-storage.ps1 does) prepares the same directories.
+#   DirectoryOrCreate only creates a root-owned directory when the path is missing. The
+#   archived Kiri helper (archive/k3s/kiri-session-storage.ps1) prepared the same
+#   directories; on any node run the `install -d` shown in k8s/README.md first.
 #
 # Security boundary
 #   A hostPath is not a security boundary and not a backup: a privileged or hostPID Pod on

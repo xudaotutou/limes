@@ -451,6 +451,26 @@ pub fn tool_active_dir(home : String, name : String) -> String {
 }
 
 ///|
+/// Whether at least one materialized active tool exists under `<home>/tools/active/`.
+/// Hidden sibling entries (the atomic `.tmp-*`/`.old-*` staging directories) do not count.
+/// The console uses this to decide whether a managed toolhost is needed at startup: with no
+/// active Wasm tools it starts no container.
+pub async fn tools_active_nonempty(home : String) -> Bool {
+  let names = @fs.readdir(
+    join_path(join_path(home, "tools"), "active"),
+    sort=true,
+  ) catch {
+    _ => return false
+  }
+  for name in names {
+    if name.length() > 0 && !name.has_prefix(".") {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// The candidate directory path relative under `<home>/tools` (stored in the build row's
 /// `artifact_dir`).
 pub fn tool_candidate_relative_dir(tool_id : String) -> String {

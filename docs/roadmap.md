@@ -77,7 +77,7 @@ Linux, Windows/Kiri and macOS, the next main track is the
 - **CI/release follow-ups — future, non-blocking.** Update branch/tag protection or ruleset
   required checks for the current job names (`ci` no longer runs on tags); cache/wall-time
   tuning is optional. The toolhost image now publishes with the runtime/console images; the
-  `limes:code-moonbit` builder, Kiri-slim and `just bindings` remain main/PR CI checks, so a
+  `limes:code-moonbit` builder, the slim local console variant and `just bindings` remain main/PR CI checks, so a
   tag relies on main CI at the same commit.
 - **Tool plane Phase 2 — future, not the next track.** The approval UI shipped in v0.19.1 and
   the person MCP registry in v0.21.0; follow-ons after Phase 1: capability grammar v2 with
@@ -696,7 +696,7 @@ in v0.19.2. Full notes, timings, coverage map, validation findings and verificat
   62 s (no push); release wall ~10m34. Every check is preserved and redistributed; the
   coverage map: [release notes](releases/v0.19.3.md#verification) and
   [verification](verification.md). Dev-only images
-  (toolhost, code-moonbit builder), the Kiri-slim variant and `just bindings` remain main/PR CI
+  (toolhost, code-moonbit builder), the slim console variant and `just bindings` remain main/PR CI
   checks; a tag relies on main CI at the same commit. Branch/tag-protection contexts change
   (`ci` no longer runs on tags). Validation findings: the new `publish` job lacked `just`
   (commit `38ef57e`), and the concurrency overlap margin was widened to 2.5 s commands / 4.5 s

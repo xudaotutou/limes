@@ -3,7 +3,7 @@
 One command takes a UI edit to a verified console on the kiri cluster:
 
 ```powershell
-pwsh scripts/kiri-deploy-console.ps1
+pwsh archive/k3s/kiri-deploy-console.ps1
 ```
 
 It builds the MoonBit bundle, builds the console image **in a container**, imports it into
@@ -90,7 +90,7 @@ stops working.
 runs on Alpine without a dynamic loader. The console serves HTTP and never opens TLS, so
 `scripts/mooncc` is used only for it; the gateway's TLS client dlopens `libssl.so.3`, so it is
 built as two dynamic artifacts (host glibc and image musl) and the Alpine image installs
-`libssl3` ([gateway README](../gateway/README.md)). MoonBack and `moonbitlang/x` come from the
+`libssl3` ([gateway README](../../gateway/README.md)). MoonBack and `moonbitlang/x` come from the
 MoonBit registry; there is no Rust crate tree, rustup target or Cargo layer in either console
 Containerfile.
 
@@ -115,7 +115,7 @@ Containerfile.
   store as the `limes-console-secrets` PVC at `/config/secrets`, and keeps only toolhost/skills
   delivery in the pre-v0.21 shape (ADR 0035); the DB registries work wherever the console runs,
   and the console leases a provider to each session gateway. The image-update script
-  (`scripts/kiri-deploy-console.ps1`) points the console image and, when the Deployment has one,
+  (`archive/k3s/kiri-deploy-console.ps1`) points the console image and, when the Deployment has one,
   the `limes-console-secrets-perms` init container at the same local tag with `imagePullPolicy:
   Never`; a manifest change such as the new PVC/init container still requires re-applying the
   Deployment/kustomization once, then `up`/the script can roll both images.
@@ -124,7 +124,7 @@ Containerfile.
 - The self-check still proves the binary is the console rather than a stub: it checks
   `/ui/app.js` byte-for-byte and runs `limes-console serve` without `LIMES_CONSOLE_TOKEN`,
   requiring the refusal to name it (`--help` too); `-NoCache` rebuilds the builder layer. See
-  [ADR 0010](../docs/adr/0010-moonbit-console.md).
+  [ADR 0010](../../docs/adr/0010-moonbit-console.md).
 
 ## The image hop: why it is the hard part
 
@@ -191,7 +191,7 @@ start with the local image (for example the import was interrupted), put the pub
 back:
 
 ```powershell
-pwsh scripts/kiri-deploy-console.ps1 -Revert
+pwsh archive/k3s/kiri-deploy-console.ps1 -Revert
 # or, from the published manifest:
 kubectl --context kiri -n limes set image deploy/limes-console console=ghcr.io/xudaotutou/limes-console:edge
 kubectl --context kiri -n limes patch deploy limes-console --type strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"console","imagePullPolicy":"IfNotPresent"}]}}}}'
@@ -238,28 +238,28 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
 - **The local Kiri runtime is verified; this k3s channel is not.** On an AlmaLinux 9.9 host,
   Kiri 0.3.3 ran the earlier host-native console end to end (`--user` `1000:1000`/`0:0`,
   hash-chained audit ledger) and the gateway's HTTPS smoke
-  ([verification](verification.md)). The containerized console + socket launcher
-  ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)) has since been
+  ([verification](../../docs/verification.md)). The containerized console + socket launcher
+  ([ADR 0030](../../docs/adr/0030-containerized-console-and-socket-launcher.md)) has since been
   exercised by the Windows/Kiri socket E2E, unit tests and the Docker/CI-only
   `tests/console_container_tests.sh` smoke, not by a recorded live run on this k3s channel.
   The k3s image-hop/deploy script on this page, real Docker/Podman/Kubernetes runtimes, a real
   provider model over HTTPS, Windows and installers/signed binaries remain unverified. Kiri is
-  root-equivalent; treat launched agents as downweighted. See [limitations](limitations.md).
+  root-equivalent; treat launched agents as downweighted. See [limitations](../../docs/limitations.md).
 
 ## Shared storage: session records, usage ledger and human channels
 
 With `deploy/console.yaml` alone a session Pod gets `emptyDir` for `/state` and `/audit` and
 there is no shared human claim: records die with the Pod, `GET /api/sessions` stays `[]`,
 messages fail and file sources are off (`GET /api/host` reports `files: false`). The claims and
-mount shapes match the Kustomize install ([deploy](../docs/deploy.md#kustomize-install-k3s-and-magpie),
-[k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath)); the K3s-specific facts:
+mount shapes match the Kustomize install ([deploy](../../docs/deploy.md#kustomize-install-k3s-and-magpie),
+[k8s/README.md](../../k8s/README.md#session-storage-single-node-hostpath)); the K3s-specific facts:
 
 - The console reads `$LIMES_HOME/sessions/<id>/` (`LIMES_HOME=/state`); a session Pod writes
   `/state/sessions/<id>/` on its own volume, so both mount the claim with `subPath: sessions`.
 - Human messages/files use the claim root at `/state/human` on the console and read-only
   `subPath: <session>` at `/human` in the Pod; without `LIMES_LAUNCHER_HUMAN_PVC` the message API still refuses messages and human-file
   attach (501 when `human_claim` is missing/mismatched) and the UI disables messaging
-  ([local-first](../docs/local-first.md#files-and-outputs)).
+  ([local-first](../../docs/local-first.md#files-and-outputs)).
 - File sources need the console seed (`workspaces/<session>/sources/`), the Pod's `/work`
   (`workspaces/<session>` subPath) and the console's `ephemeral/<session>/` on one filesystem
   (ADR 0031); `project.md` is written under `<home>/human/<session>/` and reaches the Pod only
@@ -291,7 +291,7 @@ ReadWriteMany; k3s's default `local-path` is ReadWriteOnce. The single-node fix 
 plus a script:
 
 ```powershell
-pwsh scripts/kiri-session-storage.ps1     # prepare host dirs, apply, patch, verify
+pwsh archive/k3s/kiri-session-storage.ps1     # prepare host dirs, apply, patch, verify
 ```
 
 | object | what |
@@ -299,8 +299,8 @@ pwsh scripts/kiri-session-storage.ps1     # prepare host dirs, apply, patch, ver
 | PV/PVC `limes-session-records` | `hostPath` `/var/lib/limes/session-records`, `ReadWriteMany`, static bind (`storageClassName: ""`) |
 | PV/PVC `limes-usage-ledger` | `hostPath` `/var/lib/limes/usage-ledger`, same shape, for the gateway's `usage.jsonl` |
 | PV/PVC `limes-human-channels` | `hostPath` `/var/lib/limes/human-channels`, same shape (1Gi), for human messages |
-| `deploy/console-k3s-single-node.yaml` | the PVs and PVCs (`kubectl apply`) |
-| `deploy/console-k3s-console-patch.yaml` | a **strategic-merge patch** for the Deployment (`kubectl patch`) |
+| `archive/k3s/console-k3s-single-node.yaml` | the PVs and PVCs (`kubectl apply`) |
+| `archive/k3s/console-k3s-console-patch.yaml` | a **strategic-merge patch** for the Deployment (`kubectl patch`) |
 
 The console then gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC`,
 `LIMES_LAUNCHER_HUMAN_PVC` and `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, and mounts the
@@ -319,7 +319,7 @@ mounts turn file sources on: with `LIMES_LAUNCHER_STATE_PVC` the launcher gives 
 renames them `<name>.imported`. Never move the console's `/state` to RWX/NFS; back up
 `console.db` with `.backup`/`VACUUM INTO` or stop and copy DB + `-wal`/`-shm` (the PVC dies with
 the namespace, so back it up separately from the hostPath directories).
-`scripts/kiri-deploy-console.ps1` only updates image and Deployment, not storage. Without the
+`archive/k3s/kiri-deploy-console.ps1` only updates image and Deployment, not storage. Without the
 human claim messages/files fail; without all three mounts and `LIMES_LAUNCHER_STATE_PVC`,
 `files` is false and uploads/creates with `sources` get 400 (the read-only `none` launcher keeps
 501 for create).
@@ -361,7 +361,7 @@ human claim messages/files fail; without all three mounts and `LIMES_LAUNCHER_ST
    separately. Use `.backup`/`VACUUM INTO` or stop and copy `console.db` with `-wal`/`-shm`; a
    kustomize/namespace delete removes `limes-console-state`, the DB and snapshots. A pushed
    branch lives in the Git remote and `git.token` is a separate secret (neither is in a PVC/DB
-   backup). Full rules: [local-first](../docs/local-first.md#console-state-store-sqlite-wal).
+   backup). Full rules: [local-first](../../docs/local-first.md#console-state-store-sqlite-wal).
 4. **`hostPath` ignores `fsGroup`.** Unlike a local-path claim (`2777`, `0:1000`), a hostPath is
    mounted as the node has it; both writers run as uid 1000, so create the three dirs
    `1000:1000 0777` first — the script runs `install -d -o 1000 -g 1000 -m 0777` through

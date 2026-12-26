@@ -278,7 +278,7 @@
 #   (build/console/limes-console) plus build/ui, curl, git and kubectl, which is the
 #   backend's whole interface. git is a control-plane dependency for repository sources and
 #   push (clone/push run in the console Pod; it is not a model tool); it adds to the image
-#   size and is also in the Kiri-slim WITH_KUBECTL=0 image. `just console-image` builds the
+#   size and is also in the local slim WITH_KUBECTL=0 image. `just console-image` builds the
 #   binary, the UI and then the image:
 #
 #     podman build -t limes-console:dev -f deploy/container/Containerfile.console .

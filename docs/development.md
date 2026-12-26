@@ -364,7 +364,7 @@ until release `verify`, `artifacts` and `integration` have all passed.
 | `test` | build (`just kernel && just host && just gateway && just gateway-musl`), `just bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `just check`, optional edge suite, Node launcher suite, `just check-imports` |
 | `ui` | `just ui-check`, `just ui`, jsdom setup and `just ui-test` (the bundle + wire test) |
 | `integration` | `just kernel`, `cargo test --release -p limes --test concurrency`, `--test provider_conformance` (shares the `test` rust-cache via `shared-key: test`) |
-| `packaging` | dev images (`limes-toolhost:dev`, `limes:code-moonbit`) + smokes; `limes:dev` and both console variants once (`just console-images`); Kiri-slim/full assertions; `just console-container-test` with `REQUIRE=1` |
+| `packaging` | dev images (`limes-toolhost:dev`, `limes:code-moonbit`) + smokes; `limes:dev` and both console variants once (`just console-images`); local-slim/K8s-full assertions; `just console-container-test` with `REQUIRE=1` |
 
 **Release jobs.**
 
@@ -378,7 +378,7 @@ until release `verify`, `artifacts` and `integration` have all passed.
 **Coverage map.** Per-suite coverage is in [verification](verification.md#ci-and-release-jobs). **P2 additions:**
 `bridge-test` is in `just check` (CI `test` + release `verify`); the Node bridge/launcher suite runs in CI `test` +
 release `integration`; container smoke `host_bridge` assertions run in CI `packaging` + release `publish`.
-**Main/PR CI only:** the `limes:code-moonbit` builder image, Kiri-slim and `just bindings`; a tag relies on main
+**Main/PR CI only:** the `limes:code-moonbit` builder image, the slim console variant and `just bindings`; a tag relies on main
 CI at the same commit. The toolhost image is published by `release.yml` (the `limes-toolhost:dev` build stays
 CI `packaging`). `just console-container-test` honours `CONSOLE_BIN`, `CONSOLE_IMAGE`, `SESSION_IMAGE` and
 `LIMES_TOOLHOST_IMAGE` (defaults unchanged); release points it at `:release`.

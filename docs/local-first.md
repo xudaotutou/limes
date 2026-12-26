@@ -61,9 +61,9 @@ There are no installers and no signed host binaries; build from the checkout wit
 ```sh
 just moon-console        # build/console/limes-console (native host bootstrap; just console)
 just image               # limes:dev, the session/runtime image
-just console-image       # limes-console:dev, the unified console image (+ kubectl)
-just image-toolhost      # limes-toolhost:dev, the dedicated toolhost image (console-managed locally)
-just console-image-kiri  # optional: limes-console-kiri:dev, the no-kubectl slim console image
+just console-image       # limes-console:dev, the local slim console image (no kubectl)
+just image-toolhost      # optional: limes-toolhost:dev, only for Wasm tools (no container without it)
+just console-image-k8s   # optional: limes-console-k8s:dev, the Kubernetes console image (+ kubectl)
 just ui                  # build/ui, needed only to build the console image / a host UI
 ```
 
@@ -80,7 +80,7 @@ console-container-test` (`tests/console_container_tests.sh`, Docker/CI-only) is 
 just moon-console
 just image                                          # if limes:dev does not exist yet
 just console-image                                  # if limes-console:dev does not exist yet
-just image-toolhost                                 # optional but recommended: the managed toolhost image
+just image-toolhost                                 # optional: only for Wasm tools (no container without it)
 
 ./build/console/limes-console setup   # probe kiri -> docker -> podman, resolve socket, check images, create config + secrets/
 ./build/console/limes-console start   # start the console container, print URL + token, open the browser
@@ -90,9 +90,10 @@ just image-toolhost                                 # optional but recommended: 
 only a warning), creates the config directory and its `0700` `secrets/` store, writes `config.json`, and prints a summary plus the next command. It
 **never asks for or writes a provider key**: after `start`, paste the token into the page and add providers, MCP servers, skills and secrets in the
 **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets** and **Retention** views. `start` re-checks config/runtime/socket/images, creates or reuses `limes-console-net`,
-starts the container with its mounts, waits for `GET /api/health`, prints the URL and a fresh token once, opens the browser and blocks. The console
-starts the managed `limes-toolhost` container itself when its image is present and reports real status in the **Toolhost** view (a missing image
-shows `failed` with a build hint; the console still runs). `limes-console-net` is reused only when it carries the `limes/console-network=limes-launcher`
+starts the container with its mounts, waits for `GET /api/health`, prints the URL and a fresh token once, opens the browser and blocks. The managed
+`limes-toolhost` container is **optional and lazy**: with no active Wasm tool, `start` starts no toolhost container and the **Toolhost** view reports
+`stopped`; it starts on demand when a tool is activated or when you press **Start** (`POST /api/toolhost/start`), and a missing image is a soft
+`failed` with a build hint while the console keeps running. If a toolhost was already started, `start` reuses it; `down` removes it. `limes-console-net` is reused only when it carries the `limes/console-network=limes-launcher`
 label; a same-named network without it is refused. Ctrl-C/`SIGTERM` stops and removes the container it started; `--detach` prints the
 URL/token and returns without opening the browser (remove with `down`). The token is not saved: a later `start` prints a new one and the old one
 stops working; `--no-open`/`LIMES_NO_BROWSER=1` skip the browser. With `build/console` on `PATH`, the commands are `limes-console setup|start|down`.
@@ -128,12 +129,16 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
   description, source URL/ref, resolved commit and a manifest digest; `name` selects one skill by its frontmatter name when a repo holds several. A re-import replaces the same name and re-enables it; the card's **Update** action prefills the import form for that skill. **Disable/Enable** (`PUT {enabled}`) moves the bytes to/from the hidden `.disabled-<name>` directory the host scan skips — a disabled skill stays stored but is not mounted into sessions; enabling moves them back. Multi-skill import rolls back every earlier skill if a later placement/DB write fails; delete stages the directories hidden, deletes the row, restores them on DB failure and removes the staged bytes after success. Limits:
   safe lowercase names ≤64 bytes, ≤4 MiB/file, ≤16 MiB/skill, ≤256 files/skill, no symlinks. Local/socket sessions mount `<home>/skills`
   read-only at `/skills`; the host still indexes it once per run into `<session>/skills/index.json` and only points the prompt at that index.
-- **Toolhost** (`Toolhost` view; `GET /api/toolhost`, `POST /api/toolhost/start|stop|restart`). Locally the console's socket launcher manages one
-  container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE` (default `limes-toolhost:dev`; released as
-  `ghcr.io/xudaotutou/limes-toolhost`), mounting `<host_home>/tools/active` read-only at `/tools` and running `serve --tools-dir /tools --listen
-  0.0.0.0:19876`. Status is `running`/`stopped`/`failed`/`unsupported`/`external` with a `detail` sentence; a missing image is a soft `failed` with
-  a build hint. Starting reuses a running owned container only when its image and network match the requested ones; a stale console-managed container (for example after `LIMES_TOOLHOST_IMAGE` changed) is
-  replaced, while a foreign same-name container is refused and left untouched. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management reports `unsupported` this iteration.
+- **Toolhost** (`Toolhost` view; `GET /api/toolhost`, `POST /api/toolhost/start|stop|restart`). **Optional and lazy**: no Wasm tool → no
+  container. Locally the console's socket launcher manages one container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`
+  (default `limes-toolhost:dev`; released as `ghcr.io/xudaotutou/limes-toolhost`), mounting `<host_home>/tools/active` read-only at `/tools` and
+  running `serve --tools-dir /tools --listen 0.0.0.0:19876`. On startup it starts only when `<home>/tools/active/` has at least one active tool;
+  otherwise it reports `stopped` (or refreshes an already-running owned container) and starts no new container. Activating a tool (auto or person
+  grant) starts it on demand; `POST /api/toolhost/start` starts it explicitly. Status is `running`/`stopped`/`failed`/`unsupported`/`external` with
+  a `detail` sentence; a missing image is a soft `failed` with a build hint. Starting reuses a running owned container only when its image and
+  network match the requested ones; a stale console-managed container (for example after `LIMES_TOOLHOST_IMAGE` changed) is replaced, while a
+  foreign same-name container is refused and left untouched. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management
+  reports `unsupported` this iteration.
 
 **Secrets and keys are never in the DB, audit, catalogs, logs, argv or a session.** The console secret store is outside `$LIMES_HOME` (local
 `/config/secrets`; a hand-run `serve` defaults to the sibling `<home>.secrets`), mounted read-write into the console container only; a launched agent never mounts it. Only `console/launcher`,
@@ -320,8 +325,8 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
 4. **Record the UI (optional).** Explicit `--ui-dist`, else `LIMES_UI_DIST` (must be a directory with `index.html`, never fall back), else in order
   `build/ui`, `<exe-dir>/ui`, `<exe-dir>/../share/limes/ui`, `<exe-dir>/../ui`; if none, records `/ui`.
 5. **Check the toolhost image (optional).** `LIMES_TOOLHOST_IMAGE` (default `limes-toolhost:dev`) is inspected for presence only; it is never pulled
-  and a missing image does not fail `setup` — the summary warns with `build with just image-toolhost` and `start` still succeeds (the console reports
-  the managed toolhost as `failed` with a hint until the image exists).
+  and a missing image does not fail `setup` — the summary warns with `build with just image-toolhost` and `start` still succeeds (no toolhost runs
+  without active tools; if a tool is activated or Start is pressed and the image is missing, the console reports `failed` with a hint).
 6. **Create the config directory and secret store.** Config dir created `0700` if absent (existing mode not tightened); `<config>/secrets` created
   and enforced `0700`. No provider key is read, written or printed.
 7. **Write `config.json`.** Written atomically `0600`; auth, quotas and limits stay environment-driven. The summary names runtime/version, both
@@ -368,7 +373,8 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
 5. **Run the console container.** An existing `limes-console` with all three labels is replaced first; a same-named container with other labels is
   foreign and refused untouched. It runs through the runtime CLI as `run -d --name limes-console --label … --network limes-console-net --network-alias
   limes-console -p 127.0.0.1:<port>:18991 --user …` with the mounts and environment below; the image is `config.console_image`. The console server
-  then starts the managed `limes-toolhost` container itself (idempotently; `LIMES_TOOLHOST_IMAGE`) and reports its real status at `GET /api/toolhost`.
+  starts the managed `limes-toolhost` container only when active tools exist (idempotently; `LIMES_TOOLHOST_IMAGE`) and reports its real status at
+  `GET /api/toolhost`; without active tools it starts no container.
 6. **Mounts, user and environment.** See [What the console container gets](#what-the-console-container-gets).
 7. **Wait and print.** It polls `http://127.0.0.1:<port>/api/health` for up to 30 s while checking the container is running. On failure it prints the
   log tail (token redacted), stops any bridge it started, removes the container it started and exits non-zero. On success it prints `URL:
@@ -1235,8 +1241,9 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 ```
 
 **Serving.** The console materializes active DB tools under `<home>/tools/active/<name>/`; the managed local `limes-toolhost` container serves them at
-`http://limes-toolhost:19876/mcp/<name>` (catalog server `limes_tool_<name>`). The console starts it when it starts and on `POST
-/api/toolhost/start`; unknown `/mcp/<name>` is 404 and invalid/duplicate entries are skipped with a warning. `start` forwards
+`http://limes-toolhost:19876/mcp/<name>` (catalog server `limes_tool_<name>`). The console starts it on demand when a tool is activated, on
+`POST /api/toolhost/start`, and at startup only when `<home>/tools/active/` already has a tool; unknown `/mcp/<name>` is 404 and
+invalid/duplicate entries are skipped with a warning. `start` forwards
 `LIMES_TOOLHOST_URL`, `LIMES_TOOLHOST_IMAGE`, `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` when set (`LIMES_TOOLHOST_IMAGE` defaults to
 `limes-toolhost:dev`); see [Toolhost: managed local container](#3-toolhost-managed-local-container). `limes_control` is offered only when
 `LIMES_TOOL_PROPOSALS` is on **and** the console knows its own internal URL (`LIMES_LAUNCHER_MCP_INTERNAL_URL`) and `LIMES_MCP_INTERNAL_TOKEN`; the
@@ -1355,16 +1362,15 @@ auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](
 - **Person label, quotas, retention, audit:** `LIMES_PERSON_LABEL`, `LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`,
   `LIMES_RETENTION_DAYS`, `LIMES_AUDIT_FILE`; `start` forwards the first four plus the nine limits and fixes `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`
   (host value ignored); hand-run `serve` and K8s honour their env's value. Quotas apply to the person label; retention report/prune are token-holder
-  actions and prune only `ephemeral/`. API contract: [the console](../console/README.md); K8s: [deploying](deploy.md#the-console-optional), [console on
-  kiri](kiri-console-deploy.md). `setup`/`start`/`down` are single-host only.
+  actions and prune only `ephemeral/`. API contract: [the console](../console/README.md); K8s: [deploying](deploy.md#the-console-optional).
+  `setup`/`start`/`down` are single-host only.
 
 ## Legacy: host-CLI launcher and host-run `serve`
 
-The legacy host-CLI launcher (`LIMES_LAUNCHER=local|kiri|docker|podman`) and a host-run `limes-console serve` still exist for compatibility and tests
-but are **not a deployment shape**: the legacy local backend starts the two containers via the `kiri`/`docker`/`podman` CLI on host paths, shares a
-PID namespace with the host (soft stop via `host.pid` + `SIGUSR1`), and uses the runtime's default network (so a toolhost needs a host-reachable
-address); `serve` still works on a host for loopback/legacy launches; ledger and ownership rules match the socket path; existing `config.json` files
-keep working (`setup` adds `console_image`/`socket`), and `kiri-socket` remains an alias for `socket`.
+The legacy host-CLI launcher (`LIMES_LAUNCHER=local|kiri|docker|podman`) and a host-run `limes-console serve` remain in the code for compatibility
+and tests only; they are **not a deployment shape** and are archived from the current guides. See
+[archive/legacy-host-cli/README.md](../archive/legacy-host-cli/README.md) for the old behavior, code locations and caveats. `kiri-socket` remains an
+alias for `socket`, and existing `config.json` files keep working (`setup` adds `console_image`/`socket`).
 
 ## Data, sessions and stopping
 
@@ -1499,10 +1505,10 @@ phase and soft stop (`REQUIRE=1` in CI).
 - **Installers, signed binaries, Windows native, live real-runtime runs, real provider HTTPS, Kubernetes through setup/start, P3 connectors and the
   bridge as live sync** are not covered or proven here: the console ships as a container image built from source; the Windows/Kiri and macOS host entries
   (WSL/Kiri, Docker Desktop/OrbStack/Colima, PowerShell/osascript pickers, volume state) are implemented and offline-tested but not exercised on those
-  platforms; recorded evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 flow and the Windows/Kiri E2E; a recorded live
-  Docker/Podman/Kubernetes run is pending. See [limitations](limitations.md), [Kiri console deploy](kiri-console-deploy.md),
-  [deploying](deploy.md#the-console-optional), [What is not in P0–P2](#what-is-not-in-p0p1ap1bp2) and [Local host bridge
-  limits](limitations.md#local-host-bridge-p2).
+  platforms; recorded evidence is the containerized Alma9/Kiri run, the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 flow and the Windows/Kiri E2E;
+  a recorded live Docker/Podman/Kubernetes run is pending. See [limitations](limitations.md), [deploying](deploy.md#the-console-optional),
+  [archive/k3s](../archive/k3s/README.md) for the parked Kiri/K3s channel, [What is not in P0–P2](#what-is-not-in-p0p1ap1bp2) and
+  [Local host bridge limits](limitations.md#local-host-bridge-p2).
 - **Person label, quotas, retention and audit details** are in [the console](../console/README.md) and [operations](operations.md).
 
 ## Related

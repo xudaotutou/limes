@@ -30,7 +30,8 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   (Windows/Kiri and macOS Docker Desktop/OrbStack/Colima) start `limes-console:dev`;
   single-host sessions go only through the socket launcher
   (`LIMES_LAUNCHER=socket`) or `LIMES_LAUNCHER=k8s`; the legacy host-CLI launcher is
-  compatibility-only. [docs/local-first.md](docs/local-first.md).
+  compatibility-only (archived docs: [archive/legacy-host-cli/README.md](archive/legacy-host-cli/README.md)).
+  [docs/local-first.md](docs/local-first.md).
 - **Session file I/O, P0/P0.1/P1a/P1b/P2** (ADRs 0031/0034): sources (uploads, one Git repo
   or one saved Project), ephemeral work copy, `outputs/`/pinned/declared artifacts and P1a
   human files, patch export and person-initiated push; **P2 (v0.20.0)** ships the local-only
@@ -102,7 +103,7 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `scripts/` | `check_imports.sh`, `check-docs.sh` + `check-doc-anchors.py` (docs link/anchor/count gates), `check-deploy-state.sh`, `check-console-security.sh` (source gate: key naming, process spawn, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, `mooncc`/`mooncc-host`/`mooncc-musl`, `opensandbox-poc.sh`. |
 | `docs/` | prose docs + `docs/adr/`; indexed by README's Documentation tables; release notes in `docs/releases/`. |
 | `build/` | git-ignored output: `components/`, `fixtures/`, `gateway/` (both), `ui/`, `console/limes-console`, `forge/`, `toolhost/`. |
-| `.github/workflows/` | `ci.yml` (main/PR/dispatch; parallel `test`, `ui`, `integration`, `packaging`) and `release.yml` (main, `v*` tags, dispatch; `verify`, `artifacts`, `integration`, `publish`; `publish` needs the first three). **Tags run only `release.yml`**; dev-only images, Kiri-slim and `just bindings` are main/PR CI only; release publishes the runtime, console and toolhost images (the builder image stays CI-only). Jobs/gates: [Tests](#tests). |
+| `.github/workflows/` | `ci.yml` (main/PR/dispatch; parallel `test`, `ui`, `integration`, `packaging`) and `release.yml` (main, `v*` tags, dispatch; `verify`, `artifacts`, `integration`, `publish`; `publish` needs the first three). **Tags run only `release.yml`**; dev-only images, the slim local console variant and `just bindings` are main/PR CI only; release publishes the runtime, full console and toolhost images (the builder image stays CI-only). Jobs/gates: [Tests](#tests). |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
@@ -162,7 +163,7 @@ container entrypoint are the only places that invoke a script directly.
 | `just ui` / `ui-check` / `ui-test` | build / type-check UI bundle; jsdom wire test | moon (JS), node + jsdom |
 | `just gateway` / `gateway-musl`; `gateway-tls-test`, `gateway-test`, `gateway-ledger-test` | glibc/musl gateway builds; HTTPS smoke; gateway + ledger suites (TLS + ledger in `just check`) | moon + toolchain; python3, openssl, curl |
 | `just host-musl`, `mcp-musl`, `audit-musl`; `image`, `image-toolbox`, `run-hardened` | static Linux binaries; Alpine / jj image; hardened container pair | rustup musl + musl-gcc; podman + all musl builds |
-| `just console-image`, `console-image-kiri`, `console-images`; `console-container-test` | console images from one static build (full adds kubectl; Kiri-slim omits); Docker smoke (`CONSOLE_BIN`/`CONSOLE_IMAGE`/`SESSION_IMAGE`; not in `just check`) | podman, `moon-console-musl`, `ui`; Docker daemon |
+| `just console-image`, `console-image-k8s`, `console-images`; `console-container-test` | console images from one static build: `console-image` is the local slim `limes-console:dev` (no kubectl); `console-image-k8s` is the full `limes-console-k8s:dev` (with kubectl); `console-images` builds both; Docker smoke (`CONSOLE_BIN`/`CONSOLE_IMAGE`/`SESSION_IMAGE`; not in `just check`) | podman, `moon-console-musl`, `ui`; Docker daemon |
 | `just host-agent`, `smoke-model` | one real session / one real-endpoint task (skips without key) | host build (+ key) / `LIMES_API_KEY` + `LIMES_MODEL` |
 | `just edge-test`, `deploy-test`, `docs-check`, `check-imports`, `workspace-scan <dir>`, `opensandbox-poc` | edge suite / deploy parity / docs links+anchors+index+counts checks / five-import+zero-WASI gate / secret scan / OpenSandbox PoC | respective builds; docs+deploy in `just check`; PoC needs a runtime |
 
@@ -239,7 +240,10 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, default `limes-toolhost:dev`) and
   serves active DB tools at `http://limes-toolhost:19876/mcp/<name>` while it runs;
   `LIMES_TOOLHOST_URL` is only an external override (mode `external`), and an unavailable
-  managed toolhost leaves active DB tools unserved (`served:false`). K8s toolhost management
+  managed toolhost leaves active DB tools unserved (`served:false`). The managed toolhost is
+  **optional and lazy**: no container starts while `<home>/tools/active/` is empty; it starts
+  at console startup only if active tools already exist, otherwise on first tool activation
+  or `POST /api/toolhost/start`; a missing image is a soft failure. K8s toolhost management
   keeps its pre-v0.21 shape (out of scope this iteration). `LIMES_TOOL_PROPOSALS` (default on)
   gates `limes_control`; per-session catalogs live at `<home>/mcp/catalogs/<session>.json`;
   the manual `register`/manifest path remains for external MCP servers. The person
@@ -309,9 +313,10 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   `1000:1000`; a non-root bootstrap runs it as host `uid:gid` with the socket group and does no
   chown; a failed chown fails the start before any container runs.
 - **The console server always runs in a container; single-host sessions go only through the
-  socket launcher.** One image, `limes-console:dev` (`limes-console-kiri:dev` is an optional
-  no-`kubectl` slim build), runs as the K8s Deployment (`LIMES_LAUNCHER=k8s`) and as the
-  local console container (`LIMES_LAUNCHER=socket`, alias `kiri-socket`;
+  socket launcher.** One source image (`Containerfile.console`): the local slim
+  `limes-console:dev` (default, no `kubectl`) runs as the local console container, and the
+  full `limes-console-k8s:dev` / published GHCR console image (with `kubectl`) runs as the
+  K8s Deployment (`LIMES_LAUNCHER=k8s`); the local container is `LIMES_LAUNCHER=socket`, alias `kiri-socket`;
   `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`). The console and every session's agent +
   gateway containers share `limes-console-net` (console alias `limes-console`); the gateway
   reaches the console at `http://limes-console:18991`; locally the console-managed
@@ -381,7 +386,7 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   golden, full `just check`, edge, Node launcher, `check-imports`); `ui` (`ui-check`, `ui`,
   `ui-test`); `integration` (`just kernel`, `cargo test --release -p limes --test concurrency`,
   `--test provider_conformance`, `shared-key: test`); `packaging` (toolhost/builder image
-  smokes, `limes:dev` + both console images via `just console-images`, Kiri-slim/full checks,
+  smokes, `limes:dev` + both console images via `just console-images`, local-slim/full checks,
   `just console-container-test` with `LIMES_TOOLHOST_IMAGE=limes-toolhost:dev`).
   `release.yml` (main, `v*` tags, dispatch; `push` input): `verify` (full `just check` +
   bwrap, console smoke + golden, toolhost image build + fixture-tool smoke), `artifacts` (Rust
@@ -391,7 +396,7 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   `console-container-test`, pushes/attests runtime, console and toolhost images). Nothing
   publishes until the first three pass. Main pushes publish `edge`/`sha-*`; `v*` tags publish
   version/major.minor/latest/sha (`latest`/major.minor only for stable tags). The
-  `limes:code-moonbit` builder image, Kiri-slim and `just bindings` are main/PR CI only; a tag
+  `limes:code-moonbit` builder image, the slim console variant and `just bindings` are main/PR CI only; a tag
   relies on main CI at the same commit. Branch/tag-protection contexts change (`ci` no longer runs on tags). Dispatch:
   `gh workflow run ci.yml --ref <branch>`, `gh workflow run release.yml --ref <branch> -f
   push=false`, `gh run list`/`gh run watch`.
@@ -417,8 +422,8 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43 Secrets/Retention/provider-gap
   + 7 disabled-provider/retry/artifact + 3 New-form provider assertions + 4 MCP Discover tools
   + 4 Proposals badge/served + 3 secret-health + 7 skills lifecycle + 2 in-view Proposals
-  served-refresh + 1 skills delete-while-editing assertion). Console package tests total **496** (src 98, server 83, core 73,
-  launcher 153, session 41, db 48); gateway 54, forge 8; Node **143** tests;
+  served-refresh + 1 skills delete-while-editing assertion). Console package tests total **497** (src 98, server 83, core 73,
+  launcher 154, session 41, db 48); gateway 54, forge 8; Node **143** tests;
   `tests/host_bridge_tests.sh`
   (`just bridge-test`, **382** checks) drives the Linux bridge with `LIMES_HOST_BRIDGE_PICKER`;
   container smoke covers the lifecycle and `null`; no Windows or macOS CI runner. Files/DB: packages +
@@ -476,7 +481,8 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   [P2 limits](docs/limitations.md#local-host-bridge-p2)); [docs/roadmap.md](docs/roadmap.md)
   what is next and refused. Pieces: [k8s/README.md](k8s/README.md) (claims, mounts,
   backup, toolhost), [tools/limes-launcher/README.md](tools/limes-launcher/README.md) (Windows/Kiri
-  and macOS entry, state file, pickers, env parity), [console/README.md](console/README.md),
+  and macOS entry, state file, pickers, env parity), [archive/README.md](archive/README.md) (parked
+  Kiri/K3s channel and legacy host-CLI docs), [console/README.md](console/README.md),
   [console/tests/README.md](console/tests/README.md), [console/src/cli.mbt](console/src/cli.mbt),
   [gateway/README.md](gateway/README.md), [ui/README.md](ui/README.md).
 - **ADRs** live in `docs/adr/NNNN-slug.md`, carry `Status:` and `Date:` lines, and record a
@@ -498,15 +504,15 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1927`, `EXPECTED_MOON_TESTS=785`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1920`, `EXPECTED_MOON_TESTS=786`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1927** shell checks, **263** Rust tests,
-  **785** MoonBit tests (wasm 116 / js **111** / native **558**; console **496** = src 98,
-  server 83, core 73, launcher 153, session 41, db 48; gateway 54; forge 8), **111** UI js
+  and component version lines. Current v0.21.2: **1920** shell checks, **263** Rust tests,
+  **786** MoonBit tests (wasm 116 / js **111** / native **559**; console **497** = src 98,
+  server 83, core 73, launcher 154, session 41, db 48; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **143** Node bridge/launcher tests, golden **43/43**
   (all candidate-recorded; strict runtime protocol green), **36** ADRs; version **0.21.2**
   (current tag; these totals are on main after v0.21.2; tags run only `release.yml`; all views

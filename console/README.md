@@ -657,8 +657,9 @@ helper whose registry file is no longer a console input. See
   harness + fixtures pin parity; unification is future work.
 - **One environment parser**: `console/core` parses all `LIMES_*` (incl. launcher aliases,
   runtime/user/SELinux/pull); the launcher gets mapped settings.
-- **Containerized console**: always a container in a deployment (`limes-console:dev`; `limes-console-kiri:dev`
-  optional no-`kubectl`). The host entry writes config + key outside the home, probes runtime/socket/images
+- **Containerized console**: always a container in a deployment (`limes-console:dev` is the local slim image
+  without `kubectl`; `limes-console-k8s:dev` / the published GHCR image is the full Kubernetes build). The host
+  entry writes config + key outside the home, probes runtime/socket/images
   and starts the container on `limes-console-net` (no `provider.key`; `/config/secrets` rw; the console starts
   the managed `limes-toolhost` container); `start` prints the token once (never on disk or in a URL);
   `serve` is the in-container entry and starts without a provider; K8s runs the same image with

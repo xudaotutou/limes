@@ -369,6 +369,9 @@ async fn handle_tool_proposal_grant(
       return Err(api_error(500, "could not grant the tool: " + error))
     }
   }
+  // A Wasm tool is now active: start the optional managed toolhost on demand (best effort;
+  // a missing image stays a soft failure and the catalog reports it unserved).
+  ensure_managed_toolhost(state)
   let detail = tool_event_detail({
     "scope": @json.Json::string(scope),
     "granted_by": @json.Json::string(identity.user),
@@ -932,6 +935,8 @@ async fn propose_and_activate(
         return Err("could not activate the tool: " + error)
       }
     }
+    // Pure-compute auto-activation needs the managed toolhost only now; start it on demand.
+    ensure_managed_toolhost(state)
     let activated_detail = tool_event_detail({
       "scope": @json.Json::string(scope),
       "granted_by": @json.Json::string("auto"),

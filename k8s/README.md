@@ -39,7 +39,7 @@ kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 | [`k8s/overlays/magpie-in-cluster/`](overlays/magpie-in-cluster/kustomization.yaml) | the install when Magpie is a Service in this cluster: endpoint = Service DNS. |
 | [`k8s/overlays/magpie-external/`](overlays/magpie-external/kustomization.yaml) | the install when Magpie is outside the cluster: endpoint = public HTTPS URL (a placeholder to edit), plus the egress notes. |
 | [`k8s/components/session-storage-single-node/`](components/session-storage-single-node/kustomization.yaml) | the storage component both overlays include: the three hostPath PVs/PVCs (session records, usage ledger, human channels) and the console Deployment patch that make records persist, the spend ledger reachable, human messages cross between the console and session Pods, and file sources/workspace views work (the patch mounts the session-records claim at `/state/sessions`, `/state/workspaces` and `/state/ephemeral`). Single-node only. |
-| [`deploy/console-k3s-single-node.yaml`](../deploy/console-k3s-single-node.yaml), [`deploy/console-k3s-console-patch.yaml`](../deploy/console-k3s-console-patch.yaml), [`scripts/kiri-session-storage.ps1`](../scripts/kiri-session-storage.ps1) | the equivalent validated design for the Kiri single-node channel, with the same claim names and shape; apply one path, not both. |
+| [`archive/k3s/`](../archive/k3s/README.md) | **Archived (parked).** The Kiri/K3s single-node channel (`kiri-deploy-console.ps1`, `kiri-session-storage.ps1`, `console-k3s-*.yaml`, `kiri-console-deploy.md`), kept for reference only; it is not built or tested. The Kustomize component above is the maintained single-node K8s shape. |
 
 ```sh
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster   # Magpie is a Service here
@@ -62,8 +62,6 @@ key. Order:
 
 ```sh
 # 0. the three host directories the hostPath PVs name, on the node (single-node clusters).
-#    On a Kiri node use: kiri exec kiri-k8s install -d -o 1000 -g 1000 -m 0777 ...
-#    or run: pwsh scripts/kiri-session-storage.ps1
 sudo install -d -o 1000 -g 1000 -m 0777 \
   /var/lib/limes/session-records /var/lib/limes/usage-ledger \
   /var/lib/limes/human-channels
@@ -116,7 +114,7 @@ manifests and Secret order: [docs/deploy.md](../docs/deploy.md#console-on-kubern
 ### Git repository sources and push
 
 The console image carries `git` (runtime stage of both `Containerfile.console` and
-`Containerfile.console-image`; the Kiri-slim `WITH_KUBECTL=0` image too). The launcher clones a
+`Containerfile.console-image`, slim or full; the local slim `limes-console:dev` too). The launcher clones a
 repository source into the seed (`workspaces/<session>`, including `.git`, on
 `session-records`) and pushes a finished session's branch from the console Pod — a **person
 action** (`POST /api/sessions/{id}/push`), never the model or the session Pod. Push is
@@ -191,10 +189,9 @@ the human-channels claim: they survive `DELETE` and `down` (retention prunes onl
 `ephemeral/`). A human file is not auto-announced; the person gives the model the
 `/human/files/<name>` path.
 
-The claim names, host paths and shape match the validated Kiri single-node design
-(`deploy/console-k3s-single-node.yaml`, `deploy/console-k3s-console-patch.yaml`,
-`scripts/kiri-session-storage.ps1`; [the Kiri channel](../docs/kiri-console-deploy.md)); apply
-one path, not both. Removing `components:` returns Pods to `emptyDir`, disables messages/human
+The claim names, host paths and shape are the K8s single-node design; the K3s-specific channel
+that was validated alongside it is parked under [`archive/k3s/`](../archive/k3s/README.md)
+(not built/tested). Removing `components:` returns Pods to `emptyDir`, disables messages/human
 files and file sources (`files: false`).
 
 **Single-node only.** `hostPath` pins all three directories to one node; a Pod scheduled
@@ -212,9 +209,7 @@ the shared `limes-human-channels` claim on both sides. `console.db` stays on the
 multi-node/HA needs the Phase 2 store (Postgres).
 
 **Host directories.** A hostPath is mounted as the node has it — `fsGroup` is ignored — and
-both writers run as uid 1000. Create them `1000:1000` mode `0777` first (the `install -d`
-above; on Kiri, `kiri exec kiri-k8s install -d -o 1000 -g 1000 -m 0777 ...` or
-`pwsh scripts/kiri-session-storage.ps1`, which also asserts the mode). Otherwise the console
+both writers run as uid 1000. Create them `1000:1000` mode `0777` first (the `install -d` above). Otherwise the console
 starts but sessions fail to write records and ledger, and no human inbox/files can be written:
 `DirectoryOrCreate` only makes a root-owned directory when missing, which uid 1000 cannot
 write. `human-channels` holds each session's `inbox.jsonl` and `files/` (`0755` dirs, `0644`
@@ -314,7 +309,7 @@ still starts, no separate refusal), while `console.db` (incl. `projects`) and sn
 up all of them; Kubernetes does not back up the three host directories or the console state
 PVC.
 
-The default `deploy/console.yaml` (no component, no Kiri patch) has no
+The default `deploy/console.yaml` (no storage component) has no
 `LIMES_LAUNCHER_STATE_PVC` and no `/state/workspaces` or `/state/ephemeral` mounts, so
 `GET /api/host` reports `files: false`, the UI hides attach/Files, and a request with `sources`
 is refused before any session starts; sessions without files work as before. On multi-node,
@@ -659,7 +654,7 @@ claim goes with the namespace: back up with `.backup`/`VACUUM INTO` (or a consis
 DB+WAL/SHM copy) and copy snapshots first if that record or the artifacts matter. To delete
 shared records too, remove the host directories by hand (`sudo rm -rf
 /var/lib/limes/session-records /var/lib/limes/usage-ledger /var/lib/limes/human-channels`, or
-`kiri exec ...` on Kiri).
+or run the equivalent command on the node).
 
 `hostPath` is not a security boundary or a backup: a privileged or hostPID Pod can read every
 session record and human message, and nothing backs those directories up;
@@ -684,6 +679,6 @@ objects), and renders both overlays with `kubectl kustomize` or `kustomize build
 installed to assert the PV/PVC objects and the merged console Deployment (all original env
 vars plus the new ones, mounts and volumes; no Secret, no session Pod); without either tool it
 prints a stable skip line for each check. `docs/deploy.md` has the wider Kubernetes story. The
-hostPath design is the one validated on the Kiri single-node channel; these overlays have not
-been applied to a real K3s cluster, so verify the DNS name, token Secret, host directories
-and Magpie reachability on your cluster.
+hostPath design follows the now-parked Kiri/K3s single-node channel ([archive/k3s/](../archive/k3s/README.md));
+these overlays have not been applied to a real K3s cluster, so verify the DNS name, token
+Secret, host directories and Magpie reachability on your cluster.
