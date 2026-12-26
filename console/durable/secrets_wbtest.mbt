@@ -10,6 +10,7 @@
 extern "C" fn secret_store_symlink(target : Bytes, path : Bytes) -> Int32 = "symlink"
 
 ///|
+#cfg(all(target="native", not(platform="windows")))
 fn secret_store_c_string(text : String) -> Bytes {
   @utf8.encode(text + "\u{0}")
 }

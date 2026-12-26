@@ -576,6 +576,7 @@ async test "socket: soft stop POSTs kill?signal=SIGUSR1 and maps accepted/lost s
 ///|
 /// A minimal fake Engine API exchange for start/ownership tests: no image pull, no
 /// existing containers, successful create/start with fixed IDs.
+#cfg(not(platform="windows"))
 async fn socket_create_exchange(
   request : SocketRequest,
 ) -> Result[SocketResponse, String] {

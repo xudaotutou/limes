@@ -74,6 +74,7 @@ fn set_file_mode_0600(path : String) -> Result[Unit, String] {
 ///|
 #cfg(platform="windows")
 fn set_file_mode_0600(path : String) -> Result[Unit, String] {
+  let _ = path
   Ok(())
 }
 

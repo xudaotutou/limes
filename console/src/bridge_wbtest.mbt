@@ -40,6 +40,7 @@ fn bridge_env_get(env : Map[String, String]) -> (String) -> String? {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_args_after(args : Array[String], flag : String) -> String? {
   for i in 0..<args.length() {
     if args[i] == flag && i + 1 < args.length() {
@@ -441,6 +442,7 @@ async fn with_bridge_server_runner(
 ///|
 /// A `ProgramRunner` fake for the bridge stop helpers: records `kill ...` calls and
 /// reports the process as gone (`kill -0` exits 1) after the SIGTERM.
+#cfg(not(platform="windows"))
 fn bridge_fake_kill_runner(calls : Array[String]) -> ProgramRunner {
   async fn(
     program : String,
@@ -1278,6 +1280,7 @@ async test "bridge: state file is atomic, 0600, token-free and parses strictly" 
 // ---------------------------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_start_env(
   root : String,
   extra : Array[(String, String)],
@@ -1292,6 +1295,7 @@ fn bridge_start_env(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "start bridge: replacement, spawn env, attach env and foreground/detached stop" {
   let root = @fs.tmpdir(prefix="limes-bridge-start-")
   let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
@@ -1467,6 +1471,7 @@ async test "start bridge: replacement, spawn env, attach env and foreground/deta
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "start bridge: spawn failure or unready bridge warns and continues without env" {
   let root = @fs.tmpdir(prefix="limes-bridge-fail-")
   let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
@@ -1565,6 +1570,7 @@ async test "start bridge: spawn failure or unready bridge warns and continues wi
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "down: stops the bridge recorded in home state even without the console container" {
   let root = @fs.tmpdir(prefix="limes-bridge-down-")
   install_fake(root, "docker")
@@ -1815,6 +1821,7 @@ async test "bridge stop: keeps host-bridge.json and warns when the process survi
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "down: a bridge that survives SIGKILL keeps its state and down still succeeds" {
   let root = @fs.tmpdir(prefix="limes-bridge-down-immortal-")
   install_fake(root, "docker")

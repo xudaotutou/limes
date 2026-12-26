@@ -692,6 +692,7 @@ test "blackbox: request_stop stale and invalid-pid errors have no inner suffix" 
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "blackbox: request_stop read failures append the io error like Rust" {
   let fixture = fixture_new("stop-readerr")
   // host.pid is a directory: open succeeds, read fails with EISDIR.

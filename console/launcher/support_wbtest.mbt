@@ -4,6 +4,7 @@
 /// Unix-only tests gate themselves with #cfg; these helpers are portable.
 
 ///|
+#cfg(not(platform="windows"))
 let test_key : String = "sk-launcher-test-do-not-leak-4f2b"
 
 ///|
@@ -84,6 +85,7 @@ async fn cleanup(path : String) -> Unit {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn local_script() -> String {
   (
     #|#!/bin/sh
@@ -209,6 +211,7 @@ fn local_script() -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn k8s_script() -> String {
   (
     #|#!/bin/sh
@@ -276,6 +279,7 @@ fn k8s_script() -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn install_fake(
   prefix : String,
   name : String,
@@ -310,16 +314,19 @@ async fn install_fake(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn install_local(prefix : String, name : String) -> FakeRuntime {
   install_fake(prefix, name, false)
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn install_kubectl(prefix : String) -> FakeRuntime {
   install_fake(prefix, "kubectl", true)
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn write_state(
   fake : FakeRuntime,
   name : String,
@@ -330,17 +337,20 @@ async fn write_state(
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn key_file(fake : FakeRuntime) -> String {
   join_path(fake.root, "provider.key")
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn write_key(fake : FakeRuntime) -> String {
   @fs.write_text(key_file(fake), test_key + "\n")
   test_key
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn new_home(fake : FakeRuntime, name : String) -> String {
   let home = join_path(fake.root, name)
   @fs.mkdir(home, recursive=true, allow_existing=true)
@@ -348,6 +358,7 @@ async fn new_home(fake : FakeRuntime, name : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn local_settings(
   fake : FakeRuntime,
   profile : RuntimeProfile,
@@ -369,6 +380,7 @@ fn local_settings(
 ///|
 /// A local launcher whose audit ledger is the default under its home, independent of any
 /// LIMES_AUDIT_FILE in the test runner's environment.
+#cfg(not(platform="windows"))
 fn local_launcher(settings : LauncherSettings, home : String) -> LocalLauncher {
   LocalLauncher::new_with_audit_file(
     settings,
@@ -378,6 +390,7 @@ fn local_launcher(settings : LauncherSettings, home : String) -> LocalLauncher {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn k8s_settings(fake : FakeRuntime) -> LauncherSettings {
   let settings = LauncherSettings::new()
   settings.backend = LauncherBackend::K8s
@@ -389,6 +402,7 @@ fn k8s_settings(fake : FakeRuntime) -> LauncherSettings {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn invocations(fake : FakeRuntime) -> Array[Invocation] {
   let text = @fs.read_text(fake.log) catch { _ => return [] }
   let result : Array[Invocation] = []
@@ -435,6 +449,7 @@ async fn invocations(fake : FakeRuntime) -> Array[Invocation] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn runs(fake : FakeRuntime) -> Array[Invocation] {
   let all = invocations(fake)
   let result : Array[Invocation] = []
@@ -447,6 +462,7 @@ async fn runs(fake : FakeRuntime) -> Array[Invocation] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn calls_with(
   fake : FakeRuntime,
   subcommand : String,
@@ -462,6 +478,7 @@ async fn calls_with(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn stdin_text(fake : FakeRuntime, number : Int32) -> String {
   let path = join_path(fake.state, "stdin.\{number}")
   @fs.read_text(path) catch {
@@ -582,4 +599,19 @@ async fn stat_mode(path : String) -> String? {
     Ok(output) if output.exit_code == 0 => Some(output.stdout.trim().to_owned())
     _ => None
   }
+}
+
+///|
+/// Assert a Unix mode string where the platform has POSIX modes; a no-op on Windows.
+#cfg(not(platform="windows"))
+async fn assert_stat_mode(path : String, expected : String) -> Unit {
+  @debug.assert_eq(stat_mode(path), Some(expected))
+}
+
+///|
+#cfg(platform="windows")
+fn assert_stat_mode(path : String, expected : String) -> Unit {
+  let _ = path
+  let _ = expected
+  ()
 }

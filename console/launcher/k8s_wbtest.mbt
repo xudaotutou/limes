@@ -4,6 +4,7 @@
 /// failure diagnostics with bounded events, and the shared human PVC. Unix only.
 
 ///|
+#cfg(not(platform="windows"))
 fn managed_pod_json(session : String, status_fields : String) -> String raise {
   let name = match pod_name(session) {
     Ok(value) => value
@@ -17,6 +18,7 @@ fn managed_pod_json(session : String, status_fields : String) -> String raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn foreign_pod_json(session : String, status_fields : String) -> String raise {
   let name = match pod_name(session) {
     Ok(value) => value
@@ -26,6 +28,7 @@ fn foreign_pod_json(session : String, status_fields : String) -> String raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn k8s_pod_for(session : String) -> String raise {
   match pod_name(session) {
     Ok(value) => value
@@ -34,6 +37,7 @@ fn k8s_pod_for(session : String) -> String raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn set_pod(fake : FakeRuntime, status_fields : String) -> Unit {
   write_state(fake, "pod.json", managed_pod_json("status-check", status_fields))
 }

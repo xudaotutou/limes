@@ -739,11 +739,8 @@ async test "git: project materialization clones the repo and writes project.md o
   let project_md = join_path(human_dir(home, "s-proj"), "project.md")
   check(fh_exists(project_md), "project.md written on the human channel")
   @debug.assert_eq(fh_read_text_file(project_md), instructions)
-  @debug.assert_eq(
-    stat_mode(join_path(human_dir(home, "s-proj"), "project.md")),
-    Some("644"),
-  )
-  @debug.assert_eq(stat_mode(human_dir(home, "s-proj")), Some("755"))
+  assert_stat_mode(join_path(human_dir(home, "s-proj"), "project.md"), "644")
+  assert_stat_mode(human_dir(home, "s-proj"), "755")
   @debug.assert_eq(g_facts_mode(home, "s-proj"), Some("repo"))
   // Empty instructions write no project.md; an existing human dir (inbox) is preserved.
   let project_id2 = "prj_" + "2".repeat(24)

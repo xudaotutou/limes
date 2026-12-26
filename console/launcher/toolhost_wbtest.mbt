@@ -27,6 +27,7 @@ fn toolhost_env_map(pairs : Array[(String, String)]) -> Map[String, String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn toolhost_inspect_body(
   labels : Array[(String, String)],
   running : Bool,
@@ -83,6 +84,7 @@ fn toolhost_inspect_body(
 
 ///|
 /// `stat -c <format>` for the state-directory ownership/mode assertions (Linux).
+#cfg(not(platform="windows"))
 async fn toolhost_stat(path : String, format : String) -> String {
   match run_program("stat", ["-c", format, path], filtered_env(), None, None) {
     Ok(output) if output.exit_code == 0 => output.stdout.trim().to_owned()
@@ -276,6 +278,7 @@ async test "toolhost: unsupported backends and external override never touch a c
 // --- Engine API lifecycle (injected exchange) -----------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 #derive(Eq, Debug)
 struct ToolhostFake {
   requests : Array[String]
@@ -289,6 +292,7 @@ struct ToolhostFake {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn toolhost_fake() -> ToolhostFake {
   {
     requests: [],
@@ -303,6 +307,7 @@ fn toolhost_fake() -> ToolhostFake {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn toolhost_fake_exchange(fake : ToolhostFake) -> ToolhostExchange {
   async fn(_settings, request) {
     let _ = @async.sleep(0)

@@ -548,12 +548,9 @@ async test "tools: candidate store and atomic active materialization use 0755/06
     "candidate manifest",
   )
   check(fh_exists(join_path(candidate, "tool.wasm")), "candidate wasm")
-  @debug.assert_eq(stat_mode(candidate), Some("755"))
-  @debug.assert_eq(
-    stat_mode(join_path(candidate, "tool.manifest.json")),
-    Some("644"),
-  )
-  @debug.assert_eq(stat_mode(join_path(candidate, "tool.wasm")), Some("644"))
+  assert_stat_mode(candidate, "755")
+  assert_stat_mode(join_path(candidate, "tool.manifest.json"), "644")
+  assert_stat_mode(join_path(candidate, "tool.wasm"), "644")
   @debug.assert_eq(
     @fs.read_text(join_path(candidate, "tool.manifest.json")) catch {
       _ => ""
@@ -578,12 +575,9 @@ async test "tools: candidate store and atomic active materialization use 0755/06
   let active = tool_active_dir(home, "storetool")
   check(fh_exists(join_path(active, "tool.manifest.json")), "active manifest")
   check(fh_exists(join_path(active, "tool.wasm")), "active wasm")
-  @debug.assert_eq(stat_mode(active), Some("755"))
-  @debug.assert_eq(
-    stat_mode(join_path(active, "tool.manifest.json")),
-    Some("644"),
-  )
-  @debug.assert_eq(stat_mode(join_path(active, "tool.wasm")), Some("644"))
+  assert_stat_mode(active, "755")
+  assert_stat_mode(join_path(active, "tool.manifest.json"), "644")
+  assert_stat_mode(join_path(active, "tool.wasm"), "644")
 
   // Replace with a new artifact: content changes; no temp/old dirs remain.
   let wasm2 = tw_wasm_v2()

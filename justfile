@@ -459,8 +459,8 @@ session-test:
 # It is a read-mostly JSON API over the same session records the host uses, plus the static
 # UI. It holds no provider key and refuses to start without a console token. The implementation
 # is split into console/src (executable: serve, setup, start), console/server (the only
-# MoonBack contact), console/core, console/launcher, console/session and console/db (SQLite
-# control-plane store); see console/README.md.
+# MoonBack contact), console/core, console/launcher, console/session, console/db (SQLite
+# control-plane store), console/repo and console/durable; see console/README.md.
 # build the release console binary (alias of moon-console)
 console: moon-console
 

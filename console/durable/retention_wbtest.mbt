@@ -12,6 +12,7 @@ extern "C" fn posix_symlink(target : Bytes, path : Bytes) -> Int32 = "symlink"
 ///|
 /// Encode a path for the POSIX C `symlink(2)` call: `@utf8.encode` returns exact-length
 /// bytes with no trailing NUL, which a C string parameter must not read past.
+#cfg(all(target="native", not(platform="windows")))
 fn symlink_c_string(text : String) -> Bytes {
   @utf8.encode(text + "\u{0}")
 }

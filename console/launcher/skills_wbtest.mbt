@@ -213,8 +213,8 @@ async test "skills: import discovers skills/*/, validates frontmatter, copies fi
   check(@fs.exists(md_path), "SKILL.md copied")
   check(@fs.exists(script_path), "nested file copied")
   @debug.assert_eq(@fs.read_text(script_path) catch { _ => "" }, "echo alpha\n")
-  @debug.assert_eq(stat_mode(md_path), Some("644"))
-  @debug.assert_eq(stat_mode(alpha_dir), Some("755"))
+  assert_stat_mode(md_path, "644")
+  assert_stat_mode(alpha_dir, "755")
   @debug.assert_eq(@fs.exists(join_path(alpha_dir, ".git")), false)
   // The manifest digest is the documented function over sorted files + commit.
   let alpha_md_hash = sha256_hex(

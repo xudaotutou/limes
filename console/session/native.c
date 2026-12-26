@@ -9,6 +9,88 @@
 
 #include "moonbit.h"
 
+#ifdef _WIN32
+// Windows build of the console: the host process model (`limes run`), flock locks and
+// SIGUSR1 soft stop are Unix-only. The reader still parses session directories, so the
+// native hooks keep their symbols and report "not running"/unsupported; the Unix-only
+// behavior is covered by tests gated on non-Windows.
+#include <errno.h>
+#include <string.h>
+
+MOONBIT_FFI_EXPORT int32_t limes_session_host_is_live(int32_t pid) {
+  (void)pid;
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_send_sigusr1(int32_t pid) {
+  (void)pid;
+  return ENOSYS;
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t limes_session_strerror(int32_t err) {
+  const char *msg = strerror((int)err);
+  size_t len = strlen(msg);
+  moonbit_bytes_t bytes = moonbit_make_bytes((int32_t)len, 0);
+  memcpy(bytes, msg, len);
+  return bytes;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_lock_is_held(moonbit_bytes_t path) {
+  (void)path;
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_hold_lock(moonbit_bytes_t path) {
+  (void)path;
+  return -ENOSYS;
+}
+
+MOONBIT_FFI_EXPORT void limes_session_test_release_lock(int32_t fd) {
+  (void)fd;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_spawn_dummy_host(void) {
+  return -ENOSYS;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_wait_ready(int32_t pid) {
+  (void)pid;
+  return -1;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_wait_for_signal(int32_t pid) {
+  (void)pid;
+  return -1;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_symlink(
+  moonbit_bytes_t target,
+  moonbit_bytes_t link
+) {
+  (void)target;
+  (void)link;
+  return -ENOSYS;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_spawn_plain_sleep(void) {
+  return -ENOSYS;
+}
+
+MOONBIT_FFI_EXPORT int32_t limes_session_test_is_alive(int32_t pid) {
+  (void)pid;
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT void limes_session_test_sleep_ms(int32_t ms) {
+  (void)ms;
+}
+
+MOONBIT_FFI_EXPORT void limes_session_test_kill_and_reap(int32_t pid) {
+  (void)pid;
+}
+
+#else
+
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -218,3 +300,5 @@ MOONBIT_FFI_EXPORT void limes_session_test_kill_and_reap(int32_t pid) {
     waitpid((pid_t)pid, NULL, 0);
   }
 }
+
+#endif

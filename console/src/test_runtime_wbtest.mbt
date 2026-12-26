@@ -6,6 +6,7 @@
 ///|
 /// Values only reached after fail() has already aborted the test; they satisfy the type
 /// checker in Err arms.
+#cfg(not(platform="windows"))
 fn empty_setup_summary() -> SetupSummary {
   SetupSummary::{
     runtime: @launcher.RuntimeProfile::Podman,
@@ -26,6 +27,7 @@ fn empty_setup_summary() -> SetupSummary {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn empty_start_prepared() -> StartPrepared {
   let spec = ConsoleRunSpec::{
     command: "",

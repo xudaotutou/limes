@@ -4,38 +4,49 @@
 // C hooks below are test-only (native.c); each test uses its own fixture root.
 
 ///|
+#cfg(not(platform="windows"))
 #borrow(target, link)
 extern "C" fn test_symlink_ffi(target : Bytes, link : Bytes) -> Int32 = "limes_session_test_symlink"
 
 ///|
+#cfg(not(platform="windows"))
 #borrow(path)
 extern "C" fn test_hold_lock_ffi(path : Bytes) -> Int32 = "limes_session_test_hold_lock"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_release_lock_ffi(fd : Int32) -> Unit = "limes_session_test_release_lock"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_spawn_dummy_host_ffi() -> Int32 = "limes_session_test_spawn_dummy_host"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_spawn_plain_sleep_ffi() -> Int32 = "limes_session_test_spawn_plain_sleep"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_wait_ready_ffi(pid : Int32) -> Int32 = "limes_session_test_wait_ready"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_wait_for_signal_ffi(pid : Int32) -> Int32 = "limes_session_test_wait_for_signal"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_is_alive_ffi(pid : Int32) -> Int32 = "limes_session_test_is_alive"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_kill_and_reap_ffi(pid : Int32) -> Unit = "limes_session_test_kill_and_reap"
 
 ///|
+#cfg(not(platform="windows"))
 extern "C" fn test_sleep_ms_ffi(ms : Int32) -> Unit = "limes_session_test_sleep_ms"
 
 ///|
+#cfg(not(platform="windows"))
 fn wb_temp_root(tag : String) -> String {
   let base = match @env.get_env_var("TMPDIR") {
     Some(tmp) => if tmp == "" { "/tmp" } else { tmp }
@@ -48,6 +59,7 @@ fn wb_temp_root(tag : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn remove_tree(path : String) -> Unit {
   let names = match list_dir_names(path) {
     Some(names) => names
@@ -69,6 +81,7 @@ fn remove_tree(path : String) -> Unit {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn wb_write(path : String, text : String) -> Unit raise {
   ignore(mkdir_p(parent_path(path)))
   @fs.write_string_to_file(path, text) catch {
@@ -77,6 +90,7 @@ fn wb_write(path : String, text : String) -> Unit raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn wb_open(dir : String) -> Session raise {
   match Session::open(dir) {
     Ok(session) => session
@@ -85,6 +99,7 @@ fn wb_open(dir : String) -> Session raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn wb_session_dir(root : String, id : String) -> String {
   let dir = join_path(join_path(root, "sessions"), id)
   ignore(mkdir_p(dir))
@@ -270,6 +285,7 @@ test "wbtest: trimming uses Rust's Unicode White_Space set" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "wbtest: is_running is true only while another descriptor holds the lock" {
   let root = wb_temp_root("lock")
   let dir = wb_session_dir(root, "demo")
@@ -295,6 +311,7 @@ test "wbtest: is_running is true only while another descriptor holds the lock" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "wbtest: a transcript that is a symlink is read through" {
   let root = wb_temp_root("symlink")
   let dir = wb_session_dir(root, "demo")
@@ -322,6 +339,7 @@ test "wbtest: a transcript that is a symlink is read through" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "wbtest: request_stop signals a live limes process and reaps it" {
   let root = wb_temp_root("stop-live")
   let dir = wb_session_dir(root, "demo")
@@ -355,6 +373,7 @@ test "wbtest: request_stop signals a live limes process and reaps it" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "wbtest: request_stop refuses a live pid that is not a limes process" {
   let root = wb_temp_root("stop-plain")
   let dir = wb_session_dir(root, "demo")
