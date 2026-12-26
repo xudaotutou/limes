@@ -135,7 +135,8 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
   running `serve --tools-dir /tools --listen 0.0.0.0:19876`. On startup it starts only when `<home>/tools/active/` has at least one active tool;
   otherwise it reports `stopped` (or refreshes an already-running owned container) and starts no new container. Activating a tool (auto or person
   grant) starts it on demand; `POST /api/toolhost/start` starts it explicitly. Status is `running`/`stopped`/`failed`/`unsupported`/`external` with
-  a `detail` sentence; a missing image is a soft `failed` with a build hint. Starting reuses a running owned container only when its image and
+  a `detail` sentence; a start/restart against a missing image (or startup with active tools) returns/warns `failed` with a build hint while
+  `GET /api/toolhost` reflects the live container state (`stopped` when absent). Starting reuses a running owned container only when its image and
   network match the requested ones; a stale console-managed container (for example after `LIMES_TOOLHOST_IMAGE` changed) is replaced, while a
   foreign same-name container is refused and left untouched. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management
   reports `unsupported` this iteration.

@@ -786,6 +786,11 @@ the current source was exercised through the real console and gateway:
   `summary="hello from Kiri live smoke"`). The first attempt used Kiri's older pre-lease
   `limes:dev` image and failed with `no credential`, confirming the session image must be built
   from the current tree; the live-built images were not the published release images.
+  The lazy toolhost was also exercised live: with no toolhost image and no active tools, `start` logged no toolhost warning, created no
+  container and `GET /api/toolhost` reported `stopped`; `POST /api/toolhost/start` returned `failed` naming the missing image while the console
+  stayed healthy; creating `tools/active/demo-tool` and restarting made startup attempt the toolhost and log the missing-image warning.
+  The CI container smoke (with `limes-toolhost:dev` built) verifies the other half: no toolhost container at startup, explicit
+  `POST /api/toolhost/start` running and passing the toolhost container assertions, and restart keeping it running.
 - **Not run:** a real model provider over HTTPS (no key; the provider was a local HTTP
   mock), a real Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s
   channel, a desktop browser, Windows, and installers/signed binaries.
