@@ -504,13 +504,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1920`, `EXPECTED_MOON_TESTS=786`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1918`, `EXPECTED_MOON_TESTS=786`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1920** shell checks, **263** Rust tests,
+  and component version lines. Current v0.21.2: **1918** shell checks, **263** Rust tests,
   **786** MoonBit tests (wasm 116 / js **111** / native **559**; console **497** = src 98,
   server 83, core 73, launcher 154, session 41, db 48; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **143** Node bridge/launcher tests, golden **43/43**

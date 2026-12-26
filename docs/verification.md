@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1920 shell checks + 263 Rust tests + 786 MoonBit tests, all offline
+just check   # 1918 shell checks + 263 Rust tests + 786 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,7 +27,7 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1920** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1918** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
 **263** Rust tests, **786** MoonBit tests on main (wasm 116, js **111**, native **559**; console **497**
@@ -715,7 +715,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1920** shell checks in `just check`).
+  assertions (part of the **1918** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test
