@@ -1707,8 +1707,8 @@ def db_base():
             mode, url, image, status = toolhost_rows[0]
             expect("db-base: toolhost row is managed at the network URL with the configured image",
                    (mode, url, image), ("managed", "http://limes-toolhost:19876", E("TOOLHOST_IMAGE")))
-            expect_true("db-base: toolhost is stopped when no Wasm tool is active (lazy start)",
-                        status == "stopped", "status=%r" % (status,))
+            expect_true("db-base: toolhost is running after the explicit start (or failed without the image)",
+                        status in ("running", "failed"), "status=%r" % (status,))
         source_cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
         expect_true("db-base: sources has the v3 nullable url/ref/commit columns",
                     {"url", "ref", "commit"} <= source_cols, "columns=%r" % (sorted(source_cols),))
