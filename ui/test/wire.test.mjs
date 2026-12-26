@@ -36,21 +36,26 @@ const distDirs = [
 const require = createRequire(import.meta.url);
 
 function loadJsdom() {
-  const candidates = [
-    null, // normal resolution from this directory / its parents
+  // Resolve from explicit candidate directories first. Bun auto-installs a missing bare
+  // `jsdom` specifier (currently 31.x, whose undici interceptors it does not implement),
+  // so a bare require first would shadow a working jsdom@26.1.0 in /tmp/domtest.
+  const dirs = [
     "/tmp/domtest/node_modules",
     path.join(uiDir, "node_modules"),
     path.join(here, "node_modules"),
   ];
-  for (const dir of candidates) {
+  for (const dir of dirs) {
     try {
-      const resolved = dir
-        ? require.resolve("jsdom", { paths: [dir] })
-        : require.resolve("jsdom");
-      return require(resolved);
+      const fromDir = createRequire(path.join(dir, "noop.js"));
+      return fromDir("jsdom");
     } catch {
       // try the next candidate
     }
+  }
+  try {
+    return require("jsdom");
+  } catch {
+    // fall through to the actionable error
   }
   throw new Error(
     "jsdom is not installed. Try `npm install --prefix /tmp/domtest jsdom@26.1.0` " +
