@@ -64,7 +64,7 @@ const USAGE_LINES = [
   "",
   "Options:",
   "  --image IMAGE          console image (default: " + CONSOLE_IMAGE_DEFAULT + "; env LIMES_CONSOLE_IMAGE);",
-  "                         the unified image; pass limes-console-kiri:dev for the no-kubectl slim image",
+  "                         local default is the slim image (no kubectl); K8s uses limes-console-k8s:dev",
   "  --name NAME            console container name (default: " + CONTAINER_NAME_DEFAULT + "; env LIMES_CONSOLE_NAME)",
   "  --port PORT            loopback host port to publish (default: " + DEFAULT_PORT + "; env LIMES_CONSOLE_PORT)",
   "  --state-dir DIR        host state directory -> /state on Windows/Kiri (default: <WSL home>/.limes;",

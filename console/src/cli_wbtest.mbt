@@ -274,8 +274,8 @@ test "cli: general help names the serve environment and lists every command" {
   let help = usage_text(HelpTopic::General)
   let lines = help.split("\n").to_array()
   let first_line = if lines.length() > 0 { lines[0].to_owned() } else { "" }
-  // The image self-check (scripts/kiri-deploy-console.ps1) greps the first help line for
-  // LIMES_CONSOLE_TOKEN; keep it there as well as in the serve environment section.
+  // The image smoke checks grep the first help line for LIMES_CONSOLE_TOKEN; keep it
+  // there as well as in the serve environment section.
   check(
     first_line.contains("LIMES_CONSOLE_TOKEN"),
     "first help line must name LIMES_CONSOLE_TOKEN: \{first_line}",

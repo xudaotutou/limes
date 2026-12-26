@@ -7,9 +7,10 @@
 import { DockerApiError, LauncherError } from "./errors.mjs";
 
 export const CONTAINER_PORT = 18991;
-// The unified console image: console + UI + curl + kubectl. The Kiri-slim variant
-// (`limes-console-kiri:dev`, WITH_KUBECTL=0) stays available with `--image`; kubectl is
-// only needed by the k8s launcher backend (51.8 MiB installed in Alpine 3.20).
+// The local console image: console + UI + curl + git, no kubectl (Containerfile.console
+// defaults to WITH_KUBECTL=0). kubectl is only needed by the k8s launcher backend (51.8 MiB
+// installed in Alpine 3.20), so the K8s image is `limes-console-k8s:dev` (or the published
+// GHCR console image) and can be selected with `--image`.
 export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
 export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";

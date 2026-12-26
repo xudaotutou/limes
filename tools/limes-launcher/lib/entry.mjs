@@ -241,7 +241,7 @@ export async function upCommand(opts) {
     const imageInfo = await docker.inspectImage(image);
     if (!imageInfo) {
       throw new LauncherError(
-        `image "${image}" is not present in the container runtime's image store. Build it first (for example \`just console-image\` / \`limes-console:dev\`; the no-kubectl slim image is \`just console-image-kiri\` / \`limes-console-kiri:dev\`) or pass --image; this entry never pulls images.`,
+        `image "${image}" is not present in the container runtime's image store. Build it first (for example \`just console-image\` / \`limes-console:dev\`; the Kubernetes image is \`just console-image-k8s\` / \`limes-console-k8s:dev\`) or pass --image; this entry never pulls images.`,
       );
     }
     // Linux `start` probes both images before creating anything. Do the same here so a
