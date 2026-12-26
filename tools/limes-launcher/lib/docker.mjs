@@ -96,6 +96,11 @@ export function buildConsoleEnv({
   consoleName = CONTAINER_NAME_DEFAULT,
   hostBridgeUrl = null,
   hostBridgeToken = null,
+  profile = "kiri",
+  auditFile = "/state/audit/usage.jsonl",
+  selinux = "off",
+  launcherUser = null,
+  extraEnv = [],
 }) {
   if ((hostBridgeUrl && !hostBridgeToken) || (!hostBridgeUrl && hostBridgeToken)) {
     throw new LauncherError("host bridge URL and token must be provided together");
@@ -112,9 +117,9 @@ export function buildConsoleEnv({
     "LIMES_CONSOLE_LISTEN=0.0.0.0:18991",
     "LIMES_CONSOLE_TOKEN=" + token,
     // The socket launcher (Docker Engine API over the bind-mounted socket). Windows/Kiri
-    // uses the Kiri runtime profile; `kiri-socket` remains accepted as an alias.
+    // uses the Kiri runtime profile; the macOS Docker/OrbStack/Colima entry uses `docker`.
     "LIMES_LAUNCHER=socket",
-    "LIMES_LAUNCHER_PROFILE=kiri",
+    "LIMES_LAUNCHER_PROFILE=" + profile,
     "LIMES_LAUNCHER_SOCKET=/var/run/docker.sock",
     "LIMES_LAUNCHER_HOST_HOME=" + hostHome,
     // Provider credentials are leased from the console (ADR 0035): the gateway starts
@@ -127,12 +132,23 @@ export function buildConsoleEnv({
     "LIMES_LAUNCHER_IMAGE=" + sessionImage,
     "LIMES_LAUNCHER_NETWORK=" + network,
     "LIMES_LAUNCHER_MCP_INTERNAL_URL=http://" + consoleName + ":18991",
+    // Explicit on both host entries (Linux start fixes the same path under /state).
+    "LIMES_AUDIT_FILE=" + auditFile,
+    // Kiri and the macOS Docker entry have no SELinux; Linux `start` resolves on/off.
+    "LIMES_LAUNCHER_SELINUX=" + selinux,
   ];
   if (mcpInternalToken) env.push("LIMES_MCP_INTERNAL_TOKEN=" + mcpInternalToken);
   // The single person label; omitted lets the console use its own `person` default.
   if (personLabel) env.push("LIMES_PERSON_LABEL=" + personLabel);
   if (apiBase) env.push("LIMES_LAUNCHER_API_BASE=" + apiBase);
   if (apiStyle) env.push("LIMES_LAUNCHER_API_STYLE=" + apiStyle);
+  if (launcherUser) env.push("LIMES_LAUNCHER_USER=" + launcherUser);
+  for (const entry of extraEnv) {
+    if (typeof entry !== "string" || !entry.includes("=")) {
+      throw new LauncherError(`invalid forwarded environment entry ${JSON.stringify(entry)}`);
+    }
+    env.push(entry);
+  }
   // P2 local host bridge: both are present only when the bridge started; the console
   // reads them at startup and exposes them solely through authenticated GET /api/host.
   if (hostBridgeUrl && hostBridgeToken) {
@@ -148,7 +164,8 @@ export function buildCreateBody({
   hostState,
   hostConfig,
   socketPath,
-  socketGid,
+  socketGid = null,
+  socketBindSource = null,
   sessionImage,
   personLabel = null,
   toolhostImage = TOOLHOST_IMAGE_DEFAULT,
@@ -162,12 +179,39 @@ export function buildCreateBody({
   restart = CONSOLE_RESTART_DEFAULT,
   hostBridgeUrl = null,
   hostBridgeToken = null,
+  profile = "kiri",
+  user = null,
+  groupAdd = null,
+  stateVolume = null,
+  auditFile = "/state/audit/usage.jsonl",
+  selinux = "off",
+  launcherUser = null,
+  extraEnv = [],
 }) {
-  if (!Number.isInteger(socketGid) || socketGid < 0) {
+  if (socketGid !== null && (!Number.isInteger(socketGid) || socketGid < 0)) {
     throw new LauncherError(`invalid Docker socket group id: ${socketGid}`);
   }
+  if (user !== null && (typeof user !== "string" || !/^\d+:\d+$/.test(user))) {
+    throw new LauncherError(`invalid container user ${JSON.stringify(user)}; expected uid:gid`);
+  }
+  if (profile !== "kiri" && profile !== "docker" && profile !== "podman") {
+    throw new LauncherError(`invalid launcher profile ${JSON.stringify(profile)}`);
+  }
+  if (stateVolume !== null && (typeof stateVolume !== "string" || stateVolume.trim() === "")) {
+    throw new LauncherError("state volume must be a non-empty volume name");
+  }
   const portKey = `${containerPort}/tcp`;
-  return {
+  const effectiveSocketGid = socketGid ?? 0;
+  const binds = [
+    stateVolume !== null ? `${stateVolume}:/state:rw` : `${hostState}:/state:rw`,
+    // The config dir holds git.token and the console-owned secret store: read-only at
+    // /config, with the nested `<config>/secrets` mounted read-write so only the secret
+    // store is writable by the console. It never enters session containers.
+    `${hostConfig}:/config:ro`,
+    `${hostConfig}/secrets:/config/secrets:rw`,
+    `${socketBindSource ?? socketPath}:/var/run/docker.sock:ro`,
+  ];
+  const body = {
     Image: image,
     Env: buildConsoleEnv({
       token,
@@ -182,6 +226,11 @@ export function buildCreateBody({
       consoleName,
       hostBridgeUrl,
       hostBridgeToken,
+      profile,
+      auditFile,
+      selinux,
+      launcherUser,
+      extraEnv,
     }),
     Labels: { ...CONSOLE_LABELS },
     NetworkingConfig: {
@@ -192,21 +241,17 @@ export function buildCreateBody({
     ExposedPorts: { [portKey]: {} },
     HostConfig: {
       NetworkMode: network,
-      Binds: [
-        `${hostState}:/state:rw`,
-        // The config dir holds git.token and the console-owned secret store: read-only at
-        // /config, with the nested `<config>/secrets` mounted read-write so only the secret
-        // store is writable by the console. It never enters session containers.
-        `${hostConfig}:/config:ro`,
-        `${hostConfig}/secrets:/config/secrets:rw`,
-        `${socketPath}:/var/run/docker.sock:ro`,
-      ],
+      Binds: binds,
       // Kiri creates the container from the image's USER 1000; the socket is
       // root:<gid> 0660 on the WSL filesystem, but Kiri's bind mount inside the
       // container reports root:root 0660. Include both the host socket gid and
       // root's group so the non-root console can open the socket. GroupAdd was
       // verified to take effect; root group membership does not change the UID.
-      GroupAdd: [...new Set([String(socketGid), "0"])],
+      // The macOS entry runs as root (user 0:0) and passes groupAdd ["0"] explicitly.
+      GroupAdd:
+        groupAdd !== null
+          ? [...new Set(groupAdd.map(String))]
+          : [...new Set([String(effectiveSocketGid), "0"])],
       // If the console process dies, the runtime restarts it (`unless-stopped`:
       // an explicit stop or `down` does not restart it). This is the one
       // long-running service in the Kiri stack; sessions stay one-shot.
@@ -216,6 +261,8 @@ export function buildCreateBody({
       },
     },
   };
+  if (user !== null) body.User = user;
+  return body;
 }
 
 // null when the labels are exactly ours; otherwise a human explanation.
@@ -324,6 +371,23 @@ export class DockerClient {
     if (response.status === 404) return null;
     if (response.status !== 200) this.fail(`inspect container "${nameOrId}"`, response);
     return this.parseJson(response, `inspect container "${nameOrId}"`);
+  }
+
+  async inspectVolume(name) {
+    const response = await this.request("GET", `/volumes/${encodeURIComponent(name)}`);
+    if (response.status === 404) return null;
+    if (response.status !== 200) this.fail(`inspect volume "${name}"`, response);
+    return this.parseJson(response, `inspect volume "${name}"`);
+  }
+
+  async createVolume(name) {
+    const response = await this.request("POST", "/volumes/create", {
+      body: { Name: name, Labels: { ...NETWORK_LABELS } },
+    });
+    if (response.status !== 201 && response.status !== 409) {
+      this.fail(`create volume "${name}"`, response);
+    }
+    return this.parseJson(response, `create volume "${name}"`);
   }
 
   async inspectNetwork(name) {

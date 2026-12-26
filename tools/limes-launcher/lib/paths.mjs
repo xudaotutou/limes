@@ -79,15 +79,20 @@ export function isUnsafeRoot(p, rootsPrefix) {
     /^\/mnt\/[A-Za-z]$/.test(norm) ||
     /^\/home\/[^/]+$/.test(norm) ||
     /^\/mnt\/wsl\/kiri\/roots\/[^/]+$/.test(norm) ||
+    // A WSL path under the Kiri rootfs: reject the distro root, /home, /home/<user>,
+    // /root, /tmp and drive roots once mapped, not only the raw host spelling.
+    /^\/mnt\/wsl\/kiri\/roots\/[^/]+\/(?:home(?:\/[^/]+)?|root|tmp|mnt(?:\/[A-Za-z])?)$/.test(norm) ||
     /^\/mnt\/[A-Za-z]\/Users(?:\/[^/]+)?$/.test(norm)
   );
 }
 
-export function assertSafeDirectory({ label, hostPath, daemonPath, rootsPrefix }) {
-  if (isUnsafeRoot(daemonPath, rootsPrefix)) {
-    throw new LauncherError(
-      `refusing to use the ${label} "${hostPath}": it maps to ${daemonPath}, which is a filesystem root, drive root, distro rootfs or shared home directory. Choose a dedicated directory (state: %USERPROFILE%\\.limes; config: %APPDATA%\\limes).`,
-    );
+export function assertSafeDirectory({ label, hostPath, daemonPath, distroPath = null, rootsPrefix }) {
+  for (const candidate of [daemonPath, hostPath, distroPath]) {
+    if (typeof candidate === "string" && candidate.startsWith("/") && isUnsafeRoot(candidate, rootsPrefix)) {
+      throw new LauncherError(
+        `refusing to use the ${label} "${hostPath}": it maps to ${daemonPath}, which is a filesystem root, drive root, distro rootfs or shared home directory. Choose a dedicated directory under your WSL home (state: /home/<you>/.limes, the default when --state-dir is omitted; config: %APPDATA%\\limes).`,
+      );
+    }
   }
 }
 

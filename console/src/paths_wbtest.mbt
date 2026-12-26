@@ -238,6 +238,57 @@ test "paths: Windows containment is case-insensitive" {
 }
 
 ///|
+async test "paths: unsafe Linux state homes are refused; normal ~/.limes is allowed" {
+  let alice = env_get(env_map([("HOME", "/home/alice")]))
+  let root_user = env_get(env_map([("HOME", "/root")]))
+  // The default layout keeps working.
+  @debug.assert_eq(
+    validate_state_home("/home/alice/.limes", alice, "/work", "linux") is Ok(_),
+    true,
+  )
+  @debug.assert_eq(
+    validate_state_home("/home/alice/.limes", alice, "/work", "windows")
+    is Ok(_),
+    true,
+  )
+  // $HOME itself is refused.
+  for home in ["/home/alice", "/home/alice/"] {
+    match validate_state_home(home, alice, "/work", "linux") {
+      Ok(_) => fail("HOME itself must be refused: " + home)
+      Err(error) => {
+        check(error.contains("unsafe"), error)
+        check(error.contains("HOME"), error)
+      }
+    }
+  }
+  // The filesystem root, /root and /tmp are refused unconditionally on Linux.
+  for pair in [("/", "filesystem root"), ("/root", "/root"), ("/tmp", "/tmp")] {
+    let (home, needle) = pair
+    match validate_state_home(home, alice, "/work", "linux") {
+      Ok(_) => fail("unsafe home must be refused: " + home)
+      Err(error) => {
+        check(error.contains("unsafe"), error)
+        check(error.contains(needle), error)
+        check(error.contains("~/.limes"), error)
+      }
+    }
+  }
+  // $HOME=/root with LIMES_HOME=/root names HOME (and /root is refused either way).
+  match validate_state_home("/root", root_user, "/work", "linux") {
+    Ok(_) => fail("/root must be refused")
+    Err(error) => {
+      check(error.contains("unsafe"), error)
+      check(error.contains("HOME"), error)
+    }
+  }
+  // A sibling directory under /tmp is not one of the refused directories.
+  @debug.assert_eq(
+    validate_state_home("/tmp/limes-state", alice, "/work", "linux") is Ok(_),
+    true,
+  )
+}
+
+///|
 test "paths: browser selection and LIMES_NO_BROWSER" {
   @debug.assert_eq(should_open_browser(false, None), true)
   @debug.assert_eq(should_open_browser(true, None), false)

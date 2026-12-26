@@ -145,6 +145,25 @@ socket for a single host, the Kubernetes API for a cluster. The host entry, imag
 toolhost wiring are the same shape in both. The legacy host-CLI launcher keeps its behaviour
 for tests and compatibility but is not documented as a way to deploy.
 
+## Update 2026-12-26: Windows/Kiri and macOS host entries
+
+The containerized console and socket launcher contract is unchanged; the host entries are now
+closed across platforms. Linux `limes-console start` branches rootless vs rootful Podman
+(`--userns=keep-id` only for rootless, also on the session gateway; rootful Podman rejects it),
+gives non-root Kiri the socket gid plus group `0`, labels/refuses foreign networks, escalates a
+stubborn bridge to SIGKILL while keeping its state file, and refuses `$HOME`/`/`/`/root`/`/tmp`
+as state home. `tools/limes-launcher` now covers **Windows/Kiri and macOS**: Windows `up`
+forwards the same env knobs as Linux `start` (plus `LIMES_LAUNCHER_USER`, fixed
+`LIMES_AUDIT_FILE` and `LIMES_LAUNCHER_SELINUX=off`), probes console + session images, defaults
+state to `<WSL home>/.limes` on ext4 and refuses DrvFs/unsafe roots, and stops the bridge before
+Docker on `down`; macOS uses a Node Unix-socket transport, a separate host engine socket vs
+VM daemon bind, a **named state volume** (`limes-console-state` → `/state`) so SQLite WAL stays
+on the VM filesystem, a host `~/.config/limes` config/secrets bind, `User: "0:0"` +
+`GroupAdd: ["0"]`, `LIMES_LAUNCHER_USER` sessions, env parity, `osascript` picker and `open`
+browser. Live Windows/Kiri/macOS runs remain unverified; see
+[tools/limes-launcher/README.md](../../tools/limes-launcher/README.md#macos-docker-desktop-orbstack-colima)
+and [docs/limitations.md](../limitations.md).
+
 ## Consequences
 
 - **One shape from laptop to K3s.** The same `limes-console:dev` image runs under

@@ -55,7 +55,7 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   assert.deepEqual(body.ExposedPorts, { "18991/tcp": {} });
 
   const env = body.Env;
-  assert.equal(env.length, 15);
+  assert.equal(env.length, 17);
   for (const expected of [
     "LIMES_HOME=/state",
     "LIMES_UI_DIST=/ui",
@@ -72,6 +72,8 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
     "LIMES_LAUNCHER_IMAGE=limes:dev",
     "LIMES_LAUNCHER_NETWORK=limes-console-net",
     "LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991",
+    "LIMES_AUDIT_FILE=/state/audit/usage.jsonl",
+    "LIMES_LAUNCHER_SELINUX=off",
   ]) {
     assert.ok(env.includes(expected), "missing env " + expected);
   }
@@ -81,11 +83,11 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   // The person label is optional; absent leaves the console's own `person` default.
   assert.equal(env.some((line) => line.startsWith("LIMES_PERSON_LABEL=")), false);
   assert.equal(env.filter((x) => x.includes(token)).length, 1, "token appears in exactly one env var");
-  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 15);
+  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 17);
   const withApi = buildCreateBody({ ...base, apiBase: "http://host.docker.internal:3425/v1", apiStyle: "openai" });
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_BASE=http://host.docker.internal:3425/v1"));
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_STYLE=openai"));
-  assert.equal(withApi.Env.length, 17);
+  assert.equal(withApi.Env.length, 19);
   const personalised = buildCreateBody({
     ...base,
     personLabel: "alice",
@@ -93,7 +95,7 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   });
   assert.ok(personalised.Env.includes("LIMES_PERSON_LABEL=alice"));
   assert.ok(personalised.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.2"));
-  assert.equal(personalised.Env.length, 16);
+  assert.equal(personalised.Env.length, 18);
   assert.throws(() => buildCreateBody({ ...base, socketGid: -1 }), /invalid Docker socket group id/);
   assert.throws(() => buildCreateBody({ ...base, personLabel: "   " }), /person label/);
   assert.throws(() => buildCreateBody({ ...base, toolhostImage: "" }), /toolhost image/);

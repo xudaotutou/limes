@@ -55,6 +55,20 @@ class FakeWslHost {
     this.calls.push(["mkdir", wslPath]);
     if (this.mkdirError) throw this.mkdirError;
   }
+
+  async run(distro, argv) {
+    this.calls.push(["run", distro, ...argv]);
+    if (argv[0] === "sh" && argv[1] === "-c" && String(argv[2]).includes("$HOME")) {
+      return { code: 0, stdout: Buffer.from("/home/tester"), stderr: Buffer.alloc(0) };
+    }
+    if (argv[0] === "chmod") return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  }
+
+  async probeSockets() {
+    this.calls.push(["probeSockets"]);
+    return { defaultDistro: "Ubuntu-20.04", socketDirs: ["Ubuntu-20.04"] };
+  }
 }
 
 test("runCli up: maps paths, passes the Host HOME, and prints URL + token", async (t) => {
@@ -64,7 +78,7 @@ test("runCli up: maps paths, passes the Host HOME, and prints URL + token", asyn
   const out = collector();
   const err = collector();
   const code = await runCli(
-    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config", "--port", "19010", "--restart", "on-failure:2"],
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config", "--port", "19010", "--restart", "on-failure:2"],
     {
       env: { LIMES_HOST_BRIDGE_PICKER: "sh ./picker.sh", LIMES_HOST_BRIDGE_MAX_FILES: "7" },
       homedir: "C:\\Users\\tester",
@@ -81,18 +95,18 @@ test("runCli up: maps paths, passes the Host HOME, and prints URL + token", asyn
   assert.equal(code, 0);
   // State, config and the console-owned secret store are created on the host side before
   // Docker binds them; no provider.key is checked or required (ADR 0035).
-  assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/mnt/e/limes-state"));
+  assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/home/tester/limes-state"));
   assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/mnt/e/limes-config"));
   assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/mnt/e/limes-config/secrets"));
   assert.equal(wsl.calls.some((call) => call[0] === "providerKeyStatus"), false);
   const body = fake.calls.find((call) => call.name === "createContainer").args[1];
-  assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=/mnt/e/limes-state"));
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=/mnt/wsl/kiri/roots/Ubuntu-20.04/home/tester/limes-state"));
   assert.ok(body.Env.includes("LIMES_LAUNCHER_PROVIDER_LEASE=1"));
   assert.ok(body.Env.includes("LIMES_CONSOLE_CONFIG_DIR=/config"));
   assert.ok(body.Env.includes("LIMES_CONSOLE_SECRETS_DIR=/config/secrets"));
   assert.ok(body.Env.includes("LIMES_TOOLHOST_IMAGE=limes-toolhost:dev"));
   assert.deepEqual(body.HostConfig.Binds, [
-    "/mnt/e/limes-state:/state:rw",
+    "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/tester/limes-state:/state:rw",
     "/mnt/e/limes-config:/config:ro",
     "/mnt/e/limes-config/secrets:/config/secrets:rw",
     "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
@@ -130,7 +144,7 @@ test("runCli up: creates state, config and config/secrets without requiring prov
   const out = collector();
   const err = collector();
   const code = await runCli(
-    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
     {
       env: {},
       homedir: "C:\\Users\\tester",
@@ -148,7 +162,7 @@ test("runCli up: creates state, config and config/secrets without requiring prov
   assert.equal(wsl.calls.some((call) => call[0] === "providerKeyStatus"), false);
   assert.deepEqual(
     wsl.calls.filter((call) => call[0] === "mkdir").map((call) => call[1]),
-    ["/mnt/e/limes-state", "/mnt/e/limes-config", "/mnt/e/limes-config/secrets"],
+    ["/home/tester/limes-state", "/mnt/e/limes-config", "/mnt/e/limes-config/secrets"],
   );
   const body = fake.calls.find((call) => call.name === "createContainer").args[1];
   assert.ok(body.Env.includes("LIMES_LAUNCHER_PROVIDER_LEASE=1"));
@@ -163,7 +177,7 @@ test("runCli up: forwards LIMES_PERSON_LABEL and LIMES_TOOLHOST_IMAGE from the h
   const fake = new FakeDocker();
   const bridge = makeFakeBridge(t);
   const code = await runCli(
-    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
     {
       env: {
         LIMES_PERSON_LABEL: "alice",
@@ -192,7 +206,7 @@ test("runCli up: a failed directory preflight and a state/config overlap are ref
   const bridge = makeFakeBridge(t);
   let err = collector();
   let code = await runCli(
-    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
     {
       env: {}, homedir: "C:\\Users\\tester", platform: "win32",
       wslHost: new FakeWslHost({ mkdirError: new Error("could not create directory /mnt/e/limes-config/secrets") }),
@@ -206,7 +220,7 @@ test("runCli up: a failed directory preflight and a state/config overlap are ref
 
   err = collector();
   code = await runCli(
-    ["up", "--state-dir", "E:\\limes", "--config-dir", "E:\\limes\\config"],
+    ["up", "--state-dir", "/home/tester/limes", "--config-dir", "/home/tester/limes/config"],
     {
       env: {}, homedir: "C:\\Users\\tester", platform: "win32",
       wslHost: new FakeWslHost(), docker: fake, bridge: bridgeDeps(bridge), out: collector(), err,
@@ -304,7 +318,7 @@ test("runCli up removes a stale owned limes-toolhost before creating the console
   const bridge = makeFakeBridge(t);
   const err = collector();
   const code = await runCli(
-    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
     {
       env: {}, homedir: "C:\\Users\\tester", platform: "win32",
       wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
@@ -386,7 +400,7 @@ test("runCli: usage errors and the non-Windows guard return exit 2 with a hint",
   err = collector();
   code = await runCli(["status"], { env: {}, homedir: "/home/x", platform: "linux", out: collector(), err });
   assert.equal(code, 2);
-  assert.match(err.text(), /targets Windows/);
+  assert.match(err.text(), /supports Windows .*macOS/);
 });
 
 test("the actual entrypoint runs --help with exit 0 and prints the usage", () => {
@@ -395,4 +409,173 @@ test("the actual entrypoint runs --help with exit 0 and prints the usage", () =>
   assert.match(result.stdout, /limes-launcher: run the Limes console on Windows/);
   assert.match(result.stdout, /--state-dir DIR/);
   assert.equal(result.stderr, "");
+});
+
+test("runCli up: forwards quota/retention/limits/tool envs, launcher user and fixed audit/selinux", async (t) => {
+  const wsl = new FakeWslHost();
+  const fake = new FakeDocker();
+  const bridge = makeFakeBridge(t);
+  const out = collector();
+  const err = collector();
+  const code = await runCli(
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
+    {
+      env: {
+        LIMES_MAX_SESSIONS_PER_OWNER: "4",
+        LIMES_MAX_SPEND_USD_PER_OWNER: "12.5",
+        LIMES_RETENTION_DAYS: "30",
+        LIMES_MAX_UPLOAD_BYTES: "1000",
+        LIMES_MAX_SESSION_SOURCE_BYTES: "2000",
+        LIMES_MAX_SOURCES: "8",
+        LIMES_MAX_ARTIFACT_BYTES: "3000",
+        LIMES_MAX_ARTIFACTS: "9",
+        LIMES_UPLOAD_TTL_SECONDS: "600",
+        LIMES_MAX_PREVIEW_BYTES: "4000",
+        LIMES_MAX_TREE_ENTRIES: "500",
+        LIMES_MAX_TREE_DEPTH: "12",
+        LIMES_TOOLHOST_URL: "http://toolhost:19876",
+        LIMES_TOOL_AUTO_GLOBAL: "1",
+        LIMES_TOOL_PROPOSALS: "0",
+        LIMES_LAUNCHER_USER: "0:0",
+        LIMES_AUDIT_FILE: "/tmp/host-controlled-ignored",
+      },
+      homedir: "C:\\Users\\tester",
+      platform: "win32",
+      wslHost: wsl,
+      docker: fake,
+      bridge: bridgeDeps(bridge),
+      token: TOKEN,
+      probeHealth: async () => ({ ok: true }),
+      out,
+      err,
+    },
+  );
+  assert.equal(code, 0, err.text());
+  const body = fake.calls.find((call) => call.name === "createContainer").args[1];
+  for (const line of [
+    "LIMES_MAX_SESSIONS_PER_OWNER=4",
+    "LIMES_MAX_SPEND_USD_PER_OWNER=12.5",
+    "LIMES_RETENTION_DAYS=30",
+    "LIMES_MAX_UPLOAD_BYTES=1000",
+    "LIMES_MAX_SESSION_SOURCE_BYTES=2000",
+    "LIMES_MAX_SOURCES=8",
+    "LIMES_MAX_ARTIFACT_BYTES=3000",
+    "LIMES_MAX_ARTIFACTS=9",
+    "LIMES_UPLOAD_TTL_SECONDS=600",
+    "LIMES_MAX_PREVIEW_BYTES=4000",
+    "LIMES_MAX_TREE_ENTRIES=500",
+    "LIMES_MAX_TREE_DEPTH=12",
+    "LIMES_TOOLHOST_URL=http://toolhost:19876",
+    "LIMES_TOOL_AUTO_GLOBAL=1",
+    "LIMES_TOOL_PROPOSALS=0",
+    "LIMES_LAUNCHER_USER=0:0",
+    "LIMES_AUDIT_FILE=/state/audit/usage.jsonl",
+    "LIMES_LAUNCHER_SELINUX=off",
+  ]) {
+    assert.ok(body.Env.includes(line), "missing env " + line);
+  }
+  assert.equal(body.Env.includes("LIMES_AUDIT_FILE=/tmp/host-controlled-ignored"), false);
+  // Untouched defaults (quota/limits omitted) stay omitted, matching Linux start.
+  const fake2 = new FakeDocker();
+  const code2 = await runCli(
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
+    {
+      env: {}, homedir: "C:\\Users\\tester", platform: "win32", wslHost: new FakeWslHost(),
+      docker: fake2, bridge: bridgeDeps(makeFakeBridge(t)), token: TOKEN,
+      probeHealth: async () => ({ ok: true }), out: collector(), err: collector(),
+    },
+  );
+  assert.equal(code2, 0);
+  const body2 = fake2.calls.find((call) => call.name === "createContainer").args[1];
+  assert.equal(body2.Env.some((line) => line.startsWith("LIMES_MAX_SOURCES=")), false);
+});
+
+test("runCli up: default Windows state dir is <WSL home>/.limes on ext4, never the Windows profile", async (t) => {
+  const wsl = new FakeWslHost();
+  const fake = new FakeDocker();
+  const bridge = makeFakeBridge(t);
+  const out = collector();
+  const err = collector();
+  const code = await runCli(["up"], {
+    env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+    wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
+    probeHealth: async () => ({ ok: true }), out, err,
+  });
+  assert.equal(code, 0, err.text());
+  assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/home/tester/.limes"));
+  const body = fake.calls.find((call) => call.name === "createContainer").args[1];
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=/mnt/wsl/kiri/roots/Ubuntu-20.04/home/tester/.limes"));
+  assert.deepEqual(body.HostConfig.Binds, [
+    "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/tester/.limes:/state:rw",
+    "/mnt/c/Users/tester/.config/limes:/config:ro",
+    "/mnt/c/Users/tester/.config/limes/secrets:/config/secrets:rw",
+    "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
+  ]);
+});
+
+test("runCli up: rejects a Windows-drive state dir (DrvFs/WAL) and unsafe WSL roots before Docker or bridge", async (t) => {
+  for (const [stateDir, pattern] of [
+    ["E:\\limes-state", /Windows drive \(DrvFs under Kiri\), which cannot host console\.db/],
+    ["/home/tester", /refusing to use the state directory .*shared home/],
+    ["/root", /refusing to use the state directory/],
+    ["/tmp", /refusing to use the state directory/],
+  ]) {
+    const wsl = new FakeWslHost();
+    const fake = new FakeDocker();
+    const bridge = makeFakeBridge(t);
+    const err = collector();
+    const code = await runCli(
+      ["up", "--state-dir", stateDir, "--config-dir", "E:\\limes-config"],
+      {
+        env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+        wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
+        probeHealth: async () => ({ ok: true }), out: collector(), err,
+      },
+    );
+    assert.equal(code, 2, stateDir + ": " + err.text());
+    assert.match(err.text(), pattern, stateDir);
+    assert.equal(fake.calls.length, 0);
+    assert.equal(bridge.calls.length, 0);
+  }
+});
+
+test("runCli up: secrets dir is chmod 0700 in WSL and state/config overlap is still refused", async (t) => {
+  const wsl = new FakeWslHost();
+  const fake = new FakeDocker();
+  const bridge = makeFakeBridge(t);
+  const err = collector();
+  const code = await runCli(
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
+    {
+      env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+      wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
+      probeHealth: async () => ({ ok: true }), out: collector(), err,
+    },
+  );
+  assert.equal(code, 0, err.text());
+  assert.ok(
+    wsl.calls.some((call) => call[0] === "run" && call[2] === "chmod" && call[3] === "700" && call[4] === "/mnt/e/limes-config/secrets"),
+    JSON.stringify(wsl.calls),
+  );
+  // chmod failure (e.g. DrvFs config) fails before Docker and names the ACL guidance.
+  const failing = new FakeWslHost();
+  failing.run = async (distro, argv) => {
+    failing.calls.push(["run", distro, ...argv]);
+    if (argv[0] === "chmod") return { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("chmod: operation not permitted") };
+    return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  };
+  const fake2 = new FakeDocker();
+  const err2 = collector();
+  const code2 = await runCli(
+    ["up", "--state-dir", "/home/tester/limes-state", "--config-dir", "E:\\limes-config"],
+    {
+      env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+      wslHost: failing, docker: fake2, bridge: bridgeDeps(makeFakeBridge(t)), token: TOKEN,
+      probeHealth: async () => ({ ok: true }), out: collector(), err: err2,
+    },
+  );
+  assert.equal(code2, 2);
+  assert.match(err2.text(), /could not set 0700 on the secrets directory/);
+  assert.match(err2.text(), /Windows ACLs/);
+  assert.equal(fake2.calls.length, 0);
 });

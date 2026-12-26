@@ -45,6 +45,14 @@ export const PICKER_FAILED_LINUX =
   "the folder picker failed to run; install zenity or kdialog, or set a working LIMES_HOST_BRIDGE_PICKER";
 export const PICKER_FAILED_WINDOWS =
   "the folder picker failed to run; set LIMES_HOST_BRIDGE_PICKER to a working picker command";
+export const PICKER_UNAVAILABLE_MACOS =
+  "no native folder picker available on this host (osascript could not be started; set LIMES_HOST_BRIDGE_PICKER)";
+export const PICKER_FAILED_MACOS =
+  "the folder picker failed to run; set LIMES_HOST_BRIDGE_PICKER to a working picker command";
+const PICKER_FAILED = (platform) =>
+  platform === "win32" ? PICKER_FAILED_WINDOWS : platform === "darwin" ? PICKER_FAILED_MACOS : PICKER_FAILED_LINUX;
+const PICKER_UNAVAILABLE = (platform) =>
+  platform === "win32" ? PICKER_UNAVAILABLE_WINDOWS : platform === "darwin" ? PICKER_UNAVAILABLE_MACOS : PICKER_UNAVAILABLE_LINUX;
 
 const SECRET_REASON = "secret pattern (never snapshotted)";
 const VCS_DIR_REASON = "skipped VCS/build directory";
@@ -551,6 +559,23 @@ export function buildWindowsPickerInvocation({ powershell = "powershell.exe" } =
   };
 }
 
+// macOS native folder picker: osascript's choose folder, returning a POSIX path. The
+// purpose comes from LIMES_HOST_BRIDGE_PURPOSE (set by the bridge for each picker call);
+// a cancel makes osascript exit non-zero, which runPicker treats as a cancellation.
+export const MACOS_PICKER_SCRIPT = [
+  'set p to system attribute "LIMES_HOST_BRIDGE_PURPOSE"',
+  'if p is "save" then',
+  '  set f to choose folder with prompt "Choose a destination folder for Limes files"',
+  "else",
+  '  set f to choose folder with prompt "Choose a folder to snapshot for Limes"',
+  "end if",
+  "return POSIX path of f",
+].join("\n");
+
+export function buildMacPickerInvocation({ osascript = "osascript" } = {}) {
+  return { command: osascript, args: ["-e", MACOS_PICKER_SCRIPT] };
+}
+
 // Turn a `--picker` / LIMES_HOST_BRIDGE_PICKER override, an injected function or an
 // explicit descriptor into the picker descriptor the bridge invokes.
 export function resolvePickerDescriptor({ picker = null, platform = process.platform } = {}) {
@@ -566,6 +591,7 @@ export function resolvePickerDescriptor({ picker = null, platform = process.plat
     return { type: "command", command: picker.trim() };
   }
   if (platform === "win32") return { type: "windows" };
+  if (platform === "darwin") return { type: "macos" };
   return {
     type: "auto",
     candidates: [
@@ -692,7 +718,7 @@ export async function runPicker(
     } catch {
       return {
         status: "unavailable",
-        message: platform === "win32" ? PICKER_FAILED_WINDOWS : PICKER_FAILED_LINUX,
+        message: PICKER_FAILED(platform),
       };
     }
   }
@@ -710,13 +736,13 @@ export async function runPicker(
     const result = await runSubprocess({ command, args, env: childEnv, timeoutMs, spawn, onSpawn });
     if (result.timedOut) return { status: "unavailable", message: "the folder picker timed out" };
     if (result.error) {
-      if (platform === "win32") {
+      if (platform === "win32" || platform === "darwin") {
         return {
           status: "unavailable",
-          message:
-            result.error.code === "ENOENT" ? PICKER_UNAVAILABLE_WINDOWS : PICKER_FAILED_WINDOWS,
+          message: result.error.code === "ENOENT" ? PICKER_UNAVAILABLE(platform) : PICKER_FAILED(platform),
         };
       }
+      // Linux command overrides historically report a failed picker for any spawn error.
       return { status: "unavailable", message: PICKER_FAILED_LINUX };
     }
     // A custom picker command follows the Linux rule: non-zero or empty output is a
@@ -724,6 +750,28 @@ export async function runPicker(
     if (result.code !== 0) return { status: "cancelled" };
     const line = firstLine(result.stdout);
     return line === "" ? { status: "cancelled" } : { status: "selected", path: line };
+  }
+
+  if (descriptor.type === "macos") {
+    const invocation = buildMacPickerInvocation(
+      descriptor.osascript ? { osascript: descriptor.osascript } : {},
+    );
+    const result = await runSubprocess({
+      command: invocation.command,
+      args: invocation.args,
+      env: childEnv,
+      timeoutMs,
+      spawn,
+      onSpawn,
+    });
+    if (result.timedOut) return { status: "unavailable", message: "the native folder picker timed out" };
+    if (result.error) return { status: "unavailable", message: PICKER_UNAVAILABLE_MACOS };
+    if (result.code === 0) {
+      const line = firstLine(result.stdout);
+      return line === "" ? { status: "cancelled" } : { status: "selected", path: line };
+    }
+    // osascript exits non-zero when the person cancels (-128); treat it as cancellation.
+    return { status: "cancelled" };
   }
 
   if (descriptor.type === "windows") {
@@ -772,10 +820,10 @@ export async function runPicker(
       // zenity/kdialog exit non-zero on cancel.
       return { status: "cancelled" };
     }
-    return { status: "unavailable", message: PICKER_UNAVAILABLE_LINUX };
+    return { status: "unavailable", message: PICKER_UNAVAILABLE(platform) };
   }
 
-  return { status: "unavailable", message: PICKER_UNAVAILABLE_LINUX };
+  return { status: "unavailable", message: PICKER_UNAVAILABLE(platform) };
 }
 
 // ---------------------------------------------------------------------------

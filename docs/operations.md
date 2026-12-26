@@ -21,7 +21,8 @@ a single host uses the **socket launcher**, Kubernetes the same `limes-console:d
 | host entry | commands | what it does |
 |---|---|---|
 | Linux (Docker / Podman / Kiri) | `limes-console setup`, `start [--detach]`, `down`, `bridge` | `setup` probes kiri → docker → podman, resolves the socket, checks/pulls the session and console images, checks the toolhost image (presence only), creates the config dir + `0700` `secrets/` store and writes `config.json` (no provider key); `start` creates/starts `limes-console` on `limes-console-net`, waits for health, prints URL + one-time token, opens the browser and blocks (or `--detach`), and starts the local host bridge (P2); the console itself starts the managed `limes-toolhost` container; `down` stops the recorded bridge, removes the owned console container and best-effort stops the owned `limes-toolhost` container |
-| Windows / Kiri | `node tools/limes-launcher/limes-launcher.mjs up`, `status`, `down`, `bridge` | same container through Kiri's WSL socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri`, mounting `<config>/secrets` rw at `/config/secrets` and forwarding `LIMES_PERSON_LABEL`/`LIMES_TOOLHOST_IMAGE`/lease env (no `provider.key` preflight; registries, skills and the managed toolhost are console-side); `up` replaces the owned container and rotates the token, starts the detached bridge child, and removes any stale owned `limes-toolhost`; `down` stops the bridge, removes the console container and best-effort removes the owned `limes-toolhost` (exact labels; foreign same-name containers untouched) |
+| Windows / Kiri | `node tools/limes-launcher/limes-launcher.mjs up`, `status`, `down`, `bridge` | same container through Kiri's WSL socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri`, mounting the state (default `<WSL home>/.limes`; DrvFs refused) and `<config>/secrets` rw at `/config/secrets`; forwards `LIMES_PERSON_LABEL`/`LIMES_TOOLHOST_IMAGE`/`LIMES_LAUNCHER_USER`, the quota/retention/file-limit/toolhost knobs, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl` and `LIMES_LAUNCHER_SELINUX=off` (no `provider.key` preflight; registries, skills and the managed toolhost are console-side); `up` probes console + session images, replaces the owned container and rotates the token, starts the detached bridge child, and removes any stale owned `limes-toolhost`; `down` stops the bridge (even when Kiri is down), removes the console container and best-effort removes the owned `limes-toolhost` (exact labels; foreign same-name containers untouched) |
+| macOS (Docker Desktop / OrbStack / Colima) | `node tools/limes-launcher/limes-launcher.mjs up`, `status`, `down`, `bridge` | same container with profile `docker`; console state is the named volume `limes-console-state` → `/state` (WAL on the VM filesystem), config/secrets are host binds under `~/.config/limes`, console runs as `0:0`, Node talks to the host engine socket and the container binds `--daemon-socket` (`/var/run/docker.sock`); same env forwarding as Windows/Kiri and the same bridge/cleanup; `up` opens the browser unless `--no-open`; Podman machine is unsupported |
 | Kubernetes | `deploy/console.yaml` / Kustomize overlays | `limes-console:dev` Deployment runs `serve` with `LIMES_LAUNCHER=k8s`; the console Service is the internal lease URL; **no host bridge** (`host_bridge: null`) |
 
 The host entry does not serve the console and does not touch session containers beyond what the console's launcher does. Keystones (flags, mounts,
@@ -30,14 +31,22 @@ config schema and troubleshooting are in [local-first](local-first.md)):
 - **Runtime and socket.** `LIMES_LAUNCHER_PROFILE=kiri|docker|podman` selects the profile; `LIMES_LAUNCHER_SOCKET` on the host and `/run/runtime.sock`
   in the container is the Engine API socket. Docker defaults to `/var/run/docker.sock`, Podman to `$XDG_RUNTIME_DIR/podman/podman.sock` (or
   `/run/podman/podman.sock`); Kiri on Linux needs an explicit `--socket`/`LIMES_CONSOLE_SOCKET` (Windows/Kiri is `limes-launcher`'s job).
+- **State home.** Linux `start` refuses `$HOME` itself, `/`, `/root` and `/tmp` as `LIMES_HOME` (the state home is mounted read-write at `/state`,
+  holds sessions and `console.db`, and must be a dedicated directory such as `~/.limes`); config/home overlap is refused separately.
 - **Network.** Console on `limes-console-net` as `limes-console`; every session's agent + gateway pair joins it; the gateway reaches the console at
-  `http://limes-console:18991` and the managed toolhost at `http://limes-toolhost:19876/mcp` (keep it on that private network).
+  `http://limes-console:18991` and the managed toolhost at `http://limes-toolhost:19876/mcp` (keep it on that private network). The network is created
+  with the label `limes/console-network=limes-launcher`; an existing same-named network with a missing or different label is foreign and refused
+  (naming the label), matching the Windows entry.
 - **Mounts and user.** State home `/state` rw, config dir (`config.json`, `git.token`) `/config` ro, `<config>/secrets` `/config/secrets` rw, socket
-  `/run/runtime.sock` ro. Root bootstrap runs the console as `0:0` and applies the root chown rules (session/ephemeral dirs to `LIMES_LAUNCHER_USER`,
-  audit dir + existing ledger to `1000:1000`); a non-root bootstrap runs as host uid:gid with the socket group, and Podman uses `--userns=keep-id`.
-  SELinux uses `auto|on|off`; `LIMES_LAUNCHER_USER` selects the agent uid (default `1000:1000`, `0:0` root). `LIMES_AUDIT_FILE` is fixed to
-  `/state/audit/usage.jsonl` inside the container; person label, quotas and retention (`LIMES_PERSON_LABEL`, `LIMES_MAX_SESSIONS_PER_OWNER`,
-  `LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`) are forwarded when set.
+  `/run/runtime.sock` ro. Root bootstrap (rootful Podman, Docker or Kiri) runs the console as `0:0` with no `--group-add` and no `--userns=keep-id`,
+  and applies the root chown rules (session/ephemeral dirs to `LIMES_LAUNCHER_USER`, audit dir + existing ledger to `1000:1000`); rootful Podman omits
+  keep-id because it rejects it. A non-root bootstrap runs the console as host uid:gid with no chown: Docker gets the socket's numeric group, Kiri gets
+  the socket's numeric group **and** group `0` (its bind-mounted socket appears `root:root` `0660`), and rootless Podman gets `--userns=keep-id` (no
+  `--group-add`). Session agents and gateways get `UsernsMode: keep-id` only on rootless Podman (agent keeps `User: LIMES_LAUNCHER_USER`; gateway keeps
+  the image default user); rootful Podman, Docker and Kiri omit it. Running the bootstrap non-root against a rootful Podman daemon is not auto-detected —
+  use the root bootstrap or explicit user/socket setup. SELinux uses `auto|on|off`; `LIMES_LAUNCHER_USER` selects the agent uid (default `1000:1000`,
+  `0:0` root). `LIMES_AUDIT_FILE` is fixed to `/state/audit/usage.jsonl` inside the container; person label, quotas and retention
+  (`LIMES_PERSON_LABEL`, `LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`) are forwarded when set.
 - **Soft stop.** Socket session `POST /api/sessions/{id}/stop` sends `POST /containers/<agent>/kill?signal=SIGUSR1`; PID 1 is `limes`, so the
   human-stop listener fires and the in-flight command's process group exits 130; `stop_command` is true. K8s stays **501** (delete the Pod); legacy
   host-CLI `local` keeps `host.pid` + `SIGUSR1`. API contract: [the console](../console/README.md); flags/mounts/config/troubleshooting:
@@ -64,15 +73,21 @@ The person flow (Open a folder… / Save to folder…, skip/secret rules, change
 - **Linux:** `limes-console start` (and `--detach`) mints a fresh token, launches `limes-console bridge` detached, waits up to 5 s for
   `<home>/host-bridge.json` and `/health`, and passes `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` into the console only when up. Foreground
   `start` stops the bridge it started on exit/SIGINT/SIGTERM; `--detach` leaves it for `down`; a previously recorded bridge is stopped before a new one
-  starts; `down` stops the recorded bridge (best-effort, even if the container is absent) and removes the state file; `down` SIGTERMs the recorded pid
-  without a pid-reuse check, so keep the state file in the state root. A bridge that fails to start only warns (`host_bridge: null`).
-- **Windows/Kiri:** `up` returns after `/api/health`, so the bridge is a detached child outliving `up` (internal `bridge` command, stdlib Node);
-  `down` stops the bridge **before** the container, even when the container or Kiri is unavailable; `status` is unchanged; a stale recorded bridge is
-  stopped and a bridge started for a rolled-back container start is stopped. A WSL-path `--state-dir` maps to
-  `\\wsl.localhost\<distro>\...\host-bridge.json` for the Node child. `up`/`down`/`status` are Windows-only; `bridge` is pure Node and cross-platform.
+  starts; `down` stops the recorded bridge (best-effort, even if the container is absent) before removing the console. Stopping sends SIGTERM, waits
+  briefly, then escalates to SIGKILL with a short wait. The state file is removed **only when the process is gone**: if it survives SIGKILL, `start`/`down`
+  keep `<home>/host-bridge.json` and print a warning naming the pid (a replacement bridge is not started over it; `down` still removes the container).
+  There is no pid-reuse check, so keep the state file in the state root. A bridge that fails to start only warns (`host_bridge: null`).
+- **Windows/Kiri and macOS:** `up` returns after `/api/health`, so the bridge is a detached child outliving `up` (internal `bridge` command, stdlib
+  Node); `down` stops the bridge **before** the container, even when the container, Kiri or the engine is unavailable; `status` is unchanged; a stale
+  recorded bridge is stopped and a bridge started for a rolled-back container start is stopped. A WSL-path `--state-dir` maps to
+  `\\wsl.localhost\<distro>\...\host-bridge.json` for the Node child; a WSL path without a distro is an error. On macOS the state file lives in the
+  host `--state-dir` (default `~/.limes`) and `up`/`down`/`status` run there with Docker Desktop/OrbStack/Colima; the default picker is `osascript`.
+  `up`/`down`/`status` run on Windows/Kiri and macOS; on Linux they are the native `limes-console` entry. `bridge` is pure Node and cross-platform.
 - **State file:** `<home>/host-bridge.json` (`0600`, written atomically by the host entry),
   `{"pid":<int>,"url":"http://127.0.0.1:<port>","origins":[...],"started_at":<sec>}`. It contains **no token**, no folder path and no grant. `down`
-  removes it; a dead bridge with a stale state file is cleaned up on the next `start`/`up`/`down`. It is process state, not session data.
+  removes it once the bridge process is gone; a dead bridge with a stale state file is cleaned up on the next `start`/`up`/`down`; a bridge that
+  survives SIGTERM and SIGKILL keeps the state file (with the warning above) so it can be inspected or stopped manually. It is process state, not
+  session data.
 - **`bridge` directly:** run it only for diagnosis/tests (`bridge` flags, token env and state file in [local-first](local-first.md#bridge)); `start`
   supplies the flags.
 
@@ -116,6 +131,7 @@ changed fact on read. Non-ASCII characters in a downloaded file's `Content-Dispo
 | `a folder picker is already open` (409) / `a directory` (409) / `refusing to write through a symlink` (400) | Finish or cancel the other picker dialog. A destination that is a directory, symlink or has a symlink/file parent is refused; fix the destination on the host. |
 | `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` startup error | Both or neither; loopback URL; 64 lower-case hex token. The error names the variable, never the value. Fix the env or unset both; `start`/`up` normally set them. |
 | `start` warns about the bridge and continues | The console runs with `host_bridge: null`; folder pick/save is off until the next `start`/`up`. Check the warning, the picker command and `<home>` write access. `setup` is unaffected. |
+| `the local host bridge (pid …) did not exit after SIGTERM and SIGKILL; keeping …/host-bridge.json` | The recorded bridge ignored SIGTERM and SIGKILL (or could not be signalled). Its state file is kept so the pid is not forgotten; stop that pid manually (or fix its permissions), then rerun `start`/`down`. `down` still removed the console container it could; no replacement bridge was started over the surviving one. |
 | Bridge is running but the page shows no Open a folder / Save to folder | Confirm `GET /api/host` reports both `files: true` and a `host_bridge` object (the controls need both), reload the page after `start`/`up`, and check the browser console for a CORS/Origin refusal (the bridge only allows the console origins `start`/`up` passed). |
 
 ## Where the session lives
@@ -628,7 +644,7 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 
 | variable(s) | what it changes | default |
 |---|---|---|
-| `LIMES_HOME` | where sessions live; the shipped manifests set `/state` | `~/.limes` (`%USERPROFILE%\.limes` on Windows) |
+| `LIMES_HOME` | where sessions live; the shipped manifests set `/state`; Linux `start` refuses `$HOME` itself, `/`, `/root` and `/tmp` as the state home | `~/.limes` (`%USERPROFILE%\.limes` on Windows) |
 | `LIMES_WORKDIR` | the directory commands run in | `.` |
 | `LIMES_AGENT_COMPONENT` | the component this run starts with | `build/components/limes-agent.component.wasm` |
 | `LIMES_AGENT_SHA256` | pin that component: different bytes refuse to start | unset (accept) |

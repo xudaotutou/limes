@@ -200,10 +200,21 @@ export async function upCommand(opts) {
     hostState,
     hostConfig,
     socketPath,
-    socketGid,
+    socketGid = null,
+    socketBindSource = null,
     network = DEFAULT_NETWORK,
     restart = CONSOLE_RESTART_DEFAULT,
     mcpInternalToken = newToken(),
+    profile = "kiri",
+    user = null,
+    groupAdd = null,
+    stateVolume = null,
+    auditFile = "/state/audit/usage.jsonl",
+    selinux = "off",
+    launcherUser = null,
+    extraEnv = [],
+    openBrowser = null,
+    noOpen = false,
     // P2 host bridge lifecycle. `bridgeStateFile` enables the bridge; when it is
     // absent (direct unit callers) no bridge is started and no bridge env is sent.
     bridgeStateFile = null,
@@ -230,8 +241,19 @@ export async function upCommand(opts) {
     const imageInfo = await docker.inspectImage(image);
     if (!imageInfo) {
       throw new LauncherError(
-        `image "${image}" is not present in Kiri's image store. Build it first (for example \`just console-image\` / \`limes-console:dev\`; the no-kubectl slim image is \`just console-image-kiri\` / \`limes-console-kiri:dev\`) or pass --image; this entry never pulls images.`,
+        `image "${image}" is not present in the container runtime's image store. Build it first (for example \`just console-image\` / \`limes-console:dev\`; the no-kubectl slim image is \`just console-image-kiri\` / \`limes-console-kiri:dev\`) or pass --image; this entry never pulls images.`,
       );
+    }
+    // Linux `start` probes both images before creating anything. Do the same here so a
+    // missing session image fails now instead of surfacing as the first session's launch
+    // error after a healthy console.
+    if (sessionImage !== image) {
+      const sessionInfo = await docker.inspectImage(sessionImage);
+      if (!sessionInfo) {
+        throw new LauncherError(
+          `session image "${sessionImage}" is not present in the container runtime's image store. Build it first (for example \`just image\` / \`limes:dev\`) or pass --session-image; this entry never pulls images.`,
+        );
+      }
     }
 
     await ensureNetwork(docker, network);
@@ -336,6 +358,15 @@ export async function upCommand(opts) {
       consoleName: name,
       hostBridgeUrl: bridgeStarted?.url ?? null,
       hostBridgeToken: bridgeStarted?.token ?? null,
+      profile,
+      user,
+      groupAdd,
+      stateVolume,
+      socketBindSource,
+      auditFile,
+      selinux,
+      launcherUser,
+      extraEnv,
     });
     const id = await docker.createContainer(name, body);
     err(`limes-launcher: created container ${name} (${shortId(id)})`);
@@ -372,7 +403,18 @@ export async function upCommand(opts) {
     out(`URL: http://127.0.0.1:${port}/`);
     out(`Token: ${token}`);
     out("The token is shown once and is not written to disk; paste it into the console page.");
-    return { id, token, port, url: `http://127.0.0.1:${port}/` };
+    const url = `http://127.0.0.1:${port}/`;
+    if (openBrowser && !noOpen) {
+      try {
+        const opened = await openBrowser(url);
+        if (opened && opened.ok === false) {
+          err(warningLine("could not open the browser", opened.error ?? "unknown error"));
+        }
+      } catch (error) {
+        err(warningLine("could not open the browser", error));
+      }
+    }
+    return { id, token, port, url };
   } catch (error) {
     // A failed console start rolls back the bridge started for this run; the
     // previous bridge (if any) was already stopped, so no bridge is left behind.

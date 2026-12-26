@@ -310,6 +310,15 @@ rollback deletes the session's sources and `file_sessions` row without touching 
   the DB.** Rejected: two sources drift. The DB is the only metadata store; legacy JSON is
   imported once and renamed `.imported`.
 
+## Update 2026-12-26: state roots on Windows/Kiri and macOS
+
+No schema or WAL-setting change. The host entries now enforce the local-FS requirement:
+Windows/Kiri defaults the state root to `<WSL home>/.limes` on ext4 and refuses a Windows-drive
+(DrvFs) state dir before creating anything; macOS keeps console state in the named Docker volume
+`limes-console-state` mounted at `/state` (never a host VirtioFS bind). Back up the volume (stop
+the console first) together with `<config>/secrets` and `git.token`. Live WAL-on-volume and
+WAL-on-WSL-ext4 runs remain unverified in this tree.
+
 ## Consequences and limits
 
 - **WAL requires a local POSIX filesystem.** The state root cannot be NFS/SMB/RWX, and the

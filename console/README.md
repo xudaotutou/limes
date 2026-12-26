@@ -43,7 +43,7 @@ Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests on main after v0.21.2: **486** (src 88, server 83, core 73, launcher 153, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
+Package tests on main after v0.21.2: **496** (src 98, server 83, core 73, launcher 153, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -98,12 +98,15 @@ errors: [docs/local-first.md](../docs/local-first.md); command contract: `consol
 - `limes-console start [--no-open] [--detach]` is the **host bootstrap**, not a server. It reads `config.json`,
   re-checks layout/runtime/socket/images (no fallback, no pull; ensures `<config>/secrets` is `0700`; no
   provider key is required or read), mints a fresh 32-byte token (64 lower-case hex, printed once, never
-  saved or in URL/argv/audit) and a fresh `LIMES_MCP_INTERNAL_TOKEN`, creates/reuses `limes-console-net`, and
+  saved or in URL/argv/audit) and a fresh `LIMES_MCP_INTERNAL_TOKEN`, creates/reuses `limes-console-net` (created
+  with label `limes/console-network=limes-launcher`; a same-named foreign network is refused), and
   starts `limes-console` with `--network limes-console-net --network-alias limes-console` and
-  `-p 127.0.0.1:<config port>:18991`. An owned container (labels `app.kubernetes.io/name=limes`,
-  `limes/console-role=console`, `limes/console-managed-by=limes-console`) is replaced; a same-named foreign
-  container is refused untouched. It runs as `--user 0:0` when root, else host `uid:gid` with the socket group
-  (`--group-add` on Docker/Kiri; Podman `--userns=keep-id`); SELinux `:z` comes from
+  `-p 127.0.0.1:<config port>:18991`. It refuses `$HOME` itself, `/`, `/root` and `/tmp` as the state home. An owned
+  container (labels `app.kubernetes.io/name=limes`, `limes/console-role=console`,
+  `limes/console-managed-by=limes-console`) is replaced; a same-named foreign container is refused untouched. It
+  runs as `--user 0:0` when root (no `--group-add`, no `--userns=keep-id`), else host `uid:gid`: Docker gets the
+  socket group, Kiri gets the socket group and group `0`, and rootless Podman gets `--userns=keep-id` (no group);
+  SELinux `:z` comes from
   `LIMES_LAUNCHER_SELINUX`; `LIMES_LAUNCHER_USER`, `LIMES_LAUNCHER_API_BASE` and `LIMES_LAUNCHER_API_STYLE` are
   forwarded. Mounts: state home → `/state` rw, config dir → `/config` ro, `<config>/secrets` →
   `/config/secrets` rw, socket → `/run/runtime.sock` ro. Environment adds `LIMES_LAUNCHER_PROVIDER_LEASE=1`,
@@ -121,7 +124,8 @@ errors: [docs/local-first.md](../docs/local-first.md); command contract: `consol
   `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`; the audit file is fixed to `/state/audit/usage.jsonl` (a
   host `LIMES_AUDIT_FILE` is ignored); `serve`/K8s honours its env's.
 - `limes-console down [--config-dir DIR]` reads `config.json`, stops the recorded bridge (best-effort, even
-  without the container) and removes its state file, stops/removes the owned console container, refuses a
+  without the container: SIGTERM, a short wait, then SIGKILL; its state file is removed only when the process
+  is gone, and kept with a warning if it survives), stops/removes the owned console container, refuses a
   foreign one, and treats an absent container as ok; then **best-effort stops/removes the owned
   `limes-toolhost` container** (only with matching toolhost labels; a foreign same-name container is never
   touched). Session containers and state are untouched. No Linux `status` subcommand; Windows/Kiri has one.
@@ -198,12 +202,13 @@ limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD
   `GET /grants/{id}/files?path=…`, `POST /grants/{id}/plan` (save only),
   `POST /grants/{id}/files?path=…&confirm=0|1` (save only); protocol:
   [ADR 0034 §2](../docs/adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1).
-- `start` stops any bridge recorded in `<home>/host-bridge.json`, mints the token, launches `bridge` as a
+- `start` stops any bridge recorded in `<home>/host-bridge.json` (SIGTERM, then SIGKILL; state kept and no
+  replacement started if the old process survives), mints the token, launches `bridge` as a
   detached child, waits up to 5 s for the state file and `/health`, and passes
   `LIMES_HOST_BRIDGE_URL`/`_TOKEN` only when healthy; failure warns and continues with `host_bridge: null`.
   Foreground `start` stops the bridge on exit; `--detach` leaves it for `down`. `down` stops the recorded
-  bridge (best-effort, even without the container) and removes the state file; session containers and state
-  are untouched. `setup`/`serve` are unchanged.
+  bridge (best-effort, even without the container) and removes the state file only when the process is gone
+  (kept with a warning if it survives SIGKILL); session containers and state are untouched. `setup`/`serve` are unchanged.
 - **No DB or audit work.** Grants live in bridge memory (max 64, oldest evicted; ids 32 hex; restart drops
   them); the bridge reads no `console.db`, writes no audit row and holds no console/provider token.
   the bridge adds no migration and no audit action (`console.db` is schema v6 since ADR 0036; v5 since ADR 0035; its 25
@@ -639,7 +644,8 @@ helper whose registry file is no longer a console input. See
 - **Home and config are separate.** Home is `$LIMES_HOME` else `~/.limes` (`%USERPROFILE%\.limes` on Windows);
   `config.json`, the console-owned `secrets/` store and optional `git.token` live in the platform config dir
   (outside the home; `secrets/` is mounted rw at `/config/secrets` into the console container only), so a
-  read-only home mount never exposes credentials.
+  read-only home mount never exposes credentials. Linux `start` also refuses `$HOME` itself, `/`, `/root`
+  and `/tmp` as the state home; the normal dedicated `~/.limes` default keeps working.
 - **Single-person auth**: `LIMES_CONSOLE_TOKEN` shared bearer; `LIMES_PERSON_LABEL` (default `person`;
   `LIMES_CONSOLE_TOKEN_USER` removed) labels owner/audit/ledger; constant-time compare. No per-user
   identities, roles, alternate modes or admin endpoints; owner is attribution and quota input, not access
@@ -663,8 +669,9 @@ helper whose registry file is no longer a console input. See
   ([ADR 0030](../docs/adr/0030-containerized-console-and-socket-launcher.md)).
 - **Launcher backends**: socket launcher (`LIMES_LAUNCHER=socket`, alias `kiri-socket`) speaks the Engine API
   over a Unix socket (`LIMES_LAUNCHER_PROFILE=kiri|docker|podman`); shared `limes-console-net`;
-  `LIMES_LAUNCHER_HOST_HOME` is the daemon-visible state root (only workspaces under it accepted); Podman
-  `keep-id`, SELinux `:z` profile-based; `k8s` creates Pods, `none` is read-only; legacy
+  `LIMES_LAUNCHER_HOST_HOME` is the daemon-visible state root (only workspaces under it accepted); rootless Podman
+  `keep-id` on the console and session agent + gateway (rootful Podman, Docker and Kiri omit it), SELinux `:z`
+  profile-based; `k8s` creates Pods, `none` is read-only; legacy
   `local`/`kiri`/`docker`/`podman` stay for compatibility/tests.
 - **Runtime profiles**: Kiri default, Docker fallback, Podman supported; all pass `--user <LIMES_LAUNCHER_USER>`
   (default `1000:1000`; verified on Kiri 0.3.3 with `1000:1000`/`0:0`); Kiri is root-equivalent and its agents
@@ -779,8 +786,8 @@ defined the contract. The MoonBit adapter owns current behaviour; golden transcr
   See [docs/limitations.md](../docs/limitations.md).
 - **Root-console ownership is Linux-only and assumes the image user.** Root bootstrap runs the console container
   as `0:0` and chowns writable dirs; a custom image whose gateway user is not `1000:1000` needs audit
-  ownership adjusted out of band. Non-root runs as host uid:gid with the socket group and never chowns, so its
-  uid (or Podman `keep-id`) must match what the container writes as.
+  ownership adjusted out of band. Non-root runs as host uid:gid with the socket group (Kiri also gets group `0`)
+  and never chowns, so its uid (or rootless Podman `keep-id`) must match what the container writes as.
 - **`setup`/`start` browser opening is untested on a desktop.** Path containment, secret-dir creation, config/
   secret permissions, token generation, container argv/env/mounts and browser command selection have tests; the
   recorded AlmaLinux 9 run used `--no-open`. K8s stays the env-driven `serve` path.
@@ -788,9 +795,10 @@ defined the contract. The MoonBit adapter owns current behaviour; golden transcr
   paths, `%APPDATA%`/`%USERPROFILE%`, browser and console-control branches are tested purely where possible;
   POSIX `0600`/`0700` modes are not enforced by the Windows branch.
 - **Credential/user mapping on rootless Podman (`keep-id`) and non-1000 hosts is not proven.** Agents run as
-  `LIMES_LAUNCHER_USER` (default `1000:1000`; Podman `--userns=keep-id`). Root bootstrap chowns
+  `LIMES_LAUNCHER_USER` (default `1000:1000`); rootless Podman adds `--userns=keep-id` to the console, agent and
+  gateway, while rootful Podman (root bootstrap) omits it. Root bootstrap (including rootful Podman) chowns
   session/ephemeral/audit dirs; non-root does not, so home, session and human mounts must agree with the
-  mapped uid. AlmaLinux 9 Kiri used user 1000; a non-1000 host user, Podman `keep-id` and the Linux
+  mapped uid. AlmaLinux 9 Kiri used user 1000; a non-1000 host user, rootless Podman `keep-id` and the Linux
   bootstrap's root/non-root paths are unit-tested, not live-verified.
 - **The black-box contract harness runs in golden mode.** 43 cases with fake runtimes compare the MoonBit binary
   against `console/tests/golden/`; CI and release run it alongside the loopback smoke, but neither is in

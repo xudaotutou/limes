@@ -136,6 +136,17 @@ accepts a path from the browser:
 - **Bundling a zip or reusing Git for local folders** — snapshot is a plain file tree under
   the existing upload API; Git remains console-side for repositories.
 
+## Update 2026-12-26: macOS and picker parity
+
+The bridge protocol and state-file contract are unchanged. `tools/limes-launcher` now also runs
+on macOS: the bridge is a detached Node child, `down` stops it before Docker even when the engine
+is unreachable, and `--state-dir` (default `~/.limes`) is the host bridge-state directory (the
+console state is a Docker volume). The default macOS picker is `osascript` (`choose folder`,
+purpose-aware, cancel = non-zero exit); PowerShell remains the Windows default and
+zenity/kdialog the generic Linux default; `--picker`/`LIMES_HOST_BRIDGE_PICKER` still win
+everywhere. A WSL bridge-state path without a distro is now an error rather than a silent
+`default` mapping.
+
 ## Consequences
 
 - P2 adds a second long-lived local process (`limes-console bridge` / Node bridge child)

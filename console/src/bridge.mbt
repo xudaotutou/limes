@@ -68,6 +68,11 @@ pub let bridge_ready_timeout_ms : Int32 = 5000
 pub let bridge_stop_wait_ms : Int32 = 2000
 
 ///|
+/// How long the bridge stop waits after SIGKILL before giving up and keeping the state
+/// file (the process is then reported as stubborn and left for the operator).
+let bridge_kill_wait_ms : Int32 = 500
+
+///|
 extern "C" fn limes_console_process_id() -> Int32 = "limes_console_process_id"
 
 ///|
@@ -2679,60 +2684,152 @@ pub async fn probe_bridge_health(url : String) -> Bool {
 }
 
 ///|
-/// Stop one bridge pid (SIGTERM, wait briefly for it to exit, remove the state
-/// file). Best effort: a dead pid, a failed kill, or a missing state file are all
-/// fine; this never fails `down` or a foreground `start` exit.
-async fn stop_bridge_pid(
-  state_file : String,
+/// Send one best-effort signal to `pid`; a dead pid or a failed kill is not an error here,
+/// the caller checks liveness with `kill -0`.
+async fn bridge_signal_pid(
   pid : Int32,
+  signal : String,
   runner : ProgramRunner,
-  wait_ms~ : Int32 = bridge_stop_wait_ms,
 ) -> Unit {
-  if pid <= 0 || pid == limes_console_process_id().to_int() {
-    bridge_remove_quietly(state_file)
-    return
-  }
   match
     runner(
       "kill",
-      ["-TERM", pid.to_string()],
+      [signal, pid.to_string()],
       @launcher.filtered_env(),
       Some(3000),
     ) {
     _ => ()
   }
-  let deadline = @env.now() + wait_ms.to_uint64()
-  let mut alive = true
-  while alive && @env.now() < deadline {
-    alive = match
-      runner(
-        "kill",
-        ["-0", pid.to_string()],
-        @launcher.filtered_env(),
-        Some(2000),
-      ) {
-      Ok(output) => output.exit_code == 0
-      Err(_) => false
-    }
-    if alive {
-      @async.sleep(25)
-    }
-  }
-  bridge_remove_quietly(state_file)
 }
 
 ///|
-/// Stop the bridge recorded in `state_file`, if any, and remove the state file.
-/// A stale or malformed state file is removed without killing anything.
+/// Whether `pid` still exists according to `kill -0`. A failed runner call is treated as
+/// gone, matching the previous best-effort behavior.
+async fn bridge_pid_alive(pid : Int32, runner : ProgramRunner) -> Bool {
+  match
+    runner(
+      "kill",
+      ["-0", pid.to_string()],
+      @launcher.filtered_env(),
+      Some(2000),
+    ) {
+    Ok(output) => output.exit_code == 0
+    Err(_) => false
+  }
+}
+
+///|
+/// Poll `kill -0` until the pid is gone or `wait_ms` elapses; true when it is gone.
+async fn bridge_wait_pid_gone(
+  pid : Int32,
+  runner : ProgramRunner,
+  wait_ms : Int32,
+) -> Bool {
+  let deadline = @env.now() +
+    (if wait_ms > 0 { wait_ms.to_uint64() } else { 0UL })
+  // Always check once, even with a zero wait, so a process that exited immediately after
+  // the signal is not needlessly escalated.
+  let mut alive = bridge_pid_alive(pid, runner)
+  while alive && @env.now() < deadline {
+    @async.sleep(25)
+    alive = bridge_pid_alive(pid, runner)
+  }
+  !alive
+}
+
+///|
+/// Stop one bridge pid: SIGTERM, wait briefly, then escalate to SIGKILL and wait briefly
+/// again. `host-bridge.json` is removed only once the process is gone (or the recorded pid
+/// is unusable). If it survives SIGKILL the state file is kept and a warning is printed so
+/// the operator can stop it manually; returns whether the state was cleared. A dead pid, a
+/// failed kill or a missing state file are otherwise fine and never fail `down` or a
+/// foreground `start` exit.
+async fn stop_bridge_pid_result(
+  state_file : String,
+  pid : Int32,
+  runner : ProgramRunner,
+  wait_ms~ : Int32 = bridge_stop_wait_ms,
+  kill_wait_ms~ : Int32 = bridge_kill_wait_ms,
+) -> Bool {
+  if pid <= 0 || pid == limes_console_process_id().to_int() {
+    bridge_remove_quietly(state_file)
+    return true
+  }
+  bridge_signal_pid(pid, "-TERM", runner)
+  if bridge_wait_pid_gone(pid, runner, wait_ms) {
+    bridge_remove_quietly(state_file)
+    return true
+  }
+  bridge_signal_pid(pid, "-KILL", runner)
+  if bridge_wait_pid_gone(pid, runner, kill_wait_ms) {
+    bridge_remove_quietly(state_file)
+    return true
+  }
+  print_err_line(
+    "limes-console: warning: the local host bridge (pid \{pid}) did not exit after SIGTERM and SIGKILL; keeping \{state_file} so the process can be inspected or stopped manually",
+  ) catch {
+    _ => ()
+  }
+  false
+}
+
+///|
+/// Stop one bridge pid (best effort, Unit-returning wrapper around the result form).
+async fn stop_bridge_pid(
+  state_file : String,
+  pid : Int32,
+  runner : ProgramRunner,
+  wait_ms~ : Int32 = bridge_stop_wait_ms,
+  kill_wait_ms~ : Int32 = bridge_kill_wait_ms,
+) -> Unit {
+  let _ = stop_bridge_pid_result(
+    state_file,
+    pid,
+    runner,
+    wait_ms~,
+    kill_wait_ms~,
+  )
+}
+
+///|
+/// The boolean-returning core of `stop_bridge_at`: true when the bridge is gone (or there
+/// was no usable state file, which is removed), false when the recorded process survived
+/// SIGKILL and the state file was kept.
+async fn stop_bridge_at_result(
+  state_file : String,
+  runner : ProgramRunner,
+  wait_ms~ : Int32 = bridge_stop_wait_ms,
+  kill_wait_ms~ : Int32 = bridge_kill_wait_ms,
+) -> Bool {
+  match read_bridge_state(state_file) {
+    Ok(Some(state)) =>
+      stop_bridge_pid_result(
+        state_file,
+        state.pid,
+        runner,
+        wait_ms~,
+        kill_wait_ms~,
+      )
+    _ => {
+      bridge_remove_quietly(state_file)
+      true
+    }
+  }
+}
+
+///|
+/// Stop the bridge recorded in `state_file`, if any, and remove the state file when the
+/// process is gone. SIGTERM is escalated to SIGKILL after `wait_ms`; if the process
+/// survives SIGKILL its state file is kept and a warning is printed. A stale or malformed
+/// state file is removed without killing anything. Best effort: this never fails `down`
+/// or a foreground `start` exit.
 pub async fn stop_bridge_at(
   state_file : String,
   runner : ProgramRunner,
   wait_ms~ : Int32 = bridge_stop_wait_ms,
+  kill_wait_ms~ : Int32 = bridge_kill_wait_ms,
 ) -> Unit {
-  match read_bridge_state(state_file) {
-    Ok(Some(state)) => stop_bridge_pid(state_file, state.pid, runner, wait_ms~)
-    _ => bridge_remove_quietly(state_file)
-  }
+  let _ = stop_bridge_at_result(state_file, runner, wait_ms~, kill_wait_ms~)
 }
 
 ///|
@@ -2749,7 +2846,15 @@ pub async fn start_bridge_with(
   timeout_ms~ : Int32 = bridge_ready_timeout_ms,
   poll_ms~ : Int32 = 50,
 ) -> Result[BridgeRunning, String] {
-  stop_bridge_at(plan.state_file, runner)
+  // Stop any bridge recorded in the state file first (replacement). If that process
+  // survives SIGKILL the state file is kept; do not spawn a second bridge over it.
+  match stop_bridge_at_result(plan.state_file, runner) {
+    true => ()
+    false =>
+      return Err(
+        "could not stop the previous local host bridge recorded in \{plan.state_file}; its state file was kept and no new bridge was started",
+      )
+  }
   let pid = match spawner(executable, plan.args, plan.env) {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -2912,10 +3017,16 @@ pub async fn down_all_with(
   runner : ProgramRunner,
   killer : ProgramRunner,
   bridge_wait_ms~ : Int32 = bridge_stop_wait_ms,
+  bridge_kill_wait_ms~ : Int32 = bridge_kill_wait_ms,
 ) -> Result[DownOutcome, String] {
   let home = bridge_home(cwd, get, platform)
   let state_file = @core.join_path(home, bridge_state_file_name)
-  stop_bridge_at(state_file, killer, wait_ms=bridge_wait_ms)
+  stop_bridge_at(
+    state_file,
+    killer,
+    wait_ms=bridge_wait_ms,
+    kill_wait_ms=bridge_kill_wait_ms,
+  )
   down_with(options, get, cwd, platform, runner)
 }
 

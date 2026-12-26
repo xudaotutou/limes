@@ -53,12 +53,13 @@ Audit view, managed-toolhost idempotency state and narrow concurrency/real-runti
 still open.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
-  and the console registries person-managed in v0.21.0, the next main track is the
+  and the console registries person-managed in v0.21.0 and the local-first entry closed for
+Linux, Windows/Kiri and macOS, the next main track is the
   security/evidence stack: egress control (item 6), tamper-evident evidence (item 5), a
   gateway spend ceiling (item 3) and short-lived credentials (item 4) — the precondition for
   letting capabilities, including proposed tools, grow. Playwright (item 8), a first-party DB
-  inspect/backup/prune CLI and the remaining Windows/Kiri parity gaps are smaller items
-  tracked beside them.
+  inspect/backup/prune CLI and the remaining live Windows/Kiri/macOS runtime evidence are
+  smaller items tracked beside them.
 - **K8s follow-up from v0.21.0 — a later ADR, not part of the security track.** Move the
   console-managed `limes-toolhost` lifecycle and skill delivery onto Kubernetes. The
   secret-store wiring landed post-v0.21.2 (`limes-console-secrets` PVC at `/config/secrets`,
@@ -106,8 +107,8 @@ next file-related work after security/evidence.
 **v0.21.0 is no longer pending.** Person-managed providers/MCP/skills/secrets and the
 console-managed local toolhost shipped; the remaining gaps are explicit rather than deferred
 silently: K8s toolhost lifecycle/skill delivery (above; the K8s secret store/lease wiring landed
-post-v0.21.2), automatic MCP discovery, OAuth refresh-token custody, and Windows/Kiri forwarding
-of quotas/retention/file limits
+post-v0.21.2), automatic MCP discovery and OAuth refresh-token custody; Windows/Kiri env
+forwarding and the macOS entry landed in the local-first closure pass
 ([limitations](limitations.md)).
 
 The **local sandbox** (item 2) remains the active runtime track, the security stack of
@@ -613,7 +614,7 @@ detail in
   mounted read-only and `--tools-dir`; K8s: optional
   [`deploy/toolhost-k8s.example.yaml`](../deploy/toolhost-k8s.example.yaml) mounting the console
   state PVC read-only (single-node Phase 1); `start` forwards `LIMES_TOOLHOST_URL`,
-  `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` (the Windows `up` gap is documented).
+  `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` (Windows `up` now forwards the same set).
   Totals, console/UI breakdown and tool-loop/deploy evidence:
   [release notes](releases/v0.19.0.md#verification); aggregate counts: README and
   [verification](verification.md).
@@ -848,9 +849,10 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   action/person, never a secret value.
 - **Cross-platform parity.** Linux `start` and Windows/Kiri `up` no longer mount
   registry/secrets or check `provider.key`; both mount `<config>/secrets` rw into the console
-  only and forward `LIMES_PERSON_LABEL`/`LIMES_TOOLHOST_IMAGE` (Windows still does not forward
-  quotas/retention/file limits — [kiri-local](kiri-local.md)). The managed toolhost and skills
-  are console-side on both.
+  only and forward `LIMES_PERSON_LABEL`/`LIMES_TOOLHOST_IMAGE` (the later local-first closure
+  pass added quotas/retention/file limits/toolhost knobs, `LIMES_LAUNCHER_USER`, fixed audit
+  path and `SELINUX=off`; [kiri-local](kiri-local.md)). The managed toolhost and skills are
+  console-side on both.
 - **Limits this iteration.** No v4 file-registry migration, no multi-user/RBAC, no secret
   reveal/history, no MCP server discovery, no OAuth refresh-token custody, no K8s toolhost/
   skills management, no prompt injection or auto-selection of skills. See
@@ -934,6 +936,18 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
   checked) fix real-diff Save-to-folder candidates; `limes watch` no longer loses the tail when
   timeline `seq` renumbers; K8s pre-creates `workspaces/<session>` for plain state-PVC sessions; Kiri deploy
   pins the init container image; skill delete-while-editing and a skill named `import` are fixed.
+- **Local-first platform closure (Windows/Kiri + macOS + Linux).** Windows/Kiri `up` forwards
+  the full console env set, pro-by-default checks both console and session images, defaults
+  state to `<WSL home>/.limes`, refuses DrvFs state and unsafe WSL roots, `chmod 700`s WSL
+  secrets, stops a bridge before Docker on `down` (even when Kiri is down/default-state) and
+  maps WSL bridge state without a silent `default` distro; Linux `start` now branches rootless
+  vs rootful Podman (keep-id only rootless, gateway gets keep-id too), gives non-root Kiri
+  group `0`, labels/refuses foreign networks, escalates stubborn bridges to SIGKILL and refuses
+  `$HOME`/`/`/`/root`/`/tmp` as state. **macOS** gains a Node host entry on Docker
+  Desktop/OrbStack/Colima: Unix-socket transport, VM-side daemon bind + host socket split,
+  named state volume (`limes-console-state`) for WAL, root console + `LIMES_LAUNCHER_USER`
+  sessions, host config/secrets, `osascript` picker and browser open, env parity, `down`
+  bridge-before-Docker. Live Windows/Kiri/macOS runs remain unverified.
 - **Still open from the audit:** console-launched sessions run only the minimal root loop and
   cannot select harnesses, sub-agents or sandbox settings; providers have no default model;
   stable timeline ids (both clients reconcile by content today); managed-toolhost durable

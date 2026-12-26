@@ -64,7 +64,8 @@ fn env_pairs_in_argv(args : Array[String]) -> Array[String] {
 fn run_spec(
   profile : @launcher.RuntimeProfile,
   user : String,
-  group_add : String?,
+  group_add : Array[String],
+  userns_keep_id : Bool,
   selinux : Bool,
   secrets_dir : String?,
 ) -> ConsoleRunSpec {
@@ -92,7 +93,7 @@ fn run_spec(
     port: 18991,
     user,
     group_add,
-    userns_keep_id: profile is @launcher.RuntimeProfile::Podman,
+    userns_keep_id,
     selinux,
     home: "/host/state",
     config_dir: "/host/config",
@@ -197,7 +198,8 @@ test "bootstrap: run argv carries labels, network/alias, port, user, mounts and 
   let spec = run_spec(
     @launcher.RuntimeProfile::Docker,
     "0:0",
-    None,
+    [],
+    false,
     false,
     Some("/host/config/secrets"),
   )
@@ -292,29 +294,66 @@ test "bootstrap: run argv carries labels, network/alias, port, user, mounts and 
 }
 
 ///|
-test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no group" {
+fn group_add_args(args : Array[String]) -> Array[String] {
+  let groups : Array[String] = []
+  for i in 0..<(args.length() - 1) {
+    if args[i] == "--group-add" {
+      groups.push(args[i + 1])
+    }
+  }
+  groups
+}
+
+///|
+test "bootstrap: non-root docker gets the socket group; kiri also gets group 0; rootless podman gets keep-id" {
   let docker_spec = run_spec(
     @launcher.RuntimeProfile::Docker,
     "1001:1002",
-    Some("998"),
+    ["998"],
+    false,
     false,
     None,
   )
   let docker_args = console_run_argv(docker_spec)
   @debug.assert_eq(arg_after(docker_args, "--user"), Some("1001:1002"))
-  @debug.assert_eq(arg_after(docker_args, "--group-add"), Some("998"))
+  @debug.assert_eq(group_add_args(docker_args), ["998"])
   check(!has_arg(docker_args, "--userns=keep-id"), "docker no keep-id")
   @debug.assert_eq(mount_args(docker_args).length(), 3)
 
+  // Kiri's bind-mounted socket appears root:root 0660, so the non-root console needs both
+  // the host socket group and group 0.
+  let kiri_spec = run_spec(
+    @launcher.RuntimeProfile::Kiri,
+    "1001:1002",
+    ["998", "0"],
+    false,
+    false,
+    None,
+  )
+  let kiri_args = console_run_argv(kiri_spec)
+  @debug.assert_eq(group_add_args(kiri_args), ["998", "0"])
+  check(!has_arg(kiri_args, "--userns=keep-id"), "kiri no keep-id")
+  // A socket group of 0 collapses to one --group-add 0.
+  @debug.assert_eq(
+    console_supplementary_groups(@launcher.RuntimeProfile::Kiri, "0"),
+    ["0"],
+  )
+  @debug.assert_eq(
+    console_supplementary_groups(@launcher.RuntimeProfile::Docker, "998"),
+    ["998"],
+  )
+
+  // Rootless Podman maps the user with keep-id and adds no supplementary groups.
   let podman_spec = run_spec(
     @launcher.RuntimeProfile::Podman,
     "1001:1002",
-    None,
+    [],
+    true,
     true,
     None,
   )
   let podman_args = console_run_argv(podman_spec)
-  check(has_arg(podman_args, "--userns=keep-id"), "podman keep-id")
+  check(has_arg(podman_args, "--userns=keep-id"), "rootless podman keep-id")
   check(!has_arg(podman_args, "--group-add"), "podman no group-add")
   // SELinux :z goes on state/config mounts, not the socket.
   let mounts = mount_args(podman_args)
@@ -328,7 +367,8 @@ test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no gr
   let secrets_spec = run_spec(
     @launcher.RuntimeProfile::Podman,
     "1001:1002",
-    None,
+    [],
+    true,
     true,
     Some("/host/config/secrets"),
   )
@@ -340,6 +380,19 @@ test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no gr
   check(
     secrets_mounts.contains("/run/docker.sock:/run/runtime.sock:ro"),
     secrets_mounts.join(" "),
+  )
+  // Rootful Podman (root bootstrap) never emits keep-id.
+  let rootful_spec = run_spec(
+    @launcher.RuntimeProfile::Podman,
+    "0:0",
+    [],
+    false,
+    false,
+    None,
+  )
+  check(
+    !has_arg(console_run_argv(rootful_spec), "--userns=keep-id"),
+    "rootful podman no keep-id",
   )
 }
 
@@ -615,6 +668,9 @@ struct FakeRuntimeState {
   mut post_exit : Int32
   mut logs_body : String
   mut network_exists : Bool
+  /// The JSON `network inspect` returns when `network_exists` is true. Empty means the
+  /// network carries the expected `limes/console-network=limes-launcher` label.
+  mut network_inspect_body : String
 }
 
 ///|
@@ -627,7 +683,35 @@ fn FakeRuntimeState::new() -> FakeRuntimeState {
     post_exit: 0,
     logs_body: "",
     network_exists: false,
+    network_inspect_body: "",
   }
+}
+
+///|
+/// A `network inspect` JSON body (Docker shape: an array with one network object) with
+/// the given labels; `None` means a network object with no `Labels` field.
+#cfg(not(platform="windows"))
+fn network_inspect_body(labels : Map[String, String]?) -> String {
+  let object : Map[String, @json.Json] = {
+    "Name": @json.Json::string("limes-console-net"),
+  }
+  match labels {
+    Some(map) => {
+      let json_labels : Map[String, @json.Json] = Map([])
+      for key, value in map {
+        json_labels.set(key, @json.Json::string(value))
+      }
+      object["Labels"] = @json.Json::object(json_labels)
+    }
+    None => ()
+  }
+  @json.Json::array([@json.Json::object(object)]).stringify()
+}
+
+///|
+#cfg(not(platform="windows"))
+fn owned_network_labels() -> Map[String, String] {
+  Map([("limes/console-network", "limes-launcher")])
 }
 
 ///|
@@ -683,9 +767,14 @@ fn fake_runtime(
       "network" =>
         if sub == "inspect" {
           if state.network_exists {
+            let body = if state.network_inspect_body.length() > 0 {
+              state.network_inspect_body
+            } else {
+              network_inspect_body(Some(owned_network_labels()))
+            }
             Ok(@launcher.CommandOutput::{
               exit_code: 0,
-              stdout: "[]\n",
+              stdout: body,
               stderr: "",
             })
           } else {
@@ -808,7 +897,7 @@ async test "start preflight: old config derives the socket, preflights images, m
   @debug.assert_eq(prepared.run_spec.socket, resolved_console_socket(root))
   // Root bootstrap: console user 0:0, sessions default LIMES_LAUNCHER_USER 1000:1000.
   @debug.assert_eq(prepared.run_spec.user, "0:0")
-  @debug.assert_eq(prepared.run_spec.group_add, None)
+  @debug.assert_eq(prepared.run_spec.group_add, [])
   @debug.assert_eq(prepared.run_spec.userns_keep_id, false)
   let env_map = env_map_of(prepared.env)
   @debug.assert_eq(env_map.get("LIMES_HOME"), Some("/state"))
@@ -1094,7 +1183,7 @@ async test "start preflight: non-root docker user, socket group and LIMES_LAUNCH
   }
   let prepared = prepared_docker(root, identity, [])
   @debug.assert_eq(prepared.run_spec.user, "1001:1002")
-  @debug.assert_eq(prepared.run_spec.group_add, Some("998"))
+  @debug.assert_eq(prepared.run_spec.group_add, ["998"])
   let env_map = env_map_of(prepared.env)
   @debug.assert_eq(env_map.get("LIMES_LAUNCHER_USER"), Some("1001:1002"))
   let args = console_run_argv(prepared.run_spec)
@@ -1198,7 +1287,7 @@ async test "start preflight: socket gid is read with stat when non-root docker h
       empty_start_prepared()
     }
   }
-  @debug.assert_eq(prepared.run_spec.group_add, Some("777"))
+  @debug.assert_eq(prepared.run_spec.group_add, ["777"])
   @debug.assert_eq(calls.length(), 1)
   check(calls[0].contains("stat -c %g"), calls[0])
   @fs.remove(root, recursive=true, allow_missing=true)
@@ -1242,6 +1331,237 @@ async test "start preflight: socket gid is read with stat when non-root docker h
 
 ///|
 #cfg(not(platform="windows"))
+async test "start preflight: non-root kiri gets the socket group and group 0; root kiri gets none" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-kiri-groups-")
+  install_fake(root, "kiri")
+  fake_mark(root, "kiri", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Kiri,
+    Some(resolved_console_socket(root)),
+  )
+  let identity = ConsoleIdentity::{
+    uid: "2001",
+    gid: "2002",
+    socket_gid: Some("998"),
+  }
+  let prepared = match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity~,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  @debug.assert_eq(prepared.run_spec.user, "2001:2002")
+  @debug.assert_eq(prepared.run_spec.group_add, ["998", "0"])
+  @debug.assert_eq(prepared.run_spec.userns_keep_id, false)
+  @debug.assert_eq(
+    env_map_of(prepared.env).get("LIMES_LAUNCHER_USER"),
+    Some("2001:2002"),
+  )
+  let args = console_run_argv(prepared.run_spec)
+  @debug.assert_eq(group_add_args(args), ["998", "0"])
+  check(!has_arg(args, "--userns=keep-id"), "kiri no keep-id")
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // A root bootstrap on Kiri needs no supplementary groups.
+  let root2 = @fs.tmpdir(prefix="limes-cli-start-kiri-root-")
+  install_fake(root2, "kiri")
+  fake_mark(root2, "kiri", "has-image")
+  let _ = create_socket_placeholder(root2)
+  let env2 = write_start_fixture(
+    root2,
+    @launcher.RuntimeProfile::Kiri,
+    Some(resolved_console_socket(root2)),
+  )
+  let prepared2 = match
+    prepare_start_with(
+      start_options(root2),
+      env_get(env2),
+      root2,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  @debug.assert_eq(prepared2.run_spec.userns_keep_id, false)
+  @debug.assert_eq(prepared2.run_spec.group_add, [])
+  @fs.remove(root2, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: rootful podman omits keep-id and uses the root console user" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-podman-rootful-")
+  install_fake(root, "podman")
+  fake_mark(root, "podman", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Podman,
+    Some(resolved_console_socket(root)),
+  )
+  let prepared = match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  @debug.assert_eq(prepared.run_spec.user, "0:0")
+  @debug.assert_eq(prepared.run_spec.userns_keep_id, false)
+  @debug.assert_eq(prepared.run_spec.group_add, [])
+  let args = console_run_argv(prepared.run_spec)
+  check(!has_arg(args, "--userns=keep-id"), "rootful podman no keep-id")
+  check(!has_arg(args, "--group-add"), "rootful podman no group-add")
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: unsafe state homes are refused before any runtime call" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-unsafe-home-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root)),
+  )
+  let user_home = @launcher.join_path(root, "user-home")
+  let cases : Array[(String, String)] = [
+    ("/", "filesystem root"),
+    ("/tmp", "/tmp"),
+    ("/root", "/root"),
+    (user_home, "HOME"),
+  ]
+  for pair in cases {
+    let (home, needle) = pair
+    env.set("LIMES_HOME", home)
+    match
+      prepare_start_with(
+        start_options(root),
+        env_get(env),
+        root,
+        "linux",
+        unexpected_runner,
+        identity=ConsoleIdentity::root(),
+      ) {
+      Ok(_) => fail("unsafe state home must be refused: " + home)
+      Err(error) => {
+        check(error.contains("unsafe"), error)
+        check(error.contains(needle), error)
+      }
+    }
+  }
+  // The normal default (~/.limes) still prepares.
+  env.set("LIMES_HOME", @launcher.join_path(user_home, ".limes"))
+  match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => ()
+    Err(error) => fail("a normal ~/.limes state home must still work: " + error)
+  }
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight matrix: rootful vs rootless Podman console argv and groups (non-1000 user)" {
+  for
+    profile in [
+      @launcher.RuntimeProfile::Podman,
+      @launcher.RuntimeProfile::Docker,
+      @launcher.RuntimeProfile::Kiri,
+    ] {
+    for console_is_root in [true, false] {
+      let root = @fs.tmpdir(prefix="limes-cli-matrix-")
+      install_fake(root, profile.as_str())
+      fake_mark(root, profile.as_str(), "has-image")
+      let _ = create_socket_placeholder(root)
+      let env = write_start_fixture(
+        root,
+        profile,
+        Some(resolved_console_socket(root)),
+      )
+      let identity = if console_is_root {
+        ConsoleIdentity::root()
+      } else {
+        ConsoleIdentity::{ uid: "2001", gid: "2002", socket_gid: Some("998"), }
+      }
+      let prepared = match
+        prepare_start_with(
+          start_options(root),
+          env_get(env),
+          root,
+          "linux",
+          unexpected_runner,
+          identity~,
+        ) {
+        Ok(value) => value
+        Err(error) => {
+          fail(error)
+          empty_start_prepared()
+        }
+      }
+      let args = console_run_argv(prepared.run_spec)
+      let case = "\{profile.as_str()} console_is_root=\{console_is_root}"
+      let is_podman = profile is @launcher.RuntimeProfile::Podman
+      let keep_id = is_podman && !console_is_root
+      check(
+        has_arg(args, "--userns=keep-id") == keep_id,
+        "console keep-id expectation for \{case}",
+      )
+      if console_is_root {
+        @debug.assert_eq(prepared.run_spec.user, "0:0")
+        @debug.assert_eq(group_add_args(args), [])
+      } else {
+        @debug.assert_eq(prepared.run_spec.user, "2001:2002")
+        let expected_groups = if is_podman {
+          []
+        } else if profile is @launcher.RuntimeProfile::Kiri {
+          ["998", "0"]
+        } else {
+          ["998"]
+        }
+        @debug.assert_eq(group_add_args(args), expected_groups)
+      }
+      @fs.remove(root, recursive=true, allow_missing=true)
+    }
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
 async test "start preflight: podman adds keep-id, defaults the rootless socket and skips group-add" {
   let root = @fs.tmpdir(prefix="limes-cli-start-podman-")
   install_fake(root, "podman")
@@ -1277,7 +1597,7 @@ async test "start preflight: podman adds keep-id, defaults the rootless socket a
   let real_socket = @fs.realpath(socket_path) catch { _ => socket_path }
   @debug.assert_eq(prepared.socket, real_socket)
   @debug.assert_eq(prepared.run_spec.userns_keep_id, true)
-  @debug.assert_eq(prepared.run_spec.group_add, None)
+  @debug.assert_eq(prepared.run_spec.group_add, [])
   @debug.assert_eq(prepared.run_spec.user, "1001:1002")
   @debug.assert_eq(
     env_map_of(prepared.env).get("LIMES_LAUNCHER_PROFILE"),
@@ -1590,7 +1910,12 @@ async test "start container: creates the network, runs the built argv, forwards 
   @debug.assert_eq(calls.length(), 4)
   check(calls[0].has_suffix("inspect limes-console"), calls[0])
   check(calls[1].contains(" network inspect limes-console-net"), calls[1])
-  check(calls[2].contains(" network create limes-console-net"), calls[2])
+  check(
+    calls[2].contains(
+      " network create --label limes/console-network=limes-launcher limes-console-net",
+    ),
+    calls[2],
+  )
   check(calls[3].contains(" run -d --name limes-console "), calls[3])
   // The run argv is exactly the pure builder's, with console image last.
   let expected_args = console_run_argv(prepared.run_spec)
@@ -1609,6 +1934,188 @@ async test "start container: creates the network, runs the built argv, forwards 
   @debug.assert_eq(run_env.get("LIMES_API_KEY"), None)
   // The socket is a placeholder file here; no stat is needed for a root bootstrap.
   @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "ensure console network: creates labeled network, reuses owned, refuses foreign or missing labels" {
+  let calls : Array[String] = []
+  let mut inspect_exit = 1
+  let mut inspect_body = ""
+  let mut create_exit = 0
+  let mut first_inspect_absent = false
+  let runner = async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls.push(program + " " + args.join(" "))
+    if args.length() >= 2 && args[0] == "network" && args[1] == "inspect" {
+      if first_inspect_absent {
+        first_inspect_absent = false
+        return Ok(@launcher.CommandOutput::{
+          exit_code: 1,
+          stdout: "",
+          stderr: "Error: No such network",
+        })
+      }
+      Ok(@launcher.CommandOutput::{
+        exit_code: inspect_exit,
+        stdout: inspect_body,
+        stderr: "",
+      })
+    } else if args.length() >= 2 && args[0] == "network" && args[1] == "create" {
+      Ok(@launcher.CommandOutput::{
+        exit_code: create_exit,
+        stdout: "",
+        stderr: "create failed",
+      })
+    } else {
+      Err("unexpected command: " + program + " " + args.join(" "))
+    }
+  }
+  // 1. Missing network: create it with the ownership label.
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => ()
+    Err(error) => fail("creating a missing network failed: " + error)
+  }
+  @debug.assert_eq(calls.length(), 2)
+  check(calls[0].contains("network inspect limes-console-net"), calls[0])
+  check(
+    calls[1].contains(
+      "network create --label limes/console-network=limes-launcher limes-console-net",
+    ),
+    calls[1],
+  )
+  // 2. Existing network with our label: reused, no create.
+  let mark_owned = calls.length()
+  inspect_exit = 0
+  inspect_body = network_inspect_body(Some(owned_network_labels()))
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => ()
+    Err(error) => fail("reusing our network should succeed: " + error)
+  }
+  @debug.assert_eq(calls.length(), mark_owned + 1)
+  check(calls[mark_owned].contains("network inspect"), calls[mark_owned])
+  // 3. Existing network without Labels: refused, naming the required label.
+  let mark_missing = calls.length()
+  inspect_body = network_inspect_body(None)
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => fail("a same-named network with no labels must be refused")
+    Err(error) => {
+      check(error.contains("refusing to reuse"), error)
+      check(error.contains("limes/console-network=limes-launcher"), error)
+      check(error.contains("Nothing was changed"), error)
+    }
+  }
+  @debug.assert_eq(calls.length(), mark_missing + 1)
+  // 4. Existing network with a different label: refused.
+  let mark_other = calls.length()
+  inspect_body = network_inspect_body(
+    Some(Map([("limes/console-network", "someone-else")])),
+  )
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => fail("a same-named network with another label must be refused")
+    Err(error) => {
+      check(error.contains("refusing to reuse"), error)
+      check(error.contains("limes/console-network=limes-launcher"), error)
+    }
+  }
+  @debug.assert_eq(calls.length(), mark_other + 1)
+  // 5. Unreadable inspect output cannot prove ownership: refused, naming the label.
+  let mark_unreadable = calls.length()
+  inspect_body = "not json"
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => fail("unreadable network inspect output must be refused")
+    Err(error) => {
+      check(error.contains("refusing to reuse"), error)
+      check(error.contains("limes/console-network=limes-launcher"), error)
+    }
+  }
+  @debug.assert_eq(calls.length(), mark_unreadable + 1)
+  // 6. Create race: our network appears after a failed create -> accepted.
+  let mark_race_ok = calls.length()
+  inspect_exit = 0
+  create_exit = 1
+  inspect_body = network_inspect_body(Some(owned_network_labels()))
+  first_inspect_absent = true
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => ()
+    Err(error) =>
+      fail("a create race with our labeled network should succeed: " + error)
+  }
+  @debug.assert_eq(calls.length(), mark_race_ok + 3)
+  check(
+    calls[mark_race_ok + 1].contains("network create"),
+    calls[mark_race_ok + 1],
+  )
+  check(
+    calls[mark_race_ok + 2].contains("network inspect"),
+    calls[mark_race_ok + 2],
+  )
+  // 7. Create race lost to a foreign network: refused.
+  let mark_race_foreign = calls.length()
+  inspect_body = network_inspect_body(None)
+  first_inspect_absent = true
+  match ensure_console_network(runner, "docker", "limes-console-net") {
+    Ok(_) => fail("a create race with a foreign network must be refused")
+    Err(error) => {
+      check(error.contains("refusing to reuse"), error)
+      check(error.contains("limes/console-network=limes-launcher"), error)
+    }
+  }
+  @debug.assert_eq(calls.length(), mark_race_foreign + 3)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start container: reuses only an owned network and refuses a foreign same-named network before run" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-netlabel-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  // Owned network already exists: reused without a create.
+  let state = FakeRuntimeState::new()
+  state.network_exists = true
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let health = async fn(_port : Int32) -> Bool {
+    let _ = @async.sleep(0)
+    true
+  }
+  match start_container_with(prepared, runner, health, health_timeout_ms=500) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  check(
+    call_index_of(calls, " network create") < 0,
+    "an owned network must be reused: " + calls.join("; "),
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // Same name without a label: refused before any create or run.
+  let root2 = @fs.tmpdir(prefix="limes-cli-start-foreignnet-")
+  let prepared2 = prepared_docker(root2, ConsoleIdentity::root(), [])
+  let state2 = FakeRuntimeState::new()
+  state2.network_exists = true
+  state2.network_inspect_body = network_inspect_body(None)
+  let calls2 : Array[String] = []
+  let envs2 : Array[Map[String, String]] = []
+  let runner2 = fake_runtime(state2, calls2, envs2)
+  match
+    start_container_with(prepared2, runner2, health, health_timeout_ms=500) {
+    Ok(_) => fail("a foreign same-named network must be refused")
+    Err(error) => {
+      check(error.contains("refusing to reuse"), error)
+      check(error.contains("limes/console-network=limes-launcher"), error)
+      check(error.contains("Nothing was changed"), error)
+    }
+  }
+  @debug.assert_eq(calls2.length(), 2)
+  check(calls2[0].has_suffix("inspect limes-console"), calls2[0])
+  check(calls2[1].contains("network inspect limes-console-net"), calls2[1])
+  @fs.remove(root2, recursive=true, allow_missing=true)
 }
 
 ///|

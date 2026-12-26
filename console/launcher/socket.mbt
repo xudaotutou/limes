@@ -174,6 +174,8 @@ fn socket_json_string_array(values : Array[String]) -> Json {
 
 ///|
 /// Agent container create body. The provider key is not an argument here at all.
+/// `userns_keep_id` is true only for a rootless Podman console (profile Podman and the
+/// console process non-root); rootful Podman rejects `keep-id`, and Docker/Kiri never use it.
 fn socket_agent_create_body(
   settings : LauncherSettings,
   session : String,
@@ -185,6 +187,7 @@ fn socket_agent_create_body(
   ephemeral : String,
   label_value : String,
   selinux : Bool,
+  userns_keep_id : Bool,
 ) -> Json {
   let binds : Array[String] = [
     bind_mount(workspace, workdir_in_container, true, selinux),
@@ -219,10 +222,10 @@ fn socket_agent_create_body(
     "NanoCpus": json_int(1000000000),
     "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
   }
-  // Podman keeps the invoking user's uid/gid inside the container (the same
-  // `--userns=keep-id` the legacy local argv adds); Docker/Kiri omit the field. It is a
-  // per-container option, so only the agent gets it (the gateway shares its namespaces).
-  if settings.profile is RuntimeProfile::Podman {
+  // Rootless Podman keeps the invoking user's uid/gid inside the container (the same
+  // `--userns=keep-id` the legacy local argv adds); Docker/Kiri and rootful Podman omit
+  // the field. The agent keeps `User: settings.user` either way.
+  if userns_keep_id {
     host_config["UsernsMode"] = Json::string("keep-id")
   }
   match settings.network {
@@ -250,6 +253,7 @@ fn socket_gateway_create_body(
   audit_host_dir : String,
   audit_container_file : String,
   selinux : Bool,
+  userns_keep_id : Bool,
 ) -> Json {
   let env = gateway_environment(
     settings,
@@ -264,22 +268,28 @@ fn socket_gateway_create_body(
   let binds : Array[String] = [
     bind_mount(audit_host_dir, audit_root_in_container, false, selinux),
   ]
+  let host_config : Map[String, Json] = {
+    "Binds": socket_binds_json(binds),
+    "NetworkMode": Json::string("container:\{agent_name}"),
+    "ReadonlyRootfs": Json::boolean(true),
+    "CapDrop": Json::array([Json::string("ALL")]),
+    "SecurityOpt": Json::array([Json::string("no-new-privileges:true")]),
+    "PidsLimit": json_int(256),
+    "Memory": json_int(1073741824),
+    "NanoCpus": json_int(1000000000),
+    "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
+  }
+  // Rootless Podman maps the gateway to the host user too, so the gateway can write the
+  // host-owned `/audit` ledger; rootful Podman, Docker and Kiri omit the field.
+  if userns_keep_id {
+    host_config["UsernsMode"] = Json::string("keep-id")
+  }
   Json::object({
     "Image": Json::string(settings.image),
     "Entrypoint": socket_json_string_array([gateway_entrypoint]),
     "Env": socket_gateway_env_json(env),
     "Labels": socket_labels_json(label_value),
-    "HostConfig": Json::object({
-      "Binds": socket_binds_json(binds),
-      "NetworkMode": Json::string("container:\{agent_name}"),
-      "ReadonlyRootfs": Json::boolean(true),
-      "CapDrop": Json::array([Json::string("ALL")]),
-      "SecurityOpt": Json::array([Json::string("no-new-privileges:true")]),
-      "PidsLimit": json_int(256),
-      "Memory": json_int(1073741824),
-      "NanoCpus": json_int(1000000000),
-      "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
-    }),
+    "HostConfig": Json::object(host_config),
   })
 }
 
@@ -794,6 +804,11 @@ pub async fn SocketLauncher::start(
     platform,
     host_selinux,
   )
+  // Rootless Podman only: a non-root console in its container maps the host user with
+  // `keep-id` for both the agent and the gateway. Rootful Podman (console running as
+  // root) rejects keep-id, so it and Docker/Kiri omit the field.
+  let userns_keep_id = self.settings.profile is RuntimeProfile::Podman &&
+    !host_is_root()
   // Check both names before pulling or creating anything: never adopt a container
   // this console did not start for this session.
   for candidate in [agent, gateway] {
@@ -822,6 +837,7 @@ pub async fn SocketLauncher::start(
     host_ephemeral,
     label_value,
     selinux,
+    userns_keep_id,
   )
   let agent_reply = match
     self.socket_api(
@@ -880,6 +896,7 @@ pub async fn SocketLauncher::start(
     host_audit_dir,
     audit_container.container_file,
     selinux,
+    userns_keep_id,
   )
   let gateway_reply = match
     self.socket_api(

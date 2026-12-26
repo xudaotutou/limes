@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1927 shell checks + 253 Rust tests + 775 MoonBit tests, all offline
+just check   # 1927 shell checks + 253 Rust tests + 785 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -30,9 +30,9 @@ below say what each suite covers, not how many lines it prints.
 **Totals on main (post-v0.21.2):** **1927** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 130 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
-**253** Rust tests, **775** MoonBit tests on main (wasm 116, js **111**, native **548**; console **486**
-= src 88, server 83, core 73, launcher 153, session 41, db 48), **111** UI js tests, **1,593**
-wire assertions, **125** Node bridge/launcher tests (`node --test
+**253** Rust tests, **785** MoonBit tests on main (wasm 116, js **111**, native **558**; console **496**
+= src 98, server 83, core 73, launcher 153, session 41, db 48), **111** UI js tests, **1,593**
+wire assertions, **143** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
 release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
@@ -457,8 +457,8 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 775** = wasm 116 + js **111** + native **548** (console **486** =
-  src 88, server 83, core 73, launcher 153, session 41, db 48; gateway 54; forge 8). ADR 0035
+  **MoonBit totals on main: 785** = wasm 116 + js **111** + native **558** (console **496** =
+  src 98, server 83, core 73, launcher 153, session 41, db 48; gateway 54; forge 8). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -692,8 +692,8 @@ offline and without a GUI:
   env, loopback URL validation, 64-hex token validation, variable-naming errors and token
   redaction; server tests cover `GET /api/host` with `host_bridge: null` (unset/K8s) and the
   `{"url","token"}` object when configured, auth-before-404, and that `/api/health` never
-  carries it. Counts at v0.21.2: `console/core` **71** tests and `console/server` **77** tests (148 combined;
-  ADR 0035 adds registry/config/secret/API tests; `console/src` 88, `console/launcher` 149,
+  carries it. Counts at v0.21.2: `console/core` **73** tests and `console/server` **83** tests (156 combined;
+  ADR 0035 adds registry/config/secret/API tests; `console/src` 98, `console/launcher` 153,
   `console/session` 41, `console/db` 46).
 - **Node bridge + launcher (`tools/limes-launcher`).** `bridge.test.mjs` covers the same
   protocol rules (CORS/auth/Host/picker/invalid path/grant/walk/read/plan/write/
@@ -701,7 +701,13 @@ offline and without a GUI:
   smoke on loopback with a scripted picker; `entry.test.mjs`/`args` cover `up`
   spawning/awaiting/rolling back the bridge, env passed only when healthy, `down` stopping it
   without a container, state-file handling and PowerShell picker construction/injection.
-  Counts: **125** tests, **125** pass (`node --test tools/limes-launcher/test/*.test.mjs`;
+  The local-first closure pass adds env-forwarding parity (15 knobs + `LIMES_LAUNCHER_USER`,
+  fixed audit/SELinux), session-image preflight, default `<WSL home>/.limes` state, DrvFs and
+  WSL-unsafe-root refusal, WSL `chmod 700` secrets, bridge-before-Docker `down`, and a
+  `darwin.test.mjs` suite (real HTTP-over-Unix-socket transport, macOS engine detection, state
+  volume/create body, root user, config/secrets modes, bridge/browser, osascript picker, plus
+  Windows PowerShell/`cmd.exe` picker branches with injected spawn).
+  Counts: **143** tests, **143** pass (`node --test tools/limes-launcher/test/*.test.mjs`;
   ADR 0035 adds 11 tests for person/lease env, secrets mount and managed-toolhost
   ownership/cleanup).
 - **Built Linux binary E2E (`tests/host_bridge_tests.sh`, `just bridge-test`, in `just

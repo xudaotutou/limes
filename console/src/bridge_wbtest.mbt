@@ -471,6 +471,64 @@ fn bridge_kill_calls(calls : Array[String], prefix : String) -> Bool {
   false
 }
 
+///|
+/// A `ProgramRunner` fake for a bridge that ignores SIGTERM and exits only after SIGKILL:
+/// `kill -0` reports alive until `kill -KILL` has been sent, then gone.
+fn bridge_stubborn_kill_runner(calls : Array[String]) -> ProgramRunner {
+  let mut killed = false
+  async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    let line = program + " " + args.join(" ")
+    calls.push(line)
+    if program == "kill" && args.length() == 2 {
+      if args[0] == "-TERM" {
+        Ok(bridge_output(0, ""))
+      } else if args[0] == "-KILL" {
+        killed = true
+        Ok(bridge_output(0, ""))
+      } else if args[0] == "-0" {
+        Ok(bridge_output(if killed { 1 } else { 0 }, ""))
+      } else {
+        Err("unexpected signal in bridge stop: " + line)
+      }
+    } else {
+      Err("unexpected command in bridge stop: " + line)
+    }
+  }
+}
+
+///|
+/// A `ProgramRunner` fake for a bridge that survives both SIGTERM and SIGKILL: `kill -0`
+/// always reports it alive.
+fn bridge_immortal_kill_runner(calls : Array[String]) -> ProgramRunner {
+  async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    let line = program + " " + args.join(" ")
+    calls.push(line)
+    if program == "kill" && args.length() == 2 {
+      if args[0] == "-0" {
+        Ok(bridge_output(0, ""))
+      } else if args[0] == "-TERM" || args[0] == "-KILL" {
+        Ok(bridge_output(0, ""))
+      } else {
+        Err("unexpected signal in bridge stop: " + line)
+      }
+    } else {
+      Err("unexpected command in bridge stop: " + line)
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Pure helper tests
 // ---------------------------------------------------------------------------
@@ -1666,6 +1724,159 @@ async test "down: stops the bridge recorded in home state even without the conso
 }
 
 ///|
+async test "bridge stop: escalates SIGTERM to SIGKILL for a stubborn process and then removes state" {
+  let root = @fs.tmpdir(prefix="limes-bridge-stubborn-")
+  let state_file = @core.join_path(root, bridge_state_file_name)
+  match
+    write_bridge_state(state_file, {
+      pid: 4242,
+      url: "http://127.0.0.1:41414",
+      origins: [],
+      started_at: 1L,
+    }) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let calls : Array[String] = []
+  let runner = bridge_stubborn_kill_runner(calls)
+  stop_bridge_at(state_file, runner, wait_ms=10, kill_wait_ms=10)
+  bridge_check(
+    bridge_kill_calls(calls, "kill -TERM 4242"),
+    "SIGTERM is sent first: " + calls.join("; "),
+  )
+  bridge_check(
+    bridge_kill_calls(calls, "kill -KILL 4242"),
+    "a stubborn process is escalated to SIGKILL: " + calls.join("; "),
+  )
+  let mut term_index = -1
+  let mut kill_index = -1
+  for i in 0..<calls.length() {
+    if calls[i] == "kill -TERM 4242" {
+      term_index = i
+    }
+    if calls[i] == "kill -KILL 4242" {
+      kill_index = i
+    }
+  }
+  bridge_check(
+    term_index >= 0 && kill_index > term_index,
+    "SIGKILL comes after SIGTERM: " + calls.join("; "),
+  )
+  let mut last_alive_check = -1
+  for i in 0..<calls.length() {
+    if calls[i] == "kill -0 4242" {
+      last_alive_check = i
+    }
+  }
+  bridge_check(
+    last_alive_check > kill_index,
+    "liveness is re-checked after SIGKILL: " + calls.join("; "),
+  )
+  bridge_check(
+    !(@fs.exists(state_file) catch { _ => false }),
+    "state is removed once the process is gone",
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+async test "bridge stop: keeps host-bridge.json and warns when the process survives SIGKILL" {
+  let root = @fs.tmpdir(prefix="limes-bridge-immortal-")
+  let state_file = @core.join_path(root, bridge_state_file_name)
+  match
+    write_bridge_state(state_file, {
+      pid: 5555,
+      url: "http://127.0.0.1:41515",
+      origins: [],
+      started_at: 1L,
+    }) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let calls : Array[String] = []
+  let runner = bridge_immortal_kill_runner(calls)
+  stop_bridge_pid(state_file, 5555, runner, wait_ms=10, kill_wait_ms=10)
+  bridge_check(
+    bridge_kill_calls(calls, "kill -TERM 5555") &&
+    bridge_kill_calls(calls, "kill -KILL 5555"),
+    "both signals are attempted: " + calls.join("; "),
+  )
+  bridge_check(
+    @fs.exists(state_file) catch {
+      _ => false
+    },
+    "the state file is kept while the process may still be running",
+  )
+  match read_bridge_state(state_file) {
+    Ok(Some(state)) => @debug.assert_eq(state.pid, 5555)
+    _ => fail("the kept state file must still be readable")
+  }
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+async test "down: a bridge that survives SIGKILL keeps its state and down still succeeds" {
+  let root = @fs.tmpdir(prefix="limes-bridge-down-immortal-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root)),
+  )
+  let real_root = @fs.realpath(root) catch { _ => root }
+  let home = @core.join_path(real_root, "home")
+  @fs.mkdir(home, recursive=true, allow_existing=true) catch {
+    _ => ()
+  }
+  let state_file = @core.join_path(home, bridge_state_file_name)
+  match
+    write_bridge_state(state_file, {
+      pid: 5555,
+      url: "http://127.0.0.1:41515",
+      origins: [],
+      started_at: 1L,
+    }) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let runtime_calls : Array[String] = []
+  let runtime = fake_runtime(FakeRuntimeState::new(), runtime_calls, [])
+  let kill_calls : Array[String] = []
+  let kill = bridge_immortal_kill_runner(kill_calls)
+  let options = DownOptions::default()
+  options.config_dir = Some(config_dir(root))
+  match
+    down_all_with(
+      options,
+      env_get(env),
+      root,
+      "linux",
+      runtime,
+      kill,
+      bridge_wait_ms=10,
+      bridge_kill_wait_ms=10,
+    ) {
+    Ok(_) => ()
+    Err(error) =>
+      fail("down must still succeed when the bridge is stubborn: " + error)
+  }
+  bridge_check(
+    bridge_kill_calls(kill_calls, "kill -TERM 5555") &&
+    bridge_kill_calls(kill_calls, "kill -KILL 5555"),
+    "down escalates to SIGKILL: " + kill_calls.join("; "),
+  )
+  bridge_check(
+    @fs.exists(state_file) catch {
+      _ => false
+    },
+    "down keeps the state file while the old bridge may still be alive",
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
 test "bridge: console container env carries host bridge URL/token only when both are set" {
   let base : ConsoleEnvInput = {
     token: "console-token",
@@ -1714,7 +1925,7 @@ test "bridge: console container env carries host bridge URL/token only when both
     network_alias: "limes-console",
     port: 18991,
     user: "0:0",
-    group_add: None,
+    group_add: [],
     userns_keep_id: false,
     selinux: false,
     home: "/state",

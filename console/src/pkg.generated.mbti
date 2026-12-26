@@ -102,6 +102,8 @@ pub let console_socket_var : String
 
 pub let console_state_target : String
 
+pub fn console_supplementary_groups(@launcher.RuntimeProfile, String) -> Array[String]
+
 pub let console_toolhost_image_var : String
 
 pub let console_ui_target : String
@@ -128,7 +130,7 @@ pub async fn detect_console_identity(async (String, Array[String], Map[String, S
 
 pub async fn discover_ui_dist(String, String, String?, String?, String) -> Result[String, String]
 
-pub async fn down_all_with(DownOptions, (String) -> String?, String, String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], bridge_wait_ms? : Int32) -> Result[DownOutcome, String]
+pub async fn down_all_with(DownOptions, (String) -> String?, String, String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], bridge_wait_ms? : Int32, bridge_kill_wait_ms? : Int32) -> Result[DownOutcome, String]
 
 pub async fn ensure_config_dir(String) -> Result[Unit, String]
 
@@ -244,13 +246,15 @@ pub let start_poll_interval_ms : Int32
 
 pub fn start_success_lines(Int32, String, Bool) -> Array[String]
 
-pub async fn stop_bridge_at(String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], wait_ms? : Int32) -> Unit
+pub async fn stop_bridge_at(String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], wait_ms? : Int32, kill_wait_ms? : Int32) -> Unit
 
 pub async fn stop_bridge_for_start(BridgeRunning?, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Unit
 
 pub fn usage_text(HelpTopic) -> String
 
 pub fn validate_config_layout(String, String, String) -> Result[Unit, String]
+
+pub async fn validate_state_home(String, (String) -> String?, String, String) -> Result[Unit, String]
 
 pub fn version_text() -> String
 
@@ -362,7 +366,7 @@ pub(all) struct ConsoleRunSpec {
   network_alias : String
   port : Int32
   user : String
-  group_add : String?
+  group_add : Array[String]
   userns_keep_id : Bool
   selinux : Bool
   home : String

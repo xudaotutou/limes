@@ -392,14 +392,21 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   host-level authority; its token is a root-equivalent bearer credential visible in the container environment
   (`docker inspect`); there is no TLS in the console process. `setup` resolves a Docker-compatible socket and
   checks both images; `start` creates the console container. **Kiri on Linux needs an explicit
-  `--socket`/`LIMES_CONSOLE_SOCKET`** (`tools/limes-launcher` is Windows-only). The socket launcher accepts
+  `--socket`/`LIMES_CONSOLE_SOCKET`** (`tools/limes-launcher` covers Windows/Kiri and macOS; Linux uses the native entry). The socket launcher accepts
   only workspaces under the state root (`<home>/workspaces/<session>`). Soft stop (`kill?signal=SIGUSR1`;
   `limes` is PID 1) is covered by fake-Engine unit tests and the CI container smoke
   (`CONSOLE_CONTAINER_TESTS_REQUIRE=1` makes that phase required in CI); no live soft-stop run on
-  Docker/Podman is recorded from this dev container. **Kubernetes soft stop remains 501.** Root bootstrap runs
-  the console container as `0:0` with the chown rules; non-root as host `uid:gid` with the socket group on
-  Docker/Kiri; Podman `keep-id` and non-1000 host users are unit-tested, not live-verified. Legacy host-CLI
-  launchers (`local`/`kiri`/`docker`/`podman`) stay for compatibility and tests only.
+  Docker/Podman is recorded from this dev container. **Kubernetes soft stop remains 501.** `start` creates
+  `limes-console-net` with label `limes/console-network=limes-launcher` and refuses a same-named network with a
+  missing or different label; it refuses `$HOME` itself, `/`, `/root` and `/tmp` as the state home. Root bootstrap
+  (rootful Podman, Docker or Kiri) runs the console container as `0:0` with the chown rules and no `keep-id` or
+  group-add; a non-root bootstrap runs as host `uid:gid` with the socket group on Docker, the socket group **and**
+  group `0` on Kiri (the bind-mounted socket appears `root:root` `0660`), and rootless Podman `keep-id` (also on
+  the session agent and gateway); rootful Podman omits keep-id everywhere. The root-vs-non-root Podman split is
+  inferred from the bootstrap user, not by probing the daemon: a non-root bootstrap against a rootful Podman daemon
+  is not auto-detected and needs the root bootstrap or explicit user/socket setup. Rootless Podman `keep-id` and
+  non-1000 host users are unit-tested, not live-verified. Legacy host-CLI launchers (`local`/`kiri`/`docker`/`podman`)
+  stay for compatibility and tests only.
 - **Session file I/O is P0/P0.1/P1a/P1b (plus P2 below) — uploads, Git repositories, Projects, human files,
   artifacts, patch export/push and host-owned facts — with these limits.** Since 2026-12-21
   ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)); full contract in
@@ -525,9 +532,11 @@ picker path is unproven live. Limits and boundaries:
   and no native folder picker there. A Linux host without `zenity`/`kdialog` (or `LIMES_HOST_BRIDGE_PICKER`)
   gets a `503`; uploads/Git/Projects still work. `--listen` accepts `127.0.0.1` only (not `[::1]`); bridge
   limits are read by the bridge child: unset/blank → defaults, else integer `1..2147483647`
-  (`0`/negative/non-integer → startup error naming it). `up`/`down`/`status` stay Windows-only; `bridge` is
-  pure Node and cross-platform; a WSL-path `--state-dir` maps to
-  `\\wsl.localhost\<distro>\...\host-bridge.json` for the Windows Node child.
+  (`0`/negative/non-integer → startup error naming it). `up`/`down`/`status` run on Windows/Kiri and macOS
+  (Docker Desktop/OrbStack/Colima); on Linux they are the native `limes-console` entry. `bridge` is pure Node
+  and cross-platform; a WSL-path `--state-dir` maps to `\\wsl.localhost\<distro>\...\host-bridge.json` for
+  the Windows Node child (a missing distro is an error, never a silent `default`). The macOS bridge default
+  picker is `osascript` (override still wins).
 - **Snapshot, not sync.** A folder is copied in once (walk → summary → confirm → upload) and never mounted or
   watched; editing the folder afterwards does not change the session, and workspace edits do not flow back
   until the person saves. No mid-session source change, no live sync, no host bind mount.
@@ -550,8 +559,12 @@ picker path is unproven live. Limits and boundaries:
 - **No persisted grants or folder paths.** Grants are in memory (max 64, oldest evicted; a bridge restart drops
   them and the capability until the next `start`/`up`); no folder path, destination name, grant or token is
   stored in `console.db`, audit or logs. The `0600` `<home>/host-bridge.json` holds only
-  `{pid,url,origins,started_at}`. `down` is best-effort on the recorded pid: SIGTERMs it and removes the state
-  file without a command-line or pid-reuse check. The bridge adds no migration and no audit action (`console.db`
+  `{pid,url,origins,started_at}`. Stopping the recorded pid is best-effort and has no command-line or pid-reuse
+  check: Linux sends SIGTERM, waits briefly, then escalates to SIGKILL with a short wait; the state file is removed
+  only when the process is gone, and if it survives SIGKILL the state file is kept with a warning naming the pid
+  (a replacement bridge is not started over it; `down` still proceeds). The Windows Node entry has the same
+  state-retention rule and escalates to SIGKILL where the platform supports it (`process.platform !== "win32"`).
+  The bridge adds no migration and no audit action (`console.db`
   is schema v6 since ADR 0036 [v5 since ADR 0035]; its 25 audit actions are unchanged by P2):
   bridge export writes are host-side and **not** console audit rows (snapshot uploads use existing `attach`;
   artifact downloads `artifact_download`).
@@ -663,9 +676,34 @@ picker path is unproven live. Limits and boundaries:
   root-level host authority, so a Kiri "container" is not a strong security boundary: its agents are
   downweighted, not trusted. Kiri 0.3.3 on AlmaLinux 9.9 was exercised with `kiri version`,
   `kiri info`/`engine status`, `kiri image inspect` and `kiri run -d --user <spec>` (`1000:1000` and `0:0`
-  both run as that uid); the profile is Docker-shaped and gets no `--userns=keep-id`. `--user` picks the
-  container uid, not isolation; the socket launcher keeps the same rule for `kiri` (its `docker`/`podman`
-  profiles are generalized and not Kiri); real runtime smoke remains unverified.
+  both run as that uid); the profile is Docker-shaped and gets no `--userns=keep-id`. On Linux a non-root console
+  container also gets the socket's numeric group and group `0` (Kiri's bind-mounted socket appears `root:root`
+  `0660`); a root bootstrap gets neither. `--user` picks the container uid, not isolation; the socket launcher
+  keeps the same rule for `kiri` (its `docker`/`podman` profiles are generalized and not Kiri); real runtime smoke
+  remains unverified.
+- **macOS is served by the Node launcher, not a native console build, and has no live run in this tree.**
+  `tools/limes-launcher up/down/status` supports Docker Desktop, OrbStack and Colima: the console state is a
+  named Docker volume (`limes-console-state` → `/state`; SQLite WAL stays on the VM filesystem, never a host
+  VirtioFS bind), the config dir (`~/.config/limes`) and secrets stay host binds, the console runs as `0:0`
+  with `GroupAdd: ["0"]` while session containers run as `LIMES_LAUNCHER_USER` (default `1000:1000`), Node talks
+  to the host engine socket while the console binds the VM-side `/var/run/docker.sock`, and the picker is
+  `osascript`/`open`. Offline tests cover the Unix-socket transport, detection order, volume/create-body shape,
+  config/secrets modes and picker/browser injection; **live macOS checks are still required** for the socket
+  bind, volume `Mountpoint`, root chown on the volume, WAL on the volume, osascript, `open` and Docker Desktop
+  Enhanced Container Isolation (which may block socket mounts unless the image is allowlisted). Podman machine
+  is not supported (dynamic socket, non-`/var/run/docker.sock` daemon bind). Published `limes:dev`/console/
+  toolhost images are built on the CI runner architecture (amd64); Apple Silicon needs Rosetta emulation or
+  locally built arm64 images (only the console image has a native arm64 build path here). The host `limes`
+  CLI (sessions/`watch`) reads files under the host `$LIMES_HOME`, so it does not see console sessions whose
+  state lives in the macOS Docker volume; use the console UI/API (or export/backup the volume) there.
+- **Windows/Kiri launch is Node-only, with no live Windows/Kiri runner in this tree.** `up`/`down`/`status`
+  forward the same console env knobs as Linux `start`, default the state to `<WSL home>/.limes`, refuse DrvFs
+  state dirs and unsafe roots, `chmod 700` the WSL secrets dir, probe both images before creating anything, and
+  stop a bridge before Docker on `down`; `bridgeStateFileFor` refuses a WSL path without a distro. Real
+  PowerShell `FolderBrowserDialog`, `cmd.exe` custom-picker quoting, WSL socket/`GroupAdd`/uid-1000 ownership,
+  `\\wsl.localhost` writes, Kiri restart policy and a real Windows Node run remain live-unverified; POSIX
+  `0600`/`0700` are not enforced on Windows/DrvFs (protect the config dir with Windows ACLs). Native Windows
+  console builds (`.cmd`/`.bat`, legacy `local`) remain unsupported/untested.
 - **Windows native console and `.cmd`/`.bat` runtime handling are untested.** Branches are implemented from the
   plan: `%USERPROFILE%`/`%APPDATA%` resolution, drive-letter and case-insensitive containment,
   `cmd.exe /C start` browser opening, console control events in the shutdown shim, and `.exe`/`.cmd`/`.bat`
@@ -674,11 +712,16 @@ picker path is unproven live. Limits and boundaries:
   `0600`/`0700` are not enforced on Windows; protect the config dir with Windows ACLs. Build and smoke on
   Windows before claiming support.
 - **Provider-key and user mapping on rootless Podman/non-1000 hosts is not proven.** Docker and Kiri launch the
-  agent as `LIMES_LAUNCHER_USER` (default `1000:1000`); Podman adds `--userns=keep-id`. The home (`/state`),
-  session state dir and `/human` are host binds, so console host uid, container user and file ownership must
-  agree. Root bootstrap runs the console container as `0:0` and chowns `sessions/<id>`/`ephemeral/<id>` to
-  `LIMES_LAUNCHER_USER`, and the audit dir (plus an existing regular ledger) to image user `1000:1000`;
-  non-root runs it as host uid:gid with the socket group and does not chown; a failed chown fails the start.
+  agent as `LIMES_LAUNCHER_USER` (default `1000:1000`); rootless Podman adds `--userns=keep-id` to the console,
+  agent and gateway, while rootful Podman (root bootstrap) omits keep-id and runs the agent as
+  `LIMES_LAUNCHER_USER` with the root chown rules. The home (`/state`), session state dir and `/human` are host
+  binds, so console host uid, container user and file ownership must agree. Root bootstrap runs the console
+  container as `0:0` and chowns `sessions/<id>`/`ephemeral/<id>` to `LIMES_LAUNCHER_USER`, and the audit dir
+  (plus an existing regular ledger) to image user `1000:1000`; non-root runs it as host uid:gid with the socket
+  group on Docker, the socket group plus group `0` on Kiri (its bind-mounted socket appears `root:root` `0660`),
+  and `keep-id` on rootless Podman, and does not chown; a failed chown fails the start. Choosing keep-id from the
+  bootstrap user (not from probing the daemon) means a non-root bootstrap against a rootful Podman daemon passes
+  keep-id to a daemon that rejects it; use the root bootstrap or explicit user/socket setup there.
   Local `setup`/`start` no longer read or write `provider.key`: the config dir holds `config.json`, the
   console-owned `secrets/` store (mounted read-write at `/config/secrets` in the console container only) and
   optional `git.token`; the local gateway leases provider/MCP credentials from the console. Only the gateway
@@ -686,10 +729,10 @@ picker path is unproven live. Limits and boundaries:
   spec with `LIMES_PROVIDER_KEY_FILE`, or console provider lease). On K8s the console secret store is the
   `limes-console-secrets` PVC (`/config/secrets`); its init container needs permission to run as root with
   `CHOWN`/`FOWNER`/`DAC_OVERRIDE`, which restricted Pod Security policies may forbid (then pre-own the volume
-  or relax the namespace policy); this path is not live-verified on a cluster yet. Rootless Podman `keep-id`, a non-1000 host
-  user and the Linux bootstrap's root/non-root paths remain live-unverified (unit tests assert argv, groups,
-  ownership); a mismatch shows as permission errors on the session record, human inbox or P1a human-file
-  path.
+  or relax the namespace policy); this path is not live-verified on a cluster yet. Rootless Podman `keep-id` (agent
+  and gateway), a non-1000 host user and the Linux bootstrap's root/non-root paths remain live-unverified (unit tests
+  assert argv, `UsernsMode`, groups, ownership); a mismatch shows as permission errors on the session record, human
+  inbox or P1a human-file path.
 - **The 43-case contract harness runs against golden transcripts, not a live oracle, and is not a proof — nor a
   coverage target.** The Rust console it came from was a prototype, not a specification: oracle transcripts
   pin prototype behaviour, so the store is a *drift detector* (a changed status/body/file/runtime invocation

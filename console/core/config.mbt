@@ -1194,7 +1194,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
         Some(profile) => Some(profile)
         None =>
           return Err(
-            "\{LAUNCHER_PROFILE_VAR} must be `kiri`, `docker` or `podman`, got \{debug_quote(raw_profile)}.\n\nThe runtime profile selects the launcher's container options: Podman adds `UsernsMode: keep-id` / `--userns=keep-id`, SELinux defaults follow the profile, and the session handle reports it. The socket backend defaults to `kiri`; the legacy local backend derives it from \{LAUNCHER_CMD_VAR} unless set here.",
+            "\{LAUNCHER_PROFILE_VAR} must be `kiri`, `docker` or `podman`, got \{debug_quote(raw_profile)}.\n\nThe runtime profile selects the launcher's container options: rootless Podman adds `UsernsMode: keep-id` / `--userns=keep-id` (rootful Podman omits it), SELinux defaults follow the profile, and the session handle reports it. The socket backend defaults to `kiri`; the legacy local backend derives it from \{LAUNCHER_CMD_VAR} unless set here.",
           )
       }
     None => None

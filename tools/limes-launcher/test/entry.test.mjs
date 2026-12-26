@@ -86,6 +86,7 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
 
   assert.deepEqual(fake.names(), [
     "inspectImage",
+    "inspectImage",
     "inspectNetwork",
     "createNetwork",
     "inspectContainer",
@@ -161,7 +162,7 @@ test("up: a fresh random token is generated and printed once when none is inject
 test("up: missing image fails before any container is created; no pull is attempted", async () => {
   const fake = new FakeDocker({ image: null });
   const opts = upOptions(fake);
-  await assert.rejects(() => upCommand(opts), /not present in Kiri's image store/);
+  await assert.rejects(() => upCommand(opts), /not present in the container runtime's image store/);
   assert.deepEqual(fake.names(), ["inspectImage"]);
   assert.deepEqual(opts.out.lines, []);
 });
@@ -171,7 +172,7 @@ test("up: refuses to replace a same-named container without our labels", async (
   const fake = new FakeDocker({ containers: [foreign] });
   const opts = upOptions(fake);
   await assert.rejects(() => upCommand(opts), /not managed by limes-launcher/);
-  assert.deepEqual(fake.names(), ["inspectImage", "inspectNetwork", "createNetwork", "inspectContainer"]);
+  assert.deepEqual(fake.names(), ["inspectImage", "inspectImage", "inspectNetwork", "createNetwork", "inspectContainer"]);
   assert.equal(fake.byId(foreign.Id).State.Running, true, "the foreign container is untouched");
   assert.ok(fake.containers.has("limes-console"), "the foreign container still owns the name");
   assert.equal(
@@ -699,7 +700,7 @@ test("up: a console health timeout rolls back the bridge and redacts both tokens
 test("up: the bridge is not touched when the image is missing or the container is foreign", async (t) => {
   const missing = new FakeDocker({ image: null });
   const bridge = makeBridge(t);
-  await assert.rejects(() => upCommand(bridgeUpOptions(missing, bridge)), /not present in Kiri's image store/);
+  await assert.rejects(() => upCommand(bridgeUpOptions(missing, bridge)), /not present in the container runtime's image store/);
   assert.equal(bridge.calls.length, 0);
 
   const foreign = makeContainer({
@@ -799,4 +800,40 @@ test("down: a bridge stop that throws also warns and still removes the container
   assert.match(out.text(), /limes-console: removed/);
   assert.match(err.text(), /warning: could not stop the host bridge: boom/);
   assert.equal(fake.containers.size, 0);
+});
+
+test("up: a missing session image fails before creating anything; no pull is attempted", async () => {
+  const fake = new FakeDocker({
+    image: (name) => (name === "limes:dev" ? null : { Id: "console-image" }),
+  });
+  const opts = upOptions(fake);
+  await assert.rejects(() => upCommand(opts), /session image "limes:dev" is not present in the container runtime's image store/);
+  assert.deepEqual(fake.names(), ["inspectImage", "inspectImage"]);
+  assert.equal(fake.calls.some((c) => c.name === "createContainer"), false);
+  assert.deepEqual(opts.out.lines, []);
+});
+
+test("up: optional browser open receives the URL; noOpen suppresses it; a failure only warns", async () => {
+  const opened = [];
+  const fake = new FakeDocker();
+  const opts = upOptions(fake, {
+    openBrowser: async (url) => {
+      opened.push(url);
+      return { ok: true };
+    },
+  });
+  await upCommand(opts);
+  assert.deepEqual(opened, ["http://127.0.0.1:18991/"]);
+
+  const fakeNo = new FakeDocker();
+  const optsNo = upOptions(fakeNo, { noOpen: true, openBrowser: async () => { throw new Error("must not run"); } });
+  await upCommand(optsNo);
+  const fakeFail = new FakeDocker();
+  const err = collector();
+  const optsFail = upOptions(fakeFail, {
+    err,
+    openBrowser: async () => ({ ok: false, error: "no browser" }),
+  });
+  await upCommand(optsFail);
+  assert.match(err.text(), /warning: could not open the browser: no browser/);
 });

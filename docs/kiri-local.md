@@ -22,9 +22,11 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
 
 ## What is different on this path
 
-- **The host entry is Windows-only.** `tools/limes-launcher` drives `wsl.exe` and discovers
-  Kiri's socket itself; Linux uses `limes-console setup`/`start`/`down` (Kiri has no fixed
-  socket path, so `setup` needs `--socket` / `LIMES_CONSOLE_SOCKET`).
+- **This page covers the Windows/Kiri path.** `tools/limes-launcher` drives `wsl.exe` on
+  Windows and discovers Kiri's socket itself; the same Node entry also supports macOS with
+  Docker Desktop/OrbStack/Colima ([tools/limes-launcher/README.md](../tools/limes-launcher/README.md#macos-docker-desktop-orbstack-colima)).
+  On Linux use `limes-console setup`/`start`/`down` (Kiri has no fixed socket path, so `setup`
+  needs `--socket` / `LIMES_CONSOLE_SOCKET`).
 - **The default WSL distro is the bridge, not a Linux root.** Kiri's engine socket is
   `/mnt/wsl/kiri/sockets/<distro>/docker.sock`, visible to every WSL2 distro; the entry uses the
   default distro (`$WSL_DISTRO_NAME`; here `Ubuntu-20.04`). The minimal `kiri` distro has no
@@ -196,39 +198,48 @@ labels (`limes/session`, `limes/managed-by=console`) and are never touched here.
 | `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` | passed when set (`--api-base`, `--api-style`) |
 | `LIMES_HOST_BRIDGE_URL` / `LIMES_HOST_BRIDGE_TOKEN` | loopback URL and per-`up` 64-hex token, **only when the P2 bridge started**; exposed by `GET /api/host` as `host_bridge`; absent → `host_bridge: null` |
 
-ADR 0035 closes the old platform gap: there is no registry/secrets mount or tool env to forward,
-because providers, MCP servers, skills, secrets and the managed `limes-toolhost` container are
-console-side; the entry forwards `LIMES_PERSON_LABEL` and `LIMES_TOOLHOST_IMAGE` and mounts the
-secret store. It still does **not** forward `LIMES_MAX_SESSIONS_PER_OWNER`,
-`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`, `LIMES_TOOLHOST_URL`,
-`LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`, or the nine file-I/O limits
+ADR 0035 closes the old registry/provider-key/toolhost gap: there is no registry/secrets mount
+or tool env to forward, because providers, MCP servers, skills, secrets and the managed
+`limes-toolhost` container are console-side; the entry forwards `LIMES_PERSON_LABEL` and
+`LIMES_TOOLHOST_IMAGE` and mounts the secret store. **Environment parity:** `up` now forwards the
+same optional knobs as Linux `start` — `LIMES_MAX_SESSIONS_PER_OWNER`,
+`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`, the nine file-I/O limits
 (`LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`,
 `LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`,
-`LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH`) the way Linux
-`start` does; those need an extended host entry or a hand-run container (do not put them in
-`/state`). It wires the network, internal URL and token, so provider leasing and MCP leases
+`LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH`),
+`LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`, and
+`LIMES_LAUNCHER_USER` (`uid:gid`, validated) — plus fixed `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`
+and `LIMES_LAUNCHER_SELINUX=off`. `LIMES_GIT_TOKEN*` are not forwarded (use `<config>/git.token`).
+It wires the network, internal URL and token, so provider leasing and MCP leases
 work; `LIMES_TOOLHOST_IMAGE` lets the console start the managed toolhost from a published tag.
 Session file I/O works (`/state` holds upload staging, `console.db`, snapshot blobs, seed
 `skills/`, and the session record; the agent's bind is read-only). Since v0.20.0 **`up` also starts the local-only P2 host bridge**
 ([ADR 0034](adr/0034-local-host-bridge.md)) as a detached child, passes
 `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` to the console only when healthy, and `down`
-stops it and removes `<state-dir>/host-bridge.json` (`0600`, fields in
-[operations](operations.md#local-host-bridge), no token). Windows/Kiri therefore report
+stops it: SIGTERM, then SIGKILL where the platform supports it (`process.platform !== "win32"`),
+and `<state-dir>/host-bridge.json` (`0600`, fields in
+[operations](operations.md#local-host-bridge), no token) is removed only once the process is
+gone; if it survives, the state file is kept and a warning names the pid. Linux `start`/`down`
+apply the same SIGTERM→SIGKILL and state-retention rule. Windows/Kiri therefore report
 `host_bridge: {"url","token"}` and offer **Open a folder…** / **Save to folder…**; a failed
 bridge warns and continues with `host_bridge: null`. It reads host-side
 `LIMES_HOST_BRIDGE_PICKER` (default PowerShell `FolderBrowserDialog`) and
 `LIMES_HOST_BRIDGE_MAX_*`, local-only (K8s: `host_bridge: null`); flow:
 [local-first](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder). The
-entry leaves `LIMES_AUDIT_FILE` unset: the console defaults to `<home>/audit/usage.jsonl`, so
-the socket launcher mounts `<state>/audit` at `/audit` in the gateway only — the same ledger
-path Linux `start` fixes.
+entry sets `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, so the socket launcher mounts
+`<state>/audit` at `/audit` in the gateway only — the same ledger path Linux `start` fixes.
 
 The socket is `root:docker` `0660` on the WSL side (gid 1001 here). Kiri's bind mount presents
 it in the console as `root:root` `0660` even when the host gid is passed to `GroupAdd`, and
 uid 1000 is not in group 0; the entry adds the socket gid and `0` as supplementary groups
-(`HostConfig.GroupAdd: ["1001", "0"]`, deduplicated) without changing `User` (uid 1000). The
-state directory must be writable by uid 1000: the default Windows-profile dir works through
-Kiri's drvfs mount; a WSL-distro dir should be created/owned by the WSL user.
+(`HostConfig.GroupAdd: ["1001", "0"]`, deduplicated) without changing `User` (uid 1000). Linux
+`limes-console start` uses the same rule for a non-root Kiri console container:
+`--group-add <socket-gid> --group-add 0` (deduplicated); a root bootstrap gets neither group nor
+`--userns=keep-id`. The state directory must be writable by uid 1000 and on WSL ext4: `up`
+defaults `--state-dir` to `<WSL home>/.limes` (on the distro's ext4) and refuses a Windows-drive
+(DrvFs) state dir before creating anything; `up` creates the config and `secrets/` dirs in WSL
+and `chmod 700` on `secrets` (DrvFs config dirs cannot enforce POSIX modes — protect them with
+Windows ACLs).
 
 `HostConfig.RestartPolicy` comes from `--restart` (default `unless-stopped`): an exited console
 is restarted with the same environment and `/state`; `down` or an explicit stop does not.
@@ -287,14 +298,16 @@ machine the socket is `/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock` and the r
 
 The entry refuses state/config that are the same directory or nested either way, and refuses a
 filesystem root, drive root, distro-rootfs root or shared home (`%USERPROFILE%` itself,
-`/home/<user>`) as either directory. State is mounted read-write at `/state`; do not put
-unrelated files in it — the console and its sessions can see them.
+`/home/<user>`) as either directory. Linux `start` applies the equivalent rule by refusing
+`$HOME` itself, `/`, `/root` and `/tmp` as the state home (the default `~/.limes` is a dedicated
+directory and keeps working). State is mounted read-write at `/state`; do not put unrelated
+files in it — the console and its sessions can see them.
 
 **State root, `console.db` and WAL (ADR 0032).** `<home>/console.db` is SQLite in WAL mode, so
 the state root must live on a **local POSIX filesystem**: a WSL ext4/Kiri volume, not a Windows
-DrvFs bind mount (`/mnt/c/...`). The default `%USERPROFILE%\.limes` maps to DrvFs under Kiri
-and is **not** suitable; give `--state-dir` (or `LIMES_HOME`) a directory inside the WSL
-distro's ext4 rootfs (e.g. `/home/you/.limes`, as a WSL path or
+DrvFs bind mount (`/mnt/c/...`). `up` defaults `--state-dir` to `<WSL home>/.limes` on the
+distro's ext4 and **refuses a Windows-drive state dir** before creating anything; an explicit
+`--state-dir` (or `LIMES_HOME`) may be a WSL path (e.g. `/home/you/.limes` or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. A refused WAL fails
 startup with a clear error; there is no fallback journal mode. `console.db` (+ `-wal`/`-shm`)
 is `0600`, **schema v6** (older versions migrate on open with rows preserved; an older console
@@ -324,7 +337,8 @@ With no `--wsl-distro`, the entry probes **in the default WSL distro** (via
 `$WSL_DISTRO_NAME` and lists `/mnt/wsl/kiri/sockets/*/docker.sock`. If the default distro's
 socket exists it is used; otherwise exactly one socket directory is used; several candidates
 produce an error asking for `--wsl-distro`; no socket points at `kiri engine start`. The
-socket's group id is read with `stat -c %g` and used as `GroupAdd`.
+socket's group id is read with `stat -c %g` and used as `GroupAdd` (deduplicated, and `0` is
+added alongside it for a non-root Kiri console container, on Windows and Linux alike).
 
 `--wsl-distro NAME` skips the probe and assumes `/mnt/wsl/kiri/sockets/NAME/docker.sock`
 unless `--socket PATH` says otherwise. `--socket` is a path **inside WSL**, not a Windows path.
@@ -386,9 +400,13 @@ socket `root:docker` gid 1001):
 
 ## MCP credential broker on Kiri
 
-The host entry creates the `limes-console-net` Docker network and starts the console on it
-(`LIMES_LAUNCHER_NETWORK=limes-console-net`). Session containers and the console-managed
-`limes-toolhost` container join it; each gateway reaches the console at
+The host entry creates the `limes-console-net` Docker network with the label
+`limes/console-network=limes-launcher` and starts the console on it
+(`LIMES_LAUNCHER_NETWORK=limes-console-net`); an existing same-named network is reused only when
+it carries that label, and a missing or different label is refused naming it. Linux `start`
+applies the same label check and refuses a foreign same-named network before creating anything.
+Session containers and the console-managed `limes-toolhost` container join it; each gateway
+reaches the console at
 `http://limes-console:18991`, presents `LIMES_MCP_INTERNAL_TOKEN`, and leases only the MCP
 servers allowed for its session. Providers/MCP servers/skills/secrets are configured in the
 console; provider/MCP credentials never enter the agent container, and the secret store is

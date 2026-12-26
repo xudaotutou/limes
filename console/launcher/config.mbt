@@ -103,7 +103,7 @@ pub fn LauncherSettings::from_env(
         Some(profile) => Some(profile)
         None =>
           return Err(
-            "\{launcher_profile_var} must be `kiri`, `docker` or `podman`, got \{debug_quote(raw_profile)}.\n\nThe runtime profile selects the launcher's container options: Podman adds `UsernsMode: keep-id` / `--userns=keep-id`, SELinux defaults follow the profile, and the session handle reports it. The socket backend defaults to `kiri`; the legacy local backend derives it from \{launcher_cmd_var} unless set here.",
+            "\{launcher_profile_var} must be `kiri`, `docker` or `podman`, got \{debug_quote(raw_profile)}.\n\nThe runtime profile selects the launcher's container options: rootless Podman adds `UsernsMode: keep-id` / `--userns=keep-id` (rootful Podman omits it), SELinux defaults follow the profile, and the session handle reports it. The socket backend defaults to `kiri`; the legacy local backend derives it from \{launcher_cmd_var} unless set here.",
           )
       }
     None => None

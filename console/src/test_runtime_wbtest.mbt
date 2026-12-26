@@ -35,7 +35,7 @@ fn empty_start_prepared() -> StartPrepared {
     network_alias: "",
     port: 0,
     user: "",
-    group_add: None,
+    group_add: [],
     userns_keep_id: false,
     selinux: false,
     home: "",
@@ -260,7 +260,9 @@ fn runtime_env(
   extra : Array[(String, String)],
 ) -> Map[String, String] {
   let pairs : Array[(String, String)] = [
-    ("HOME", @launcher.join_path(root, "home")),
+    // HOME is the user's home (not the state home): Linux `start` refuses LIMES_HOME=$HOME
+    // itself. The fixture keeps its state under <root>/home, a dedicated directory.
+    ("HOME", @launcher.join_path(root, "user-home")),
     ("LIMES_HOME", @launcher.join_path(root, "home")),
     ("PATH", @launcher.join_path(root, "bin")),
     ("LIMES_API_KEY", "sk-cli-test-secret-7c31"),

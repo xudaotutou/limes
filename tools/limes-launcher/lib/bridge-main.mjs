@@ -43,8 +43,13 @@ export function bridgeStateFileFor(
 ) {
   let hostDir = String(stateDir);
   if (platform === "win32" && /^\/(?!\/)/.test(hostDir)) {
+    if (typeof distro !== "string" || distro.trim() === "") {
+      throw new Error(
+        `cannot map WSL state directory ${JSON.stringify(stateDir)} to a Windows host path without a WSL distro; pass --wsl-distro or set WSL_DISTRO_NAME`,
+      );
+    }
     const rel = hostDir.replace(/^\/+/, "").replaceAll("/", "\\");
-    hostDir = `\\\\wsl.localhost\\${distro ?? "default"}\\${rel}`;
+    hostDir = `\\\\wsl.localhost\\${distro}\\${rel}`;
     return path.win32.join(hostDir, BRIDGE_STATE_FILENAME);
   }
   const join = platform === "win32" ? path.win32.join : path.posix.join;

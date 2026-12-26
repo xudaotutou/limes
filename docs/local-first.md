@@ -8,7 +8,10 @@ launcher. It is **single-person** — one shared bearer token (`LIMES_CONSOLE_TO
 gateway, and the value never enters the agent environment, argv, DB, audit or logs.
 
 Since 2026-12-20 the console server **always runs in a container** ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). "Local-first"
-means the **Linux host bootstrap** that starts that container and checks its images and socket boundary, not a console process on the host:
+means the host entry that starts that container and checks its images and socket boundary, not a console process on the host. **Linux** uses the
+native `limes-console setup`/`start`/`down` bootstrap documented on this page; **Windows/Kiri** and **macOS (Docker Desktop/OrbStack/Colima)** use
+[tools/limes-launcher](../tools/limes-launcher/README.md) (`up`/`down`/`status`), which starts the same `limes-console:dev` container with the same
+network, mounts, env knobs and P2 bridge ([Windows/Kiri](kiri-local.md), [macOS](../tools/limes-launcher/README.md#macos-docker-desktop-orbstack-colima)):
 
 ```sh
 limes-console setup    # probe runtime/socket, check/pull session+console images, check toolhost image, write config.json, create secrets/
@@ -17,8 +20,8 @@ limes-console down     # stop the bridge, remove the owned console and limes-too
 ```
 
 The container runs `limes-console serve` with `LIMES_LAUNCHER=socket` and creates single-host sessions through the Docker-compatible Engine API over a
-Unix socket. Windows/Kiri uses [tools/limes-launcher](../tools/limes-launcher/README.md) for the same shape ([Console on Windows and
-Kiri](kiri-local.md)); Kubernetes runs the same `limes-console:dev` image as a Deployment with `LIMES_LAUNCHER=k8s`
+Unix socket. Windows/Kiri and macOS use [tools/limes-launcher](../tools/limes-launcher/README.md) for the same shape; Kubernetes runs the same
+`limes-console:dev` image as a Deployment with `LIMES_LAUNCHER=k8s`
 ([deploying](deploy.md#the-console-optional)). `serve` remains the in-container, environment-driven entry. See
 [console/README.md](../console/README.md) for the API/launcher contract, [deploying](deploy.md) for deployment shapes, and [ADR
 0010](adr/0010-moonbit-console.md) / [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) for the decisions.
@@ -89,7 +92,8 @@ only a warning), creates the config directory and its `0700` `secrets/` store, w
 **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets** and **Retention** views. `start` re-checks config/runtime/socket/images, creates or reuses `limes-console-net`,
 starts the container with its mounts, waits for `GET /api/health`, prints the URL and a fresh token once, opens the browser and blocks. The console
 starts the managed `limes-toolhost` container itself when its image is present and reports real status in the **Toolhost** view (a missing image
-shows `failed` with a build hint; the console still runs). Ctrl-C/`SIGTERM` stops and removes the container it started; `--detach` prints the
+shows `failed` with a build hint; the console still runs). `limes-console-net` is reused only when it carries the `limes/console-network=limes-launcher`
+label; a same-named network without it is refused. Ctrl-C/`SIGTERM` stops and removes the container it started; `--detach` prints the
 URL/token and returns without opening the browser (remove with `down`). The token is not saved: a later `start` prints a new one and the old one
 stops working; `--no-open`/`LIMES_NO_BROWSER=1` skip the browser. With `build/console` on `PATH`, the commands are `limes-console setup|start|down`.
 
@@ -193,7 +197,7 @@ Setup environment:
 
 | variable | meaning |
 |---|---|
-| `LIMES_HOME` | Console state home, default `~/.limes` (`%USERPROFILE%\.limes` on Windows). Must not contain the config dir. |
+| `LIMES_HOME` | Console state home, default `~/.limes` (`<WSL home>/.limes` on Windows/Kiri, resolved on ext4; macOS console state is the `limes-console-state` Docker volume and `~/.limes` is only host bridge state). Must not contain the config dir; Linux `start` refuses `$HOME` itself, `/`, `/root` and `/tmp`; `up` refuses DrvFs state and unsafe WSL roots. |
 | `LIMES_UI_DIST` | Host UI directory fallback when `--ui-dist` is absent (optional). |
 | `LIMES_CONSOLE_CONFIG_DIR` | Config-directory override when `--config-dir` is absent. |
 | `LIMES_CONSOLE_SOCKET` | Runtime socket fallback when `--socket` is absent. |
@@ -236,7 +240,7 @@ K8s honour their own). **Host bridge (P2):** `start` launches the local bridge b
 
 | variable | effect on `start` |
 |---|---|
-| `LIMES_HOME` | State home mounted at `/state`; the config dir must stay outside it. |
+| `LIMES_HOME` | State home mounted at `/state`; the config dir must stay outside it. Linux `start` refuses `$HOME` itself, `/`, `/root` and `/tmp`; keep the default `~/.limes` or a dedicated directory (the config/home overlap rules still apply). |
 | `LIMES_NO_BROWSER` | `1`/`true`/`yes`/`on` skips opening the browser. |
 | `LIMES_CONSOLE_SOCKET` | Runtime socket when `config.json` has none (an older v1 file); Kiri needs it. |
 | `LIMES_LAUNCHER_USER` | Agent user inside sessions (default: `1000:1000` as root, else the host uid:gid). |
@@ -265,7 +269,9 @@ limes-console down [--config-dir DIR]
 Reads `config.json` and stops/removes the `limes-console` container **only when all three ownership labels match** (`app.kubernetes.io/name=limes`,
 `limes/console-role=console`, `limes/console-managed-by=limes-console`); a same-named foreign container is refused untouched, and an absent container
 is a success. It also stops the local host bridge recorded in `<home>/host-bridge.json` (best-effort; runs even when the container is already absent,
-never fails because the bridge is gone) and removes that state file, then **best-effort removes the owned `limes-toolhost` container** (only when its
+never fails because the bridge is gone): SIGTERM, a short wait, then SIGKILL; the state file is removed only once the process is gone. If the bridge
+survives SIGKILL, `down` warns and keeps the state file (the container removal still proceeds) so the process can be inspected or stopped manually.
+It then **best-effort removes the owned `limes-toolhost` container** (only when its
 labels `app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console` match; a foreign same-name container
 is never touched). Session containers and state files are left alone. There is no `status` subcommand on Linux; the Windows/Kiri launcher has one.
 
@@ -300,7 +306,7 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
 
 ## What `setup` does
 
-1. **Resolve the layout.** Home is `LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows); config dir is `--config-dir`, else
+1. **Resolve the layout.** Home is `LIMES_HOME`, else `~/.limes` (Windows/Kiri: `<WSL home>/.limes`; macOS: a Docker volume, not a host path); config dir is `--config-dir`, else
   `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`, falling back to `%USERPROFILE%\.config\limes`). Paths resolve
   against the nearest existing ancestor with `realpath` plus lexical normalization. The config dir must not be the home or inside it, and the home
   must not be inside the config dir; the error names the failed rule.
@@ -341,7 +347,8 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
 
 ## What `start` does
 
-1. **Read the config and preflight.** Missing `config.json` is a clear "run setup first" error. The config dir must be outside the home; `<config>/secrets`
+1. **Read the config and preflight.** Missing `config.json` is a clear "run setup first" error. The config dir must be outside the home; on Linux the
+  state home itself must not be `$HOME`, `/`, `/root` or `/tmp` (use the default `~/.limes` or another dedicated directory); `<config>/secrets`
   is ensured `0700`. Config, runtime, both images and the socket are checked with no fallback and **no pull**: a missing image points at
   `just image`/`just console-image`, a missing socket names the runtime and `setup --socket`, a missing UI directory does not fail (the image serves
   `/ui`), and only the configured runtime's command is used. **No provider key is required or read**; a missing toolhost image does not fail `start`.
@@ -349,11 +356,14 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
   **host-bridge token**. The console token is printed once and never saved to disk/URL/audit (`console.db`)/UI; it is passed in the container env. The
   bridge token is never printed or persisted; it goes only to the bridge child and, when it started, the container. Piped stdout holds the console token
   — treat it like a credential.
-3. **Ensure the network.** `limes-console-net` is created if absent (existing reused); the console joins as `limes-console` and every session pair
-  joins the same network.
-4. **Start the local host bridge (P2).** Before the container, `start` stops any bridge recorded in `<home>/host-bridge.json`, starts `limes-console
-  bridge` detached with the fresh token and origins, and waits up to 5 s for the state file and `/health`; failure warns and continues without bridge
-  env (`host_bridge: null`), and a failed container start stops the bridge it just started. Details:
+3. **Ensure the network.** `limes-console-net` is created if absent with the label `limes/console-network=limes-launcher`; an existing network is
+  reused only when it carries that label. A same-named network with a missing or different label is foreign and refused untouched (naming the label),
+  before any container is created. The console joins as `limes-console` and every session pair joins the same network.
+4. **Start the local host bridge (P2).** Before the container, `start` stops any bridge recorded in `<home>/host-bridge.json` (SIGTERM, then SIGKILL
+  after a short wait; the state file is removed only when the process is gone). A previous bridge that survives SIGKILL keeps its state file and
+  prevents a replacement bridge from starting (the warning continues without bridge env); `start` then launches `limes-console bridge` detached with
+  the fresh token and origins and waits up to 5 s for the state file and `/health`; failure warns and continues without bridge env
+  (`host_bridge: null`), and a failed container start stops the bridge it just started. Details:
   [P2](#the-local-host-bridge-p2-open-a-folder--save-to-folder).
 5. **Run the console container.** An existing `limes-console` with all three labels is replaced first; a same-named container with other labels is
   foreign and refused untouched. It runs through the runtime CLI as `run -d --name limes-console --label … --network limes-console-net --network-alias
@@ -413,12 +423,20 @@ Mounts:
 The nested read-write `secrets` mount over the read-only `/config` is the only writable part of the config directory; it never enters a session
 container, and the console container gets only `/state`, `/config`, `/config/secrets` and the runtime socket.
 
-**User and ownership.** When `start` runs as root the console container runs as `0:0`; the existing root ownership rules hand `sessions/<id>` and
-`ephemeral/<id>` to `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to image user `1000:1000`; a failed chown fails
-the start before any container runs. A normal user runs the console as the host `uid:gid` with no chown, adding the runtime socket's numeric group on
-Docker/Kiri (`--group-add`) while Podman uses `--userns=keep-id`. SELinux `:z` follows the resolved `on`/`off` rule. `LIMES_LAUNCHER_USER=0:0` runs
-session agents as root. The config dir and secret store stay outside the state home, and `/config` + `/config/secrets` are mounted in the console
-container only — session containers never receive them.
+**User and ownership.** When `start` runs as root (the root bootstrap) the console container runs as `0:0` and gets neither `--group-add` nor
+`--userns=keep-id` — including on Podman, which is rootful in this case (rootful Podman rejects keep-id). The existing root ownership rules hand
+`sessions/<id>` and `ephemeral/<id>` to `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to image user `1000:1000`;
+a failed chown fails the start before any container runs. A non-root bootstrap runs the console as the host `uid:gid` with no chown and assumes
+rootless Podman: it adds `--userns=keep-id` on Podman (rootless keep-id maps the invoking host user), the runtime socket's numeric group on Docker,
+and on Kiri both the socket's numeric group and group `0` (Kiri's bind-mounted socket appears `root:root` `0660` inside the container, as on
+Windows/Kiri). A non-root bootstrap against a rootful Podman daemon is not auto-detected: keep-id is only valid for rootless Podman, so use the root
+bootstrap (or explicit user/socket setup) for a rootful daemon.
+
+Session agent and gateway containers follow the same split: on rootless Podman both get `UsernsMode: keep-id` (so the gateway can write the
+host-owned `/audit` ledger as well as the agent's state binds); on rootful Podman, Docker and Kiri neither gets `UsernsMode`. The agent always keeps
+`User: LIMES_LAUNCHER_USER`; the gateway keeps the image default user (`1000:1000`). SELinux `:z` follows the resolved `on`/`off` rule.
+`LIMES_LAUNCHER_USER=0:0` runs session agents as root. The config dir and secret store stay outside the state home, and `/config` +
+`/config/secrets` are mounted in the console container only — session containers never receive them.
 
 ## `config.json`, the secret store and `git.token`
 
@@ -474,7 +492,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -483,8 +501,10 @@ the config directory.
 
 The separation is a security property: the state home is mounted read-write at `/state` in the console container and into session state binds, while
 the config dir, secret store and Git token live outside it (mounted into the console container only). If the config dir or secret store lived under
-the home, that mount would put secrets within the agent's reach. `setup` and `start` therefore refuse a same-directory or nested layout, and
-supporting a shell whose `HOME` and `LIMES_HOME` overlap requires moving one of them.
+the home, that mount would put secrets within the agent's reach. `setup` and `start` therefore refuse a same-directory or nested layout, and Linux
+`start` additionally refuses obviously unsafe state homes — `$HOME` itself, `/`, `/root` and `/tmp` — because `/state` is mounted read-write and
+holds sessions and the control-plane store; the normal default `~/.limes` (a dedicated directory under `$HOME`) keeps working. If a shell sets
+`LIMES_HOME` to `$HOME` itself, move it to a dedicated directory such as `~/.limes`.
 
 ## Sessions: the socket launcher
 
@@ -530,9 +550,12 @@ The socket launcher uses the same local rules the host-native console did:
   by hand with `serve` or the legacy host-CLI launcher, the launcher still resolves `LIMES_AUDIT_FILE` (or `<home>/audit/usage.jsonl`), keeps its
   basename under `/audit`, and applies the same directory rules: inside `LIMES_HOME` only `<home>/audit` and its subdirectories are allowed; the home,
   its ancestors and every other in-home location are refused, and a directory outside the home is allowed. K8s keeps its own `/audit` volume.
-- **Ownership.** A root bootstrap runs the console container as `0:0` and the existing root rules chown `sessions/<id>` and `ephemeral/<id>` to
-  `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to `1000:1000`; a non-root bootstrap runs as the host uid:gid and does
-  no chown. A failed chown fails the start before any container runs.
+- **Ownership.** A root bootstrap (rootful Podman, Docker or Kiri) runs the console container as `0:0` with no keep-id and the existing root rules chown
+  `sessions/<id>` and `ephemeral/<id>` to `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to `1000:1000`; a failed chown
+  fails the start before any container runs. A non-root bootstrap runs the console as the host uid:gid and does no chown; on rootless Podman the agent and
+  gateway both get `UsernsMode: keep-id` so they map to the host user (the gateway needs it to write the host-owned `/audit` ledger), while Docker/Kiri
+  sessions omit keep-id and the agent runs as `LIMES_LAUNCHER_USER`. Local `keep-id` and non-1000 host-user combinations are unit-tested, not
+  live-verified (see [limits](limitations.md#console-deployment-and-session-files)).
 
 ## Files and outputs
 
@@ -888,8 +911,9 @@ Human files share the source limits (no separate variable). The `outputs/artifac
 entries. Repository/project sessions use the same `FileLimits` (`LIMES_MAX_SESSION_SOURCE_BYTES` caps the whole seed including `.git`) with fixed
 bounds: repo URL 1–2048 bytes, ref 200, push branch 200, project name 1–100, project instructions 16,384 bytes, clone/push timeout 120 s each; no
 separate Git limit variable. `git` is a console-image control-plane dependency (agent image unchanged). The nine values are positive integers; a bad
-value is a `FileLimits` parse error naming the variable; `start` forwards them when set, `serve`/K8s read the console environment; the Windows/Kiri
-Windows/Kiri launcher forwards `LIMES_PERSON_LABEL` and `LIMES_TOOLHOST_IMAGE` but not quotas, retention, `LIMES_TOOLHOST_URL`/`LIMES_TOOL_AUTO_GLOBAL`/`LIMES_TOOL_PROPOSALS` or these limits yet ([kiri-local.md](kiri-local.md)).
+value is a `FileLimits` parse error naming the variable; `start` forwards them when set, `serve`/K8s read the console environment; `tools/limes-launcher up`
+(Windows/Kiri and macOS) forwards the same optional set, plus `LIMES_PERSON_LABEL`, `LIMES_TOOLHOST_IMAGE`, `LIMES_LAUNCHER_USER`, fixed
+`LIMES_AUDIT_FILE=/state/audit/usage.jsonl` and `LIMES_LAUNCHER_SELINUX=off` ([kiri-local.md](kiri-local.md)).
 
 **Host bridge limits (P2)** are separate and read by the bridge process, not the console: `LIMES_HOST_BRIDGE_MAX_FILES` (default `200`),
 `LIMES_HOST_BRIDGE_MAX_BYTES` (`134217728`, 128 MiB), `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` (`33554432`, 32 MiB); they bound the snapshot walk (grant
@@ -1017,7 +1041,7 @@ launcher and for Kubernetes with `LIMES_LAUNCHER_STATE_PVC`; without the claim (
 controls, and uploads or a create with sources, a repository or a project are refused with 400 instead of writing a seed the Pod cannot see. The
 legacy local launcher also reports `files: false` and refuses with 400; the read-only `LIMES_LAUNCHER=none` console keeps its **501** for `POST
 /api/sessions` (its read-only check runs before JSON parsing), while uploads are still 400. **`host_bridge` is non-null only on a local host entry**
-(Linux `start`, Windows `up`); Kubernetes, remote consoles and `serve` without bridge env return `null`, and no K8s manifest, Secret, env or volume is
+(Linux `start`, Windows/Kiri and macOS `up`); Kubernetes, remote consoles and `serve` without bridge env return `null`, and no K8s manifest, Secret, env or volume is
 added for the bridge. The bridge is **not** a host mount or live sync: the console container mounts only `/state`, `/config`, `/config/secrets`
 (local) and the runtime socket; on K8s the secret store is the `limes-console-secrets` PVC (the store is never mounted into a session Pod), and skill bytes come from the existing ConfigMap path.
 
@@ -1084,7 +1108,10 @@ store](operations.md#console-state-store-sqlite-wal).
 
 ### Filesystem and replica requirements
 
-- **Local POSIX filesystem only:** WAL needs shared memory and POSIX locking; no NFS/SMB/RWX for `<home>`/`console.db`. **One console replica** (one
+- **Local POSIX filesystem only:** WAL needs shared memory and POSIX locking; no NFS/SMB/RWX for `<home>`/`console.db`. **Windows/Kiri:** the
+  state root must be on WSL ext4 (default `<WSL home>/.limes`; a Windows-drive/DrvFs state dir is refused). **macOS:** the state root is the
+  `limes-console-state` Docker volume on the VM filesystem; do not replace it with a host VirtioFS bind. Export the volume (stop the console first)
+  plus `<config>/secrets` and `git.token` to back up. **One console replica** (one
   writer; multi-node/HA is Phase 3 Postgres). **Kubernetes:** the DB lives on the console's own `/state` PVC (`limes-console-state`), single-node in
   Phase 1. **Windows/Kiri:** state root on a WSL ext4/Kiri volume, not DrvFs. **Ownership:** host-owned, outside the agent's write reach; the console is
   the only DB writer; the toolhost reads only `<home>/tools/active`; session records remain model-writable files; human-file bytes sit on the read-only
@@ -1396,9 +1423,9 @@ legacy host-CLI profiles use the same names.
 
 | runtime | probe | profile notes |
 |---|---|---|
-| **Kiri** (socket default / primary) | `kiri version`; `kiri info`, falling back to `kiri engine status`; `kiri image inspect` | `kiri run -d --user <LIMES_LAUNCHER_USER> …`, `--cap-drop=ALL`, `--security-opt no-new-privileges:true`, `--pids-limit=256`, `--memory=1g`, `--cpus=1`, `--read-only`, `/tmp` tmpfs; no `--userns=keep-id`. Root-equivalent runtime; validated against Kiri 0.3.3 on AlmaLinux 9 (`--user 1000:1000` and `0:0`). On Linux it needs an explicit socket; Windows/Kiri uses `limes-launcher`. |
-| **Docker** (fallback) | `docker version`, `docker info`, `docker image inspect` | Agent as `LIMES_LAUNCHER_USER` (default `1000:1000`; host directories must be usable by that uid or mapped); no `--userns=keep-id`. |
-| **Podman** (supported) | `podman version`, `podman info`, `podman image inspect` | `--userns=keep-id`; SELinux `:z` on Linux. Rootless keep-id maps the invoking host user; state/workspace ownership needs a matching uid mapping. `LIMES_LAUNCHER_SELINUX` (`auto` = `:z` for Podman on Linux; for Docker/Kiri only when the host reports SELinux) and `LIMES_LAUNCHER_PULL` tune labelling and image policy. |
+| **Kiri** (socket default / primary) | `kiri version`; `kiri info`, falling back to `kiri engine status`; `kiri image inspect` | `kiri run -d --user <LIMES_LAUNCHER_USER> …`, `--cap-drop=ALL`, `--security-opt no-new-privileges:true`, `--pids-limit=256`, `--memory=1g`, `--cpus=1`, `--read-only`, `/tmp` tmpfs; no `--userns=keep-id`. A non-root console container additionally gets the socket's numeric group and group `0` (`--group-add <socket-gid> --group-add 0`) because Kiri's bind-mounted socket appears `root:root` `0660`; a root bootstrap gets neither. Root-equivalent runtime; validated against Kiri 0.3.3 on AlmaLinux 9 (`--user 1000:1000` and `0:0`). On Linux it needs an explicit socket; Windows/Kiri uses `limes-launcher`. |
+| **Docker** (fallback) | `docker version`, `docker info`, `docker image inspect` | Agent as `LIMES_LAUNCHER_USER` (default `1000:1000`; host directories must be usable by that uid or mapped); no `--userns=keep-id`. A non-root console container gets the runtime socket's numeric group (`--group-add <socket-gid>`); a root bootstrap gets none. |
+| **Podman** (supported) | `podman version`, `podman info`, `podman image inspect` | Rootless Podman (non-root bootstrap) uses `--userns=keep-id` on the console container and `UsernsMode: keep-id` on both the session agent and gateway, mapping the invoking host user; it adds no `--group-add`. Rootful Podman (root bootstrap) omits keep-id everywhere (rootful Podman rejects it): the console runs as `0:0`, the agent keeps `User: LIMES_LAUNCHER_USER`, and the root chown rules apply. Running the bootstrap non-root against a rootful daemon is not auto-detected — keep-id is only for rootless Podman — so use the root bootstrap or explicit user/socket setup. SELinux `:z` on Linux (`LIMES_LAUNCHER_SELINUX`; `auto` = `:z` for Podman on Linux, for Docker/Kiri only when the host reports SELinux) and `LIMES_LAUNCHER_PULL` tune labelling and image policy. |
 | **Kubernetes** (advanced) | env-driven only | `deploy/console.yaml` runs `limes-console:dev` with `LIMES_LAUNCHER=k8s` and creates a Pod per session with `kubectl`. Not configured by `setup`/`start`. Soft stop is 501; delete the Pod instead. |
 
 All profiles mount the workspace read-only as a seed, the session state directory writable under `/state/sessions/<id>`, the per-session human
@@ -1429,6 +1456,8 @@ phase and soft stop (`REQUIRE=1` in CI).
 | symptom | what it means / what to do |
 |---|---|
 | `the config directory … is the same directory` / `is inside the console home` / `the console home … is inside the config directory` | Config dir (secrets, `git.token`) must live outside `LIMES_HOME`, and the home must not sit under the config dir. Move one or set `--config-dir`. |
+| `the console state home "…" is unsafe for limes-console start` | Linux `start` refuses `$HOME` itself, `/`, `/root` and `/tmp` as `LIMES_HOME` (the state home is mounted read-write and holds sessions and the control-plane store). Unset `LIMES_HOME` for the default `~/.limes`, or point it at a dedicated directory. |
+| `refusing to reuse existing network "limes-console-net"` | A same-named network exists without the label `limes/console-network=limes-launcher` (or with another value), or its labels could not be read; `start` never adopts it. Remove/rename it (`docker network rm limes-console-net` with the containers gone) or fix the label, then rerun. Nothing is changed before the refusal. |
 | `no config.json at …` | `start`/`down` need a config written by `setup` in the same config dir (`--config-dir`/`LIMES_CONSOLE_CONFIG_DIR`). |
 | `no provider configured` / provider lease fails | The console has no enabled provider yet: add one in the **Providers** view or `POST /api/providers` (a `provider.key` is no longer read by `setup`/`start`/`serve`). On K8s the key Secret reference is optional: lease-only installs need no `limes-credentials`, and a configured key source is ignored with a warning under lease. |
 | Toolhost shows `failed` / active DB tools are `served:false` | The managed image is missing (`just image-toolhost`, or set `LIMES_TOOLHOST_IMAGE` to a published tag like `ghcr.io/xudaotutou/limes-toolhost:0.21.2`) or the runtime refused to start it; the view's `detail` says why. Start/restart from the **Toolhost** view or `POST /api/toolhost/start`. |
@@ -1444,7 +1473,7 @@ phase and soft stop (`REQUIRE=1` in CI).
 | The browser did not open | Use the printed base URL and token; openers are best-effort (`--no-open`/`LIMES_NO_BROWSER=1` disable them). |
 | The token was lost, or a page says 401 | `start` prints a fresh token each run and never persists the old one; restart `start`. `serve` uses `LIMES_CONSOLE_TOKEN`. |
 | `LIMES_CONSOLE_TOKEN is not set` | You ran `serve` (or no command) without a token; use `start` or set `LIMES_CONSOLE_TOKEN`. |
-| `permission denied` writing `sessions/` or `/human` | Container user and home files disagree: sessions run as `LIMES_LAUNCHER_USER` (default `1000:1000`); Podman adds `keep-id`. A root bootstrap chowns session/ephemeral/audit dirs (failed chown fails the start); a non-root bootstrap runs as host uid:gid with no chown, so its uid must own the dirs. Adjust `LIMES_LAUNCHER_USER` or run as the matching user. |
+| `permission denied` writing `sessions/` or `/human` | Container user and home files disagree: sessions run as `LIMES_LAUNCHER_USER` (default `1000:1000`); rootless Podman adds keep-id to the agent and gateway, rootful Podman, Docker and Kiri omit it. A root bootstrap (including rootful Podman) chowns session/ephemeral/audit dirs (failed chown fails the start); a non-root bootstrap runs as host uid:gid with no chown, so its uid must own the dirs. For rootful Podman run the bootstrap as root (or set up the socket/user explicitly); for Kiri the non-root console also gets group `0` so it can open the socket. Adjust `LIMES_LAUNCHER_USER` or run as the matching user. |
 | A Kiri launch behaves like root unexpectedly | `LIMES_LAUNCHER_USER` defaults to `1000:1000`; `0:0` deliberately runs the agent as root. Kiri is root-equivalent: downweight its agents and expose no host secrets. |
 | `could not give … to …: chown exited …` | A root bootstrap could not hand host dirs to container users: use a numeric `LIMES_LAUNCHER_USER` (`1000:1000` or `0:0`) or run as that user; the start stops before any container runs. |
 | `limes-toolhost` container is foreign / refused | It lacks the console's toolhost labels (`app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console`); the console never reads, stops or replaces it. Remove/rename it or use a separate external toolhost via `LIMES_TOOLHOST_URL`. |
@@ -1468,9 +1497,10 @@ phase and soft stop (`REQUIRE=1` in CI).
 ## What this page does not cover
 
 - **Installers, signed binaries, Windows native, live real-runtime runs, real provider HTTPS, Kubernetes through setup/start, P3 connectors and the
-  bridge as live sync** are not covered or proven here: the console ships as a container image built from source; Windows branches and the PowerShell
-  picker are implemented but not exercised on Windows; recorded evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 flow and the Windows/Kiri
-  E2E; a recorded live Docker/Podman/Kubernetes run is pending. See [limitations](limitations.md), [Kiri console deploy](kiri-console-deploy.md),
+  bridge as live sync** are not covered or proven here: the console ships as a container image built from source; the Windows/Kiri and macOS host entries
+  (WSL/Kiri, Docker Desktop/OrbStack/Colima, PowerShell/osascript pickers, volume state) are implemented and offline-tested but not exercised on those
+  platforms; recorded evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 flow and the Windows/Kiri E2E; a recorded live
+  Docker/Podman/Kubernetes run is pending. See [limitations](limitations.md), [Kiri console deploy](kiri-console-deploy.md),
   [deploying](deploy.md#the-console-optional), [What is not in P0–P2](#what-is-not-in-p0p1ap1bp2) and [Local host bridge
   limits](limitations.md#local-host-bridge-p2).
 - **Person label, quotas, retention and audit details** are in [the console](../console/README.md) and [operations](operations.md).

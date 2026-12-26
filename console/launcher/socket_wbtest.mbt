@@ -331,32 +331,53 @@ async test "socket: status reads inspect and stop validates labels then deletes 
 }
 
 ///|
-async test "socket: podman sets UsernsMode keep-id on the agent; kiri and docker omit it" {
+async test "socket: rootful/rootless keep-id matrix for agent and gateway (non-1000 user)" {
   let root = temp_root("limes-socket-userns")
   let settings = socket_test_settings(root)
+  settings.user = "2001:2002"
   let spec = SessionSpec::new("a socket-launched task")
   for
-    pair in [
-      (RuntimeProfile::Podman, true),
-      (RuntimeProfile::Docker, false),
-      (RuntimeProfile::Kiri, false),
+    profile in [
+      RuntimeProfile::Podman,
+      RuntimeProfile::Docker,
+      RuntimeProfile::Kiri,
     ] {
-    let (profile, expected) = pair
     settings.profile = profile
-    let body = socket_agent_create_body(
-      settings, "userns-1", spec, "/host/state", "/host/state/workspaces/userns-1",
-      "/host/state/human/userns-1", "/host/state/sessions/userns-1", "/host/state/ephemeral/userns-1",
-      "limes-userns-1", false,
-    ).stringify()
-    check(
-      body.contains("\"UsernsMode\":\"keep-id\"") == expected,
-      "profile \{profile.as_str()} keep-id expectation",
-    )
-    // The option belongs on the agent container only, never in its User field.
-    check(
-      body.contains("\"User\":\"1000:1000\""),
-      "agent keeps the configured user",
-    )
+    for console_is_root in [true, false] {
+      // Only rootless Podman maps the host user with keep-id; rootful Podman rejects it,
+      // and Docker/Kiri never use it.
+      let keep_id = profile is RuntimeProfile::Podman && !console_is_root
+      let agent = socket_agent_create_body(
+        settings, "userns-1", spec, "/host/state", "/host/state/workspaces/userns-1",
+        "/host/state/human/userns-1", "/host/state/sessions/userns-1", "/host/state/ephemeral/userns-1",
+        "limes-userns-1", false, keep_id,
+      ).stringify()
+      let gateway = socket_gateway_create_body(
+        settings, spec, "sk-matrix-secret", "limes-userns-1", "agent-name", "/host/state/audit",
+        "/audit/usage.jsonl", false, keep_id,
+      ).stringify()
+      let case = "\{profile.as_str()} console_is_root=\{console_is_root}"
+      check(
+        agent.contains("\"UsernsMode\":\"keep-id\"") == keep_id,
+        "agent keep-id expectation for \{case}",
+      )
+      // The agent keeps the configured non-1000 user; rootful Podman still runs it as
+      // settings.user and simply omits keep-id.
+      check(
+        agent.contains("\"User\":\"2001:2002\""),
+        "agent keeps the configured non-1000 user for \{case}",
+      )
+      // The gateway follows the same keep-id rule so rootless Podman maps it to the host
+      // user and it can write the host-owned /audit ledger. Rootful Podman omits it too.
+      check(
+        gateway.contains("\"UsernsMode\":\"keep-id\"") == keep_id,
+        "gateway keep-id expectation for \{case}",
+      )
+      check(
+        !gateway.contains("\"User\":"),
+        "gateway keeps the image default user (no User override) for \{case}",
+      )
+    }
   }
   cleanup(root)
 }
@@ -395,13 +416,16 @@ async test "socket: start accepts kiri, docker and podman profiles" {
     }
     Ok(SocketResponse::{ status: 404, body: "not found", })
   }
+  // `start` computes keep-id from the profile and whether this console process is root:
+  // Podman is keep-id only for a rootless console; rootful Podman, Docker and Kiri omit it.
+  let console_is_root = host_is_root()
   for
-    pair in [
-      (RuntimeProfile::Podman, true),
-      (RuntimeProfile::Docker, false),
-      (RuntimeProfile::Kiri, false),
+    profile in [
+      RuntimeProfile::Podman,
+      RuntimeProfile::Docker,
+      RuntimeProfile::Kiri,
     ] {
-    let (profile, expect_keep_id) = pair
+    let expect_keep_id = profile is RuntimeProfile::Podman && !console_is_root
     settings.profile = profile
     let launcher = SocketLauncher::with_exchange(
       settings,
@@ -427,17 +451,18 @@ async test "socket: start accepts kiri, docker and podman profiles" {
           Some(value) => value
           None => fail("create request has no body")
         }
+        let case = "\{profile.as_str()} (console_is_root=\{console_is_root})"
         if request.path.contains("gateway") {
           saw_gateway = true
           check(
-            !body.contains("UsernsMode"),
-            "gateway never gets UsernsMode (it shares the agent namespaces)",
+            body.contains("\"UsernsMode\":\"keep-id\"") == expect_keep_id,
+            "gateway keep-id expectation for \{case}",
           )
         } else {
           saw_agent = true
           check(
             body.contains("\"UsernsMode\":\"keep-id\"") == expect_keep_id,
-            "agent keep-id expectation for \{profile.as_str()}",
+            "agent keep-id expectation for \{case}",
           )
         }
       }

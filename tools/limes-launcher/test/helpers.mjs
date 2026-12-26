@@ -62,6 +62,7 @@ export class FakeDocker {
     this.calls = [];
     this.containers = new Map();
     this.networks = new Map();
+    this.volumes = new Map();
     this.nextId = "b".repeat(64);
     for (const container of containers) this.add(container);
   }
@@ -98,7 +99,25 @@ export class FakeDocker {
 
   async inspectImage(image) {
     this.calls.push({ name: "inspectImage", args: [image] });
+    if (typeof this.image === "function") return this.image(image);
     return this.image;
+  }
+
+  async inspectVolume(name) {
+    this.calls.push({ name: "inspectVolume", args: [name] });
+    return this.volumes.get(name) ?? null;
+  }
+
+  async createVolume(name) {
+    this.calls.push({ name: "createVolume", args: [name] });
+    const volume = {
+      Name: name,
+      Driver: "local",
+      Mountpoint: "/var/lib/docker/volumes/" + name + "/_data",
+      Labels: { "limes/console-network": "limes-launcher" },
+    };
+    this.volumes.set(name, volume);
+    return volume;
   }
 
   async inspectContainer(ref) {

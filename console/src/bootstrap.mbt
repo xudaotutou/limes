@@ -12,7 +12,7 @@
 ///|
 /// Identity of the process running the host entry. `socket_gid` is the runtime socket's
 /// numeric group, read only when the console container runs as a non-root user on a
-/// profile that does not use Podman's `keep-id`.
+/// profile that does not use Podman's `keep-id` (Docker and Kiri).
 #derive(Eq, Debug)
 pub(all) struct ConsoleIdentity {
   uid : String
@@ -63,6 +63,14 @@ pub let console_container_name : String = "limes-console"
 
 ///|
 pub let console_network_name : String = "limes-console-net"
+
+///|
+/// Ownership label on the console network, shared with the Windows entry: a same-named
+/// network without it is foreign and refused, never reused.
+let console_network_label : String = "limes/console-network"
+
+///|
+let console_network_label_value : String = "limes-launcher"
 
 ///|
 pub let console_network_alias : String = "limes-console"
@@ -408,7 +416,10 @@ pub(all) struct ConsoleRunSpec {
   network_alias : String
   port : Int32
   user : String
-  group_add : String?
+  /// Supplementary groups (`--group-add` each). A non-root Docker console gets the
+  /// runtime socket's gid; Kiri also gets group 0 because its bind-mounted socket appears
+  /// root:root 0660; Podman rootless maps the user with `--userns=keep-id` instead.
+  group_add : Array[String]
   userns_keep_id : Bool
   selinux : Bool
   home : String
@@ -431,6 +442,21 @@ pub fn console_bind(
 }
 
 ///|
+/// Supplementary groups for a non-root console container (Docker/Kiri; root and rootless
+/// Podman pass none): Docker gets the runtime socket's gid; Kiri gets that gid and group
+/// `0` because its bind-mounted socket appears root:root 0660. Duplicate `0` is collapsed.
+pub fn console_supplementary_groups(
+  profile : @launcher.RuntimeProfile,
+  socket_gid : String,
+) -> Array[String] {
+  if profile is @launcher.RuntimeProfile::Kiri && socket_gid != "0" {
+    [socket_gid, "0"]
+  } else {
+    [socket_gid]
+  }
+}
+
+///|
 /// The complete `run` argument vector (without the runtime command itself, which is
 /// `spec.command`): name, three labels, network/alias, loopback port publishing, user
 /// and group/namespace options, the state/config/secrets/socket mounts,
@@ -449,12 +475,9 @@ pub fn console_run_argv(spec : ConsoleRunSpec) -> Array[String] {
   args.push("127.0.0.1:\{spec.port}:\{console_internal_port}")
   args.push("--user")
   args.push(spec.user)
-  match spec.group_add {
-    Some(gid) => {
-      args.push("--group-add")
-      args.push(gid)
-    }
-    None => ()
+  for gid in spec.group_add {
+    args.push("--group-add")
+    args.push(gid)
   }
   if spec.userns_keep_id {
     args.push("--userns=keep-id")
@@ -603,9 +626,72 @@ pub async fn container_logs_tail(
 }
 
 ///|
-/// Create the network if `network inspect` does not find it; an existing network is
-/// reused. A create that races with another creator is accepted when the follow-up
-/// inspect succeeds.
+/// Parse the labels of the network object returned by `network inspect` (Docker and
+/// Podman both return a JSON array of network objects; accept a bare object too). A
+/// missing Labels object is an empty map so the ownership check refuses it.
+fn network_labels_from_inspect(
+  body : String,
+) -> Result[Map[String, String], String] {
+  let parsed = @json.parse(body) catch {
+    _ => return Err("network inspect output is not readable JSON")
+  }
+  let object = match parsed {
+    @json.Json::Array(items) =>
+      match items {
+        [first, ..] => Some(first)
+        [] => None
+      }
+    @json.Json::Object(_) => Some(parsed)
+    _ => None
+  }
+  let map = match object {
+    Some(@json.Json::Object(map)) => map
+    _ => return Err("network inspect output does not contain a network object")
+  }
+  let labels_json = match map.get("Labels") {
+    Some(value) => Some(value)
+    None => map.get("labels")
+  }
+  match labels_json {
+    None => Ok(Map([]))
+    Some(@json.Json::Object(labels)) => {
+      let out : Map[String, String] = Map([])
+      for key, value in labels {
+        match value {
+          @json.Json::String(text) => out.set(key, text)
+          _ => ()
+        }
+      }
+      Ok(out)
+    }
+    Some(_) => Err("network inspect output has a non-object Labels field")
+  }
+}
+
+///|
+/// Why an existing same-named network cannot be reused: it does not carry
+/// `limes/console-network=limes-launcher` (a missing or different label). `None` when ours.
+fn console_network_labels_problem(labels : Map[String, String]) -> String? {
+  if labels.get(console_network_label) == Some(console_network_label_value) {
+    None
+  } else {
+    Some(
+      "it does not carry the console network label \{console_network_label}=\{console_network_label_value}",
+    )
+  }
+}
+
+///|
+fn console_network_reuse_error(network : String, problem : String) -> String {
+  "refusing to reuse existing network \{@core.debug_quote(network)}: \{problem}. It is not managed by limes-console; remove it or choose another network name. Nothing was changed."
+}
+
+///|
+/// Create the network when it is missing, or reuse an existing one only if it carries
+/// `limes/console-network=limes-launcher` (matching the Windows entry's `ensureNetwork`).
+/// A same-named network with a missing or different label is refused before anything is
+/// changed. A create that races with another creator is accepted only when the follow-up
+/// inspect finds our label.
 pub async fn ensure_console_network(
   runner : ProgramRunner,
   command : String,
@@ -625,12 +711,28 @@ pub async fn ensure_console_network(
       )
   }
   if existing.exit_code == 0 {
-    return Ok(())
+    let labels = match network_labels_from_inspect(existing.stdout) {
+      Ok(value) => value
+      Err(error) =>
+        return Err(
+          "refusing to reuse existing network \{@core.debug_quote(network)}: \{error}. It cannot be verified as managed by limes-console (label \{console_network_label}=\{console_network_label_value}); remove it or choose another network name. Nothing was changed.",
+        )
+    }
+    return match console_network_labels_problem(labels) {
+      None => Ok(())
+      Some(problem) => Err(console_network_reuse_error(network, problem))
+    }
   }
   let created = match
     runner(
       command,
-      ["network", "create", network],
+      [
+        "network",
+        "create",
+        "--label",
+        console_network_label + "=" + console_network_label_value,
+        network,
+      ],
       @launcher.filtered_env(),
       Some(30000),
     ) {
@@ -643,7 +745,7 @@ pub async fn ensure_console_network(
   if created.exit_code == 0 {
     return Ok(())
   }
-  // Another creator may have won the race; re-inspect before failing.
+  // Another creator may have won the race; re-inspect and verify it is ours before failing.
   let again = match
     runner(
       command,
@@ -655,13 +757,22 @@ pub async fn ensure_console_network(
     Err(_) => created
   }
   if again.exit_code == 0 {
-    Ok(())
-  } else {
-    let detail = command_detail(created)
-    Err(
-      "could not create network \{@core.debug_quote(network)} with \{@core.debug_quote(command)} (exit \{created.exit_code}\{if detail.length() > 0 { ": " + tail_text(detail, 500) } else { "" }})",
-    )
+    let labels = match network_labels_from_inspect(again.stdout) {
+      Ok(value) => value
+      Err(error) =>
+        return Err(
+          "refusing to reuse existing network \{@core.debug_quote(network)}: \{error}. It cannot be verified as managed by limes-console (label \{console_network_label}=\{console_network_label_value}); remove it or choose another network name. Nothing was changed.",
+        )
+    }
+    return match console_network_labels_problem(labels) {
+      None => Ok(())
+      Some(problem) => Err(console_network_reuse_error(network, problem))
+    }
   }
+  let detail = command_detail(created)
+  Err(
+    "could not create network \{@core.debug_quote(network)} with \{@core.debug_quote(command)} (exit \{created.exit_code}\{if detail.length() > 0 { ": " + tail_text(detail, 500) } else { "" }})",
+  )
 }
 
 ///|
@@ -804,6 +915,10 @@ async fn prepare_start_with(
   let config_dir = resolve_path_for(cwd, config_dir_raw, platform)
   let home_raw = resolve_home_raw(get, platform)
   let home = resolve_path_for(cwd, home_raw, platform)
+  match validate_state_home(home, get, cwd, platform) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   match validate_config_layout(home, config_dir, platform) {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -924,20 +1039,23 @@ async fn prepare_start_with(
       }
     None => if identity.is_root() { "1000:1000" } else { identity.uid_gid() }
   }
-  // A non-root console on Docker/Kiri needs the socket's group; Podman keep-id maps the
-  // host user instead.
-  let group_add : String? = if identity.is_root() ||
+  // A non-root console on Docker/Kiri needs the socket's group. Kiri also needs group 0
+  // because its bind-mounted socket appears root:root 0660 inside the container (as on
+  // Windows). Rootless Podman maps the host user with `--userns=keep-id` instead; a root
+  // bootstrap runs the console as 0:0 and needs neither.
+  let group_add : Array[String] = if identity.is_root() ||
     config.runtime is @launcher.RuntimeProfile::Podman {
-    None
+    []
   } else {
-    match identity.socket_gid {
-      Some(gid) => Some(gid)
+    let socket_gid = match identity.socket_gid {
+      Some(gid) => gid
       None =>
         match read_socket_gid(socket, runner) {
-          Ok(gid) => Some(gid)
+          Ok(gid) => gid
           Err(error) => return Err(error)
         }
     }
+    console_supplementary_groups(config.runtime, socket_gid)
   }
   // Toolhost image: host override or the local dev default; start never requires the
   // image to exist (the console reports the managed toolhost as failed with a hint).
@@ -1017,7 +1135,10 @@ async fn prepare_start_with(
     port,
     user: console_user,
     group_add,
-    userns_keep_id: config.runtime is @launcher.RuntimeProfile::Podman,
+    // `--userns=keep-id` is only for a rootless (non-root bootstrap) Podman: rootful
+    // Podman rejects keep-id because there is no invoking non-root user to map.
+    userns_keep_id: config.runtime is @launcher.RuntimeProfile::Podman &&
+    !identity.is_root(),
     selinux,
     home: home_real,
     config_dir,

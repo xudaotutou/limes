@@ -445,6 +445,49 @@ pub fn path_within(path : String, root : String, platform : String) -> Bool {
 }
 
 ///|
+/// Refuse obviously unsafe console state homes on Linux `start`: the filesystem root,
+/// `/root`, `/tmp`, or the user's `$HOME` directory itself. The state home is mounted
+/// read-write at `/state` in the console and session containers and holds sessions,
+/// workspaces and the control-plane DB, so it must be a dedicated directory such as
+/// `~/.limes` (the default), never a shared/system/user-home directory. The config/home
+/// overlap is checked separately by `validate_config_layout`.
+pub async fn validate_state_home(
+  home : String,
+  get : (String) -> String?,
+  cwd : String,
+  platform : String,
+) -> Result[Unit, String] {
+  if platform != "linux" {
+    return Ok(())
+  }
+  match non_empty(get, "HOME") {
+    Some(raw_home) => {
+      let resolved_home = resolve_path_for(cwd, raw_home, platform)
+      if is_same_path(home, resolved_home, platform) {
+        return Err(
+          "the console state home \{@core.debug_quote(home)} is unsafe for limes-console start: it is the user's HOME directory itself (HOME=\{@core.debug_quote(resolved_home)}). The state home is mounted read-write at /state and holds sessions and the control-plane store; use a dedicated directory such as ~/.limes (set LIMES_HOME).",
+        )
+      }
+    }
+    None => ()
+  }
+  let forbidden : Array[(String, String)] = [
+    ("/", "the filesystem root"),
+    ("/root", "/root (the root user's home)"),
+    ("/tmp", "the shared temporary directory /tmp"),
+  ]
+  for pair in forbidden {
+    let (path, reason) = pair
+    if is_same_path(home, path, platform) {
+      return Err(
+        "the console state home \{@core.debug_quote(home)} is unsafe for limes-console start: it is \{reason}. The state home is mounted read-write at /state and holds sessions and the control-plane store; use a dedicated directory such as ~/.limes (set LIMES_HOME).",
+      )
+    }
+  }
+  Ok(())
+}
+
+///|
 /// Refuse a layout where the config dir (holding config.json, the console secret store
 /// and the optional git.token) is inside the console home, or where the config dir and
 /// home are the same directory. Inputs must already be resolved absolute paths

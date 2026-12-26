@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Thin Windows host entry for the Kiri local console. See README.md in this
-// directory and docs/kiri-local.md for the environment it targets.
+// Thin host entry for the local console on Windows/Kiri and macOS (Docker
+// Desktop/OrbStack/Colima). See README.md in this directory, docs/kiri-local.md
+// and docs/local-first.md for the environments it targets.
 
 import os from "node:os";
 import { runCli } from "./lib/cli.mjs";

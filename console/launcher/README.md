@@ -29,7 +29,7 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `types.mbt` / `argv.mbt` | SELinux pure resolution and bind-mount rendering |
 | `inspect.mbt` | parsing one local runtime's JSON inspect (ID, labels, state, exit code) |
 | `local.mbt` | `LocalLauncher`: start/preflight/rollback/status/stop/diagnose, audit-directory preparation and root-console ownership handoff |
-| `socket.mbt` | `SocketLauncher`: the socket-first local backend (Kiri/Docker/Podman Engine API). Docker Engine API over a Unix socket via the launcher's bounded `curl --unix-socket` exchange (body on stdin); creates/starts agent + gateway siblings, applies the profile (`UsernsMode: keep-id` for Podman), validates labels and captured IDs before `DELETE`, maps console state paths through `LIMES_LAUNCHER_HOST_HOME`, and soft-stops the agent with `kill?signal=SIGUSR1`. |
+| `socket.mbt` | `SocketLauncher`: the socket-first local backend (Kiri/Docker/Podman Engine API). Docker Engine API over a Unix socket via the launcher's bounded `curl --unix-socket` exchange (body on stdin); creates/starts agent + gateway siblings, applies the profile (`UsernsMode: keep-id` on both agent and gateway only for rootless Podman; rootful Podman, Docker and Kiri omit it), validates labels and captured IDs before `DELETE`, maps console state paths through `LIMES_LAUNCHER_HOST_HOME`, and soft-stops the agent with `kill?signal=SIGUSR1`. |
 | `k8s_names.mbt` | deterministic DNS-1123 Pod names, session label values, label verification |
 | `k8s_manifest.mbt` | the Pod manifest JSON (agent + gateway, claims, ConfigMaps, human PVC) |
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
@@ -79,8 +79,9 @@ spawn a runtime CLI: a `SocketLauncher` holds a `SocketRequest -> Result[SocketR
 exchange; the production exchange calls `curl` (already in the console image) with `--unix-socket`,
 a bounded timeout, JSON body on stdin and a final HTTP status marker. Tests inject a fake exchange.
 `LIMES_LAUNCHER_PROFILE=kiri|docker|podman` selects the runtime profile (default `kiri` for
-backwards compatibility); Podman sets `UsernsMode: "keep-id"` on the agent container's
-`HostConfig`, Docker and Kiri omit it, and SELinux defaults follow the profile.
+backwards compatibility); rootless Podman (console process non-root) sets `UsernsMode: "keep-id"`
+on both the agent and gateway `HostConfig`, while rootful Podman (console running as root),
+Docker and Kiri omit it; SELinux defaults follow the profile.
 
 Settings: `LIMES_LAUNCHER_SOCKET` (inside the console container, default `/var/run/docker.sock`)
 and `LIMES_LAUNCHER_HOST_HOME` (the daemon-visible directory the console sees as `home`). Bind
@@ -452,8 +453,9 @@ environment, so there is one config source of truth.
   exactly `local` or `k8s`.
 - Hardening (both containers): `--cap-drop=ALL`, `--security-opt`, `--pids-limit=256`,
   `--memory=1g`, `--cpus=1`, `--read-only`, `--tmpfs /tmp:rw,size=64m`.
-  Podman adds `--userns=keep-id` and uses `no-new-privileges`; Docker/Kiri omit
-  `keep-id` and use `no-new-privileges:true`.
+  In the legacy host-CLI argv builder, Podman adds `--userns=keep-id` and uses
+  `no-new-privileges`; Docker/Kiri omit `keep-id` and use `no-new-privileges:true`. (The socket
+  launcher applies keep-id only for rootless Podman on both agent and gateway; see above.)
 - `LIMES_LAUNCHER_USER` (default `1000:1000`): Podman, Docker **and Kiri** pass
   `--user <spec>` to the **agent** container on Linux and Windows; `profile_supports_user`
   is true for all three. Kiri 0.3.3 accepts `--user 0:0` and `--user 1000:1000` (real run on
@@ -595,9 +597,9 @@ Command: `moon test --target native console/launcher` (from the repository root;
 - `socket_wbtest.mbt`: injected Engine API exchanges covering host path mapping, curl
   status parsing, start (labels, mounts, key only in gateway, recursive ephemeral seed),
   root ownership handoff of the seeded ephemeral tree and its no-follow symlink walk, status,
-  label-checked stop by ID, all three profiles (`UsernsMode: keep-id` on the agent for
-  Podman only), and soft stop (`kill?signal=SIGUSR1`, 200/204/304 accepted, 404/409 and
-  unexpected statuses rejected).
+  label-checked stop by ID, all three profiles (rootful/rootless keep-id matrix for agent and
+  gateway with a non-1000 user, `start` computing keep-id from `host_is_root()`), and soft stop
+  (`kill?signal=SIGUSR1`, 200/204/304 accepted, 404/409 and unexpected statuses rejected).
 - `k8s_wbtest.mbt`: fake kubectl covering manifest on stdin, Secret precedence, create
   failure, startup validation, phase mapping, label-checked stop, diagnostics with
   bounded events and best-effort behavior, human PVC.

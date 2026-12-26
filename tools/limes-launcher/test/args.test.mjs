@@ -21,10 +21,15 @@ test("parseCli: up defaults on Windows", () => {
     toolhostImage: "limes-toolhost:dev",
     apiBase: null,
     apiStyle: null,
-    stateDir: "C:\\Users\\tester\\.limes",
-    configDir: "C:\\Users\\tester\\AppData\\Roaming\\limes",
+    stateDir: null,
+    configDir: "C:\\Users\\tester\\.config\\limes",
     wslDistro: null,
     socket: null,
+    stateVolume: "limes-console-state",
+    daemonSocket: "/var/run/docker.sock",
+    noOpen: false,
+    launcherUser: null,
+    forwardedEnv: [],
   });
 });
 
@@ -258,4 +263,89 @@ test("parseCli: bridge command options, validation and help", () => {
   assert.match(USAGE, /bridge --state-file FILE --allow-origin LIST/);
   assert.match(USAGE, /LIMES_HOST_BRIDGE_URL, LIMES_HOST_BRIDGE_TOKEN/);
   assert.match(USAGE, /LIMES_HOST_BRIDGE_PICKER/);
+});
+
+test("parseCli: forwards quota/retention/file-limit/toolhost envs and validates LIMES_LAUNCHER_USER", () => {
+  const env = {
+    LIMES_MAX_SESSIONS_PER_OWNER: "4",
+    LIMES_MAX_SPEND_USD_PER_OWNER: "12.5",
+    LIMES_RETENTION_DAYS: "30",
+    LIMES_MAX_UPLOAD_BYTES: "1000",
+    LIMES_MAX_SESSION_SOURCE_BYTES: "2000",
+    LIMES_MAX_SOURCES: "8",
+    LIMES_MAX_ARTIFACT_BYTES: "3000",
+    LIMES_MAX_ARTIFACTS: "9",
+    LIMES_UPLOAD_TTL_SECONDS: "600",
+    LIMES_MAX_PREVIEW_BYTES: "4000",
+    LIMES_MAX_TREE_ENTRIES: "500",
+    LIMES_MAX_TREE_DEPTH: "12",
+    LIMES_TOOLHOST_URL: "http://toolhost:19876",
+    LIMES_TOOL_AUTO_GLOBAL: "1",
+    LIMES_TOOL_PROPOSALS: "0",
+    LIMES_LAUNCHER_USER: "1000:1000",
+    LIMES_AUDIT_FILE: "/tmp/ignored-audit",
+  };
+  const parsed = parseCli(["up"], { env, homedir: "C:\\Users\\tester", platform: "win32" });
+  assert.equal(parsed.options.launcherUser, "1000:1000");
+  assert.deepEqual(parsed.options.forwardedEnv, [
+    "LIMES_MAX_SESSIONS_PER_OWNER=4",
+    "LIMES_MAX_SPEND_USD_PER_OWNER=12.5",
+    "LIMES_RETENTION_DAYS=30",
+    "LIMES_MAX_UPLOAD_BYTES=1000",
+    "LIMES_MAX_SESSION_SOURCE_BYTES=2000",
+    "LIMES_MAX_SOURCES=8",
+    "LIMES_MAX_ARTIFACT_BYTES=3000",
+    "LIMES_MAX_ARTIFACTS=9",
+    "LIMES_UPLOAD_TTL_SECONDS=600",
+    "LIMES_MAX_PREVIEW_BYTES=4000",
+    "LIMES_MAX_TREE_ENTRIES=500",
+    "LIMES_MAX_TREE_DEPTH=12",
+    "LIMES_TOOLHOST_URL=http://toolhost:19876",
+    "LIMES_TOOL_AUTO_GLOBAL=1",
+    "LIMES_TOOL_PROPOSALS=0",
+  ]);
+  // LIMES_AUDIT_FILE is fixed by the entry to /state/audit/usage.jsonl, never host-controlled.
+  assert.equal(parsed.options.forwardedEnv.some((line) => line.startsWith("LIMES_AUDIT_FILE=")), false);
+  assert.throws(
+    () => parseCli(["up"], { env: { LIMES_LAUNCHER_USER: "root" }, homedir: "C:\\Users\\tester", platform: "win32" }),
+    /LIMES_LAUNCHER_USER must be uid:gid/,
+  );
+});
+
+test("parseCli: macOS defaults, options and platform guards", () => {
+  const parsed = parseCli(["up"], { env: {}, homedir: "/Users/me", platform: "darwin" });
+  assert.equal(parsed.options.stateDir, "/Users/me/.limes");
+  assert.equal(parsed.options.configDir, "/Users/me/.config/limes");
+  assert.equal(parsed.options.stateVolume, "limes-console-state");
+  assert.equal(parsed.options.daemonSocket, "/var/run/docker.sock");
+  assert.equal(parsed.options.noOpen, false);
+  assert.equal(parsed.options.socket, null);
+
+  const flags = parseCli(
+    ["up", "--state-dir", "/Users/me/bridge", "--config-dir", "/Users/me/cfg", "--state-volume", "my-state", "--daemon-socket", "/run/docker.sock", "--no-open"],
+    { env: {}, homedir: "/Users/me", platform: "darwin" },
+  );
+  assert.equal(flags.options.stateDir, "/Users/me/bridge");
+  assert.equal(flags.options.configDir, "/Users/me/cfg");
+  assert.equal(flags.options.stateVolume, "my-state");
+  assert.equal(flags.options.daemonSocket, "/run/docker.sock");
+  assert.equal(flags.options.noOpen, true);
+  assert.equal(parseCli(["up"], { env: { LIMES_NO_BROWSER: "1" }, homedir: "/Users/me", platform: "darwin" }).options.noOpen, true);
+
+  assert.throws(
+    () => parseCli(["up", "--wsl-distro", "Ubuntu"], { env: {}, homedir: "/Users/me", platform: "darwin" }),
+    /--wsl-distro is only valid on Windows/,
+  );
+  assert.throws(
+    () => parseCli(["up", "--state-volume", "x"], { env: {}, homedir: "C:\\Users\\tester", platform: "win32" }),
+    /--state-volume is only valid on macOS/,
+  );
+  assert.throws(
+    () => parseCli(["up", "--state-volume", "bad name"], { env: {}, homedir: "/Users/me", platform: "darwin" }),
+    /--state-volume must be a Docker volume name/,
+  );
+  assert.throws(
+    () => parseCli(["up", "--daemon-socket", "relative.sock"], { env: {}, homedir: "/Users/me", platform: "darwin" }),
+    /--daemon-socket must be an absolute path/,
+  );
 });

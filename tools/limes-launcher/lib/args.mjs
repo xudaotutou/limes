@@ -16,8 +16,32 @@ import {
 
 export const COMMANDS = ["up", "down", "status", "bridge"];
 
+// Console settings forwarded from the host environment to the console container, matching
+// Linux `limes-console start` (console/src/bootstrap.mbt). Omitted when unset so the console
+// keeps its own defaults; values are validated by the console at startup.
+export const FORWARDED_ENV_VARS = [
+  "LIMES_MAX_SESSIONS_PER_OWNER",
+  "LIMES_MAX_SPEND_USD_PER_OWNER",
+  "LIMES_RETENTION_DAYS",
+  "LIMES_MAX_UPLOAD_BYTES",
+  "LIMES_MAX_SESSION_SOURCE_BYTES",
+  "LIMES_MAX_SOURCES",
+  "LIMES_MAX_ARTIFACT_BYTES",
+  "LIMES_MAX_ARTIFACTS",
+  "LIMES_UPLOAD_TTL_SECONDS",
+  "LIMES_MAX_PREVIEW_BYTES",
+  "LIMES_MAX_TREE_ENTRIES",
+  "LIMES_MAX_TREE_DEPTH",
+  "LIMES_TOOLHOST_URL",
+  "LIMES_TOOL_AUTO_GLOBAL",
+  "LIMES_TOOL_PROPOSALS",
+];
+
+export const DARWIN_STATE_VOLUME_DEFAULT = "limes-console-state";
+export const DARWIN_DAEMON_SOCKET_DEFAULT = "/var/run/docker.sock";
+
 const USAGE_LINES = [
-  "limes-launcher: run the Limes console on Windows through Kiri's WSL Docker socket",
+  "limes-launcher: run the Limes console on Windows (Kiri/WSL) or macOS (Docker Desktop,",
   "",
   "Usage:",
   "  node tools/limes-launcher/limes-launcher.mjs up [options]",
@@ -43,7 +67,9 @@ const USAGE_LINES = [
   "                         the unified image; pass limes-console-kiri:dev for the no-kubectl slim image",
   "  --name NAME            console container name (default: " + CONTAINER_NAME_DEFAULT + "; env LIMES_CONSOLE_NAME)",
   "  --port PORT            loopback host port to publish (default: " + DEFAULT_PORT + "; env LIMES_CONSOLE_PORT)",
-  "  --state-dir DIR        host state directory -> /state (default: %USERPROFILE%\\.limes; env LIMES_HOME)",
+  "  --state-dir DIR        host state directory -> /state on Windows/Kiri (default: <WSL home>/.limes;",
+  "                         env LIMES_HOME). On macOS this is the host bridge-state dir only (the console",
+  "                         state lives in --state-volume).",
   "  --config-dir DIR       config directory (git.token, console-owned secrets) -> /config",
   "                         read-only, with <config>/secrets mounted read-write at",
   "                         /config/secrets (default: %APPDATA%\\limes; env LIMES_CONSOLE_CONFIG_DIR)",
@@ -53,11 +79,16 @@ const USAGE_LINES = [
   "                         include the /v1 suffix, e.g. http://host.docker.internal:3425/v1",
   "  --api-style STYLE      provider wire style: openai, anthropic or auto",
   "                         (env LIMES_LAUNCHER_API_STYLE; gateway default if omitted)",
-  "  --wsl-distro NAME      WSL distro whose Kiri socket to use (default: auto-detect;",
+  "  --wsl-distro NAME      (Windows) WSL distro whose Kiri socket to use (default: auto-detect;",
   "                         env LIMES_LAUNCHER_WSL_DISTRO)",
-  "  --socket PATH          Docker socket path inside WSL",
-  "                         (default: /mnt/wsl/kiri/sockets/<distro>/docker.sock;",
-  "                         env LIMES_CONSOLE_SOCKET)",
+  "  --socket PATH          (Windows) Docker socket path inside WSL; (macOS) Docker Engine host Unix",
+  "                         socket (default: auto-detect docker/OrbStack/Colima; env LIMES_CONSOLE_SOCKET)",
+  "  --state-volume NAME    (macOS) named Docker volume mounted at /state; keeps SQLite WAL on the",
+  "                         VM filesystem (default: limes-console-state; env LIMES_CONSOLE_STATE_VOLUME)",
+  "  --daemon-socket PATH   (macOS) socket path inside the engine VM that the console container",
+  "                         binds at /var/run/docker.sock (default: /var/run/docker.sock;",
+  "                         env LIMES_CONSOLE_DAEMON_SOCKET)",
+  "  --no-open              (macOS) do not open the browser after 'up' (env LIMES_NO_BROWSER=1)",
   "  --timeout SECONDS      how long 'up' waits for /api/health (default: 30; env LIMES_CONSOLE_TIMEOUT)",
   "  --restart POLICY       restart policy for the console container: no, always, unless-stopped or",
   "                         on-failure[:N] (default: " + CONSOLE_RESTART_DEFAULT + "; env LIMES_CONSOLE_RESTART)",
@@ -65,12 +96,14 @@ const USAGE_LINES = [
   "  --allow-origin LIST    (bridge) comma-separated browser origins allowed to call the bridge",
   "                         (default: http://127.0.0.1:<port> and http://localhost:<port>)",
   "  --picker CMD           (bridge) host-owned folder picker command for tests/headless",
-  "                         (env LIMES_HOST_BRIDGE_PICKER; default: PowerShell folder dialog)",
+  "                         (env LIMES_HOST_BRIDGE_PICKER; default: PowerShell folder dialog on",
+  "                         Windows, osascript on macOS, zenity/kdialog on Linux)",
   "  -h, --help             show this help",
   "",
-  "Paths may be absolute Windows paths (C:\\..., E:\\...), paths in the selected WSL",
+  "Windows paths may be absolute Windows paths (C:\\..., E:\\...), paths in the selected WSL",
   "distro (/home/you/...), or \\\\wsl.localhost\\<distro>\\... paths. A WSL path is mapped",
-  "to the daemon-visible /mnt/wsl/kiri/roots/<distro>/... for bind mounts.",
+  "to the daemon-visible /mnt/wsl/kiri/roots/<distro>/... for bind mounts. On macOS use host",
+  "absolute paths (/Users/you/...); --state-dir is only the host bridge-state directory.",
   "",
   "Environment inside the console container (set by 'up'):",
   "  LIMES_CONSOLE_TOKEN, LIMES_CONSOLE_LISTEN, LIMES_HOME=/state, LIMES_UI_DIST=/ui,",
@@ -82,7 +115,14 @@ const USAGE_LINES = [
   "  LIMES_TOOLHOST_IMAGE=<toolhost image, default " + TOOLHOST_IMAGE_DEFAULT + "; env LIMES_TOOLHOST_IMAGE>,",
   "  LIMES_LAUNCHER_IMAGE=<session image>.",
   "  Optional: LIMES_PERSON_LABEL (env; the console defaults to person),",
-  "  LIMES_LAUNCHER_API_BASE, LIMES_LAUNCHER_API_STYLE.",
+  "  LIMES_LAUNCHER_API_BASE, LIMES_LAUNCHER_API_STYLE, LIMES_LAUNCHER_USER (validated uid:gid),",
+  "  LIMES_AUDIT_FILE=/state/audit/usage.jsonl, LIMES_LAUNCHER_SELINUX=off, and the forwarded",
+  "  quota/retention/file-limit/toolhost knobs: LIMES_MAX_SESSIONS_PER_OWNER,",
+  "  LIMES_MAX_SPEND_USD_PER_OWNER, LIMES_RETENTION_DAYS, LIMES_MAX_UPLOAD_BYTES,",
+  "  LIMES_MAX_SESSION_SOURCE_BYTES, LIMES_MAX_SOURCES, LIMES_MAX_ARTIFACT_BYTES,",
+  "  LIMES_MAX_ARTIFACTS, LIMES_UPLOAD_TTL_SECONDS, LIMES_MAX_PREVIEW_BYTES,",
+  "  LIMES_MAX_TREE_ENTRIES, LIMES_MAX_TREE_DEPTH, LIMES_TOOLHOST_URL, LIMES_TOOL_AUTO_GLOBAL,",
+  "  LIMES_TOOL_PROPOSALS.",
   "  When the host bridge starts: LIMES_HOST_BRIDGE_URL, LIMES_HOST_BRIDGE_TOKEN (fresh per 'up',",
   "  never printed; both unset when the bridge could not start, so GET /api/host reports null).",
   "  Host-side bridge environment forwarded: LIMES_HOST_BRIDGE_PICKER,",
@@ -108,8 +148,9 @@ function defaultDirs({ env, homedir, platform }) {
   const state = join(homedir, ".limes");
   let config;
   if (win) {
-    const appData = nonEmpty(env.APPDATA) ?? join(homedir, "AppData", "Roaming");
-    config = join(appData, "limes");
+    config = nonEmpty(env.APPDATA)
+      ? join(env.APPDATA, "limes")
+      : join(homedir, ".config", "limes");
   } else {
     const xdg = nonEmpty(env.XDG_CONFIG_HOME) ?? join(homedir, ".config");
     config = join(xdg, "limes");
@@ -165,6 +206,9 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
         "api-style": { type: "string" },
         "wsl-distro": { type: "string" },
         socket: { type: "string" },
+        "state-volume": { type: "string" },
+        "daemon-socket": { type: "string" },
+        "no-open": { type: "boolean" },
         timeout: { type: "string" },
         restart: { type: "string" },
         "state-file": { type: "string" },
@@ -266,10 +310,14 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
   if (apiStyle !== null && !["openai", "anthropic", "auto"].includes(apiStyle)) {
     throw new UsageError(`--api-style must be one of openai, anthropic, auto, got ${JSON.stringify(apiStyle)}.`);
   }
+  // On Windows the default state dir is resolved after WSL/Kiri is known (`<WSL home>/.limes`,
+  // an ext4 path); a Windows-drive default would put SQLite WAL on DrvFs. On macOS it is
+  // only the host bridge-state directory; the console state is a Docker volume.
   const stateDir =
     values["state-dir"] !== undefined
       ? mustNonEmpty(values["state-dir"], "state-dir")
-      : (nonEmpty(env.LIMES_HOME) ?? directoryDefaults.state);
+      : (nonEmpty(env.LIMES_HOME) ??
+        (platform === "win32" ? null : directoryDefaults.state));
   const configDir =
     values["config-dir"] !== undefined
       ? mustNonEmpty(values["config-dir"], "config-dir")
@@ -286,6 +334,50 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
     values.restart !== undefined
       ? mustNonEmpty(values.restart, "restart")
       : (nonEmpty(env.LIMES_CONSOLE_RESTART) ?? CONSOLE_RESTART_DEFAULT);
+  const stateVolume =
+    values["state-volume"] !== undefined
+      ? mustNonEmpty(values["state-volume"], "state-volume")
+      : (nonEmpty(env.LIMES_CONSOLE_STATE_VOLUME) ?? DARWIN_STATE_VOLUME_DEFAULT);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(stateVolume)) {
+    throw new UsageError(
+      `--state-volume must be a Docker volume name (letters, digits, '_', '.', '-'; starting with a letter or digit), got ${JSON.stringify(stateVolume)}.`,
+    );
+  }
+  const daemonSocket =
+    values["daemon-socket"] !== undefined
+      ? mustNonEmpty(values["daemon-socket"], "daemon-socket")
+      : (nonEmpty(env.LIMES_CONSOLE_DAEMON_SOCKET) ?? DARWIN_DAEMON_SOCKET_DEFAULT);
+  if (!daemonSocket.startsWith("/")) {
+    throw new UsageError(`--daemon-socket must be an absolute path, got ${JSON.stringify(daemonSocket)}.`);
+  }
+  const noOpen =
+    values["no-open"] === true ||
+    /^(1|true|yes|on)$/i.test(nonEmpty(env.LIMES_NO_BROWSER) ?? "");
+  const launcherUser = nonEmpty(env.LIMES_LAUNCHER_USER);
+  if (launcherUser !== null && !/^\d+:\d+$/.test(launcherUser)) {
+    throw new UsageError(
+      `LIMES_LAUNCHER_USER must be uid:gid (for example 1000:1000 or 0:0), got ${JSON.stringify(launcherUser)}.`,
+    );
+  }
+  const forwardedEnv = [];
+  for (const name of FORWARDED_ENV_VARS) {
+    const value = nonEmpty(env[name]);
+    if (value !== null) forwardedEnv.push(name + "=" + value);
+  }
+  if (platform !== "darwin") {
+    if (values["state-volume"] !== undefined) {
+      throw new UsageError("--state-volume is only valid on macOS (darwin).");
+    }
+    if (values["daemon-socket"] !== undefined) {
+      throw new UsageError("--daemon-socket is only valid on macOS (darwin).");
+    }
+    if (values["no-open"] === true) {
+      throw new UsageError("--no-open is only valid on macOS (darwin).");
+    }
+  }
+  if (platform !== "win32" && wslDistro !== null) {
+    throw new UsageError("--wsl-distro is only valid on Windows (Kiri/WSL).");
+  }
   try {
     parseRestartPolicy(restart);
   } catch {
@@ -313,6 +405,11 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
       configDir,
       wslDistro,
       socket,
+      stateVolume,
+      daemonSocket,
+      noOpen,
+      launcherUser,
+      forwardedEnv,
     },
   };
 }

@@ -5,14 +5,15 @@ the environment supplies facts and bounds — with one loop in a MoonBit WebAsse
 harness the model picks per subtask, and a boundary stack that starts before the container.
 
 The optional control plane is a single-person MoonBit console on MoonBack 0.9.0 that **always
-runs in a container**. `limes-console setup` / `start` is the Linux host entry (Windows uses
-`tools/limes-launcher`); sessions start through the Docker-compatible **socket launcher** or a
-Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md).
+runs in a container**. `limes-console setup` / `start` is the Linux host entry; Windows/Kiri and
+macOS (Docker Desktop, OrbStack, Colima) use `tools/limes-launcher` for the same container.
+Sessions start through the Docker-compatible **socket launcher** or a Kubernetes Deployment.
+[ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md).
 
 | | |
 |---|---|
-| version | `0.21.2`: **MCP `Discover tools`**, on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closed the person-flow gaps (Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes). v0.21.2 adds explicit, person-triggered **MCP discovery** (`POST /api/mcp-servers/{name}/discover` and the **Discover tools** button: `initialize` → `notifications/initialized` → `tools/list`, JSON/SSE, paginated, saved to the server row; bounded and audited; no automatic/background discovery). K8s toolhost lifecycle and skill delivery remain out of scope. **Post-release on main** (after the v0.21.2 tag): schema **v6** audit target detail and `GET,HEAD /api/audit` (ADR 0036) including failure-path/default/override details, K8s `limes-console-secrets` PVC + lease-only provider wiring + secret-store permission init container, pending **Proposals** sidebar badge + toolhost refresh on open/Refresh/actions, credential-file health (`credential_health`/`available`/`problem`) from one shared read validation, MCP discovery using that validation, and **Skills lifecycle**: enable/disable (`.disabled-<name>`), re-import prefill/update, rollback-safe multi-skill import and staged atomic delete. A core-loop closure pass then fixed: console continuation now keeps the session's grants, spend ceiling and `project_id`; `workspace.diff`/patch export contain real deletion hunks with standard `diff --git` headers (so **Save to folder…** sees changed workspace files); K8s pre-creates `workspaces/<session>` for plain state-PVC sessions; the Kiri deploy script pins the secret-perms init container to the local tag; deleting a skill being edited clears update mode; a skill named `import` is reachable by PUT/DELETE. `limes watch` also now reconciles the rebuilt timeline by row content instead of a shifting `seq`, so live tails no longer drop the final turn/status rows. Still open: console sessions use only the minimal root loop (no harnesses/sub-agents/sandbox selection), providers have no default model, stable timeline ids (both clients reconcile by content today), a browser Audit view/filters, managed-toolhost idempotency state, narrow concurrency races, some post-mutation audit re-reads, and live K8s/Windows/external-MCP runs. [Release notes](docs/releases/v0.21.2.md) |
-| checks | on main after v0.21.2: **1927** offline shell checks, **253** Rust tests, **775** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,593** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **36** ADRs — see [Verification](docs/verification.md) |
+| version | `0.21.2`: **MCP `Discover tools`**, on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closed the person-flow gaps (Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes). v0.21.2 adds explicit, person-triggered **MCP discovery** (`POST /api/mcp-servers/{name}/discover` and the **Discover tools** button: `initialize` → `notifications/initialized` → `tools/list`, JSON/SSE, paginated, saved to the server row; bounded and audited; no automatic/background discovery). K8s toolhost lifecycle and skill delivery remain out of scope. **Post-release on main** (after the v0.21.2 tag): schema **v6** audit target detail and `GET,HEAD /api/audit` (ADR 0036) including failure-path/default/override details, K8s `limes-console-secrets` PVC + lease-only provider wiring + secret-store permission init container, pending **Proposals** sidebar badge + toolhost refresh on open/Refresh/actions, credential-file health (`credential_health`/`available`/`problem`) from one shared read validation, MCP discovery using that validation, and **Skills lifecycle**: enable/disable (`.disabled-<name>`), re-import prefill/update, rollback-safe multi-skill import and staged atomic delete. A core-loop closure pass then fixed: console continuation now keeps the session's grants, spend ceiling and `project_id`; `workspace.diff`/patch export contain real deletion hunks with standard `diff --git` headers (so **Save to folder…** sees changed workspace files); K8s pre-creates `workspaces/<session>` for plain state-PVC sessions; the Kiri deploy script pins the secret-perms init container to the local tag; deleting a skill being edited clears update mode; a skill named `import` is reachable by PUT/DELETE. `limes watch` also now reconciles the rebuilt timeline by row content instead of a shifting `seq`, so live tails no longer drop the final turn/status rows. **Local-first platform closure:** Windows/Kiri `up` now forwards the full console env set (quotas, retention, nine file limits, toolhost URL/auto/proposals, `LIMES_LAUNCHER_USER`), probes both images, defaults state to `<WSL home>/.limes`, refuses DrvFs state/unsafe roots, `chmod 700`s WSL secrets, stops the bridge before Docker even when Kiri is down and requires a distro for WSL bridge state; Linux `start` branches rootless vs rootful Podman (keep-id only rootless, gateway mapped too), gives non-root Kiri group `0`, labels/refuses foreign networks, escalates stubborn bridges to SIGKILL and refuses unsafe state homes; **macOS** gains a Node host entry on Docker Desktop/OrbStack/Colima with a Unix-socket transport, host-socket vs VM daemon-socket split, named state volume for SQLite WAL, root console + `LIMES_LAUNCHER_USER` sessions, host config/secrets, `osascript` picker/browser open and env parity. Live Windows/Kiri/macOS runs remain unverified. Still open: console sessions use only the minimal root loop (no harnesses/sub-agents/sandbox selection), providers have no default model, stable timeline ids (both clients reconcile by content today), a browser Audit view/filters, managed-toolhost idempotency state, narrow concurrency races, some post-mutation audit re-reads, and live Windows/macOS/Kiri/K8s/external-MCP runs. [Release notes](docs/releases/v0.21.2.md) |
+| checks | on main after v0.21.2: **1927** offline shell checks, **253** Rust tests, **785** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,593** wire assertions, **143** Node bridge/launcher tests, golden **43/43** and **36** ADRs — see [Verification](docs/verification.md) |
 | images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components), `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`) and `ghcr.io/xudaotutou/limes-toolhost` (dedicated toolhost: static `limes-toolhost` + `moonrun`, no compiler or key); the `limes-toolhost:dev` local tag is the same Containerfile; the `limes:code-moonbit` builder is dev/CI-only and not published. [Deploying](docs/deploy.md) |
 | licence | Apache-2.0 |
 
@@ -93,7 +94,8 @@ not in the harness.
 ### Containerized local console
 
 The Linux host entry bootstraps the console container and starts sessions through the socket
-launcher; Windows/Kiri uses `tools/limes-launcher` for the same shape. The console image is
+launcher; Windows/Kiri and macOS use `tools/limes-launcher` for the same container (`up`/`down`/
+`status`; macOS keeps console state in a Docker volume). The console image is
 `limes-console:dev`; the optional slim build is `limes-console-kiri:dev` (no `kubectl`).
 
 ```sh
@@ -118,8 +120,8 @@ manages the local `limes-toolhost` container from `limes-toolhost:dev` (released
 console is **single-person** (`LIMES_PERSON_LABEL`, default `person`) and root-equivalent
 through the mounted runtime socket, with no TLS in the process — expose it only behind a proxy
 you trust. Full guide: [Local-first console](docs/local-first.md),
-[Operations](docs/operations.md), and for Windows/Kiri
-[Console on Windows and Kiri](docs/kiri-local.md).
+[Operations](docs/operations.md), [Console on Windows and Kiri](docs/kiri-local.md), and
+[tools/limes-launcher](tools/limes-launcher/README.md#macos-docker-desktop-orbstack-colima) for macOS.
 
 ### One session with Compose
 
@@ -237,7 +239,7 @@ and never learns a folder path. See
 | tools | Wasm tool loop closed: `limes-forge` builder, manifest/digest verification, model-proposed `tool.propose` + capability grants, **Proposals** UI, directory-serving toolhost, `limes-mcp` bridge, manual `register`/external MCP path; no typed `tools` import, no auto-capture/deopt/executor routing/workspace tools; Phase 2 capability v2/partial grants/secret broker/versioning pending |
 | UI | MoonBit + luna single ES module; all views on the Luna CSS **Style API** with a 1,831 B base/token page layer and one generated `#luna-css` sheet; mounted once and updated fine-grained through shared reactive components (`ui/src/components.mbt`; no root whole-page `render_to`); Proposals, P2 folder panels, and the v0.21.0 Providers / MCP / Skills / Toolhost / Secrets / Retention views plus the session provider control included |
 | evidence | hash-chained gateway `usage.jsonl` and per-session `exec.jsonl`; independent `limes-audit`; `meta.json` and transcripts are convenience/memory, not evidence |
-| deploy | Alpine runtime + console images, dedicated toolhost image (`ghcr.io/xudaotutou/limes-toolhost`; local `limes-toolhost:dev`), Compose/K8s/OpenSandbox profiles, builder image, Kiri/Windows host entry; CI/release in four parallel jobs each, with tags running only `release.yml`; K8s toolhost lifecycle/skills out of scope this iteration |
+| deploy | Alpine runtime + console images, dedicated toolhost image (`ghcr.io/xudaotutou/limes-toolhost`; local `limes-toolhost:dev`), Compose/K8s/OpenSandbox profiles, builder image, Kiri/Windows and macOS host entry; CI/release in four parallel jobs each, with tags running only `release.yml`; K8s toolhost lifecycle/skills out of scope this iteration |
 
 ## What's next
 
@@ -269,10 +271,10 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [The console](console/README.md) | MoonBit control plane, API, schema v6 registries/secret store, file store and write ownership, auth, launcher backends |
 | [The browser UI](ui/README.md) | token bootstrap, build, CSS architecture, fine-grained components, Proposals view, P2 folder flows, Providers/MCP/Skills/Toolhost/Secrets/Retention views, tests |
 | [The gateway](gateway/README.md) | the credential sidecar, provider/MCP leases, its two build artifacts, TLS/libc notes, HTTPS smoke |
-| [Console on Windows and Kiri](docs/kiri-local.md) | `tools/limes-launcher`, Kiri socket/paths, limits |
+| [Console on Windows and Kiri](docs/kiri-local.md) | `tools/limes-launcher`, Kiri socket/paths, limits; macOS uses the same Node entry |
 | [Console on kiri (k3s)](docs/kiri-console-deploy.md) | building/importing the console image into a local k3s and the single-node storage caveat |
 | [The optional edge](edge/README.md) | OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console API |
-| [Skills](skills/README.md) · [The human side](human/README.md) · [Launcher](tools/limes-launcher/README.md) | the read-only skill catalog; the one file a person writes; Windows/Kiri host entry |
+| [Skills](skills/README.md) · [The human side](human/README.md) · [Launcher](tools/limes-launcher/README.md) | the read-only skill catalog; the one file a person writes; Windows/Kiri and macOS host entry |
 
 **Understand, verify, operate**
 
@@ -281,7 +283,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [Architecture and contract](docs/architecture.md) | the four boundaries, control plane, five imports, a turn's flow, the meter |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed, measured, and its limits |
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove and do not |
-| [Verification](docs/verification.md) | what the **1927** shell checks, **253** Rust tests and **775** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
+| [Verification](docs/verification.md) | what the **1927** shell checks, **253** Rust tests and **785** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm experiment |
 | [Limitations](docs/limitations.md) | what is not solved, the measurement that shows it, and deliberate non-goals |
 | [Roadmap](docs/roadmap.md) | release by release, what is next, and what is refused |
