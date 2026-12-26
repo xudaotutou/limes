@@ -9,9 +9,20 @@
 // distro's rootfs at /mnt/wsl/kiri/roots/<distro>. A distro path such as
 // /home/you/.limes therefore reaches the daemon as
 // /mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes, never as /home/you/.limes.
+//
+// Kiri 0.3.4 changed where the engine lives on Windows: the daemon runs in the
+// `kiri` WSL distro and serves the Engine API at /run/kiri/docker.sock (and the
+// Windows named pipe \\.\pipe\kiri). Daemon binds accept WSL distro paths
+// directly (identity mapping), so /home/you/.limes reaches the daemon as
+// /home/you/.limes without the legacy /mnt/wsl/kiri/roots prefix.
 
 import path from "node:path";
 import { LauncherError, UsageError } from "./errors.mjs";
+
+export const KIRI_NATIVE_SOCKET = "/run/kiri/docker.sock";
+export const KIRI_LEGACY_SOCKET_ROOT = "/mnt/wsl/kiri/sockets";
+export const KIRI_LEGACY_ROOTS_ROOT = "/mnt/wsl/kiri/roots";
+export const WINDOWS_KIRI_PIPE = "\\\\.\\pipe\\kiri";
 
 export function normalizePosixPath(value) {
   if (typeof value !== "string" || !value.startsWith("/")) {
@@ -41,11 +52,40 @@ export function parseWslUnc(value) {
   return { distro: match[1], wslPath: normalizePosixPath("/" + rest) };
 }
 
+// Describe how a Kiri socket maps paths into the daemon. Legacy Kiri exposes each
+// distro rootfs under /mnt/wsl/kiri/roots/<distro> ("roots"); Kiri 0.3.4 runs the
+// daemon in its own WSL distro, so paths are identical to the distro's view but a
+// WSL ext4 bind is not available for other distros ("identity").
+export function describeKiriLayout(socketPath, { rootsPresent = false, rootsPrefix = null } = {}) {
+  const normalized = normalizePosixPath(socketPath);
+  const native =
+    normalized === KIRI_NATIVE_SOCKET || normalized.startsWith("/run/kiri/");
+  return {
+    layout: native ? "kiri-native" : "kiri-legacy-roots",
+    pathMapping: native ? "identity" : "roots",
+    socketBindSource: normalized,
+    rootsPrefix: native ? null : rootsPrefix,
+    rootsPresent: native ? false : Boolean(rootsPresent),
+  };
+}
+
 // Map a path as seen inside the chosen WSL distro to the path Kiri's daemon sees.
-export function daemonPathForWslPath(wslPath, rootsPrefix) {
+// The third argument is either a mapping name ("roots" | "identity") or an options
+// object; omitting it keeps the legacy roots behaviour.
+export function daemonPathForWslPath(wslPath, rootsPrefix, mappingOrOptions = "roots") {
+  const mapping =
+    typeof mappingOrOptions === "string"
+      ? mappingOrOptions
+      : (mappingOrOptions?.mapping ?? "roots");
   const p = normalizePosixPath(wslPath);
   if (/^\/mnt\/[A-Za-z](?:\/|$)/.test(p)) return p; // a Windows drive, shared by the daemon
   if (/^\/mnt\/wsl\/kiri\/roots\/[^/]+(?:\/|$)/.test(p)) return p; // already daemon-visible
+  if (mapping === "identity") return p;
+  if (!rootsPrefix) {
+    throw new LauncherError(
+      `cannot map ${p} into the Kiri daemon: this Kiri layout has no distro rootfs mount; use a Kiri-supported state volume instead of a WSL ext4 bind.`,
+    );
+  }
   const roots = normalizePosixPath(rootsPrefix);
   if (p === "/") return roots;
   return normalizePosixPath(roots + p);
@@ -60,20 +100,19 @@ export function isPathInside(parent, child) {
 
 // Directories that must never be bind-mounted as /state or /config: a whole
 // filesystem, a drive root, a shared home, or a distro rootfs root.
-export function isUnsafeRoot(p, rootsPrefix) {
+export function isUnsafeRoot(p, rootsPrefix = null) {
   const norm = normalizePosixPath(p);
-  const roots = normalizePosixPath(rootsPrefix);
   const exact = new Set([
     "/",
     "/mnt",
     "/mnt/wsl",
     "/mnt/wsl/kiri",
     "/mnt/wsl/kiri/roots",
-    roots,
     "/home",
     "/root",
     "/tmp",
   ]);
+  if (rootsPrefix) exact.add(normalizePosixPath(rootsPrefix));
   if (exact.has(norm)) return true;
   return (
     /^\/mnt\/[A-Za-z]$/.test(norm) ||

@@ -12,6 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 
 import {
   BRIDGE_SERVICE,
@@ -66,6 +67,7 @@ import {
 const TOKEN = "ab".repeat(32);
 const WRONG_TOKEN = "cd".repeat(32);
 const AGENT = "http://127.0.0.1:18991";
+const WINDOWS = process.platform === "win32";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -92,6 +94,46 @@ function trySymlink(t, target, link, type) {
     t.skip(`symlinks unavailable on this host (${error.code})`);
     return false;
   }
+}
+
+// POSIX-only suites (Unix sockets, shell picker scripts, SIGTERM semantics) skip
+// explicitly on Windows instead of failing with a platform-shaped error.
+function skipOnWindows(t, reason) {
+  if (!WINDOWS) return false;
+  t.skip(reason);
+  return true;
+}
+
+// Deterministic child-process stand-in for runPicker's injected spawn. No real
+// picker (PowerShell, osascript, zenity) is ever started by these tests.
+function scriptedSpawn({ stdout = "", stderr = "", code = 0, neverClose = false } = {}) {
+  return () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    if (!neverClose) {
+      queueMicrotask(() => {
+        if (stdout) child.stdout.emit("data", Buffer.from(stdout));
+        if (stderr) child.stderr.emit("data", Buffer.from(stderr));
+        child.emit("close", code, null);
+      });
+    }
+    return child;
+  };
+}
+
+function enoentSpawn() {
+  const error = Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+  return () => {
+    throw error;
+  };
+}
+
+// Windows has ACLs, not POSIX mode bits; 0600 is a POSIX-host assertion.
+function assertStateFileMode(filePath) {
+  if (WINDOWS) return;
+  assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
 }
 
 function request(baseUrl, { method = "GET", path: reqPath = "/", headers = {}, body = null } = {}) {
@@ -152,7 +194,7 @@ async function raw(baseUrl, token, method, reqPath, body, headers = {}) {
 
 async function startBridge(
   t,
-  { picker = null, limits, origins = [AGENT], token = TOKEN, env = {}, platform, pickerTimeoutMs } = {},
+  { picker = null, limits, origins = [AGENT], token = TOKEN, env = {}, platform, pickerTimeoutMs, spawn } = {},
 ) {
   const bridge = await createBridge({
     token,
@@ -162,6 +204,7 @@ async function startBridge(
     env,
     platform,
     pickerTimeoutMs,
+    spawn,
   });
   t.after(async () => {
     await bridge.close();
@@ -680,6 +723,7 @@ test("Windows picker invocation: PowerShell STA FolderBrowserDialog, purpose-awa
 });
 
 test("runPicker: command override uses /bin/sh, passes purpose and filtered env, takes first line", async (t) => {
+  if (skipOnWindows(t, "the /bin/sh picker-script override is POSIX-only; Windows uses cmd.exe")) return;
   const dir = tmpDir(t, "limes-picker-");
   const picked = path.join(dir, "picked folder");
   fs.mkdirSync(picked);
@@ -711,42 +755,50 @@ test("runPicker: command override uses /bin/sh, passes purpose and filtered env,
 });
 
 test("runPicker: command cancel (non-zero or empty output), spawn failure and timeout", async () => {
-  assert.deepEqual(await runPicker("sh -c 'exit 1'"), { status: "cancelled" });
-  assert.deepEqual(await runPicker("sh -c 'exit 0'"), { status: "cancelled" });
-  assert.deepEqual(await runPicker("true"), { status: "cancelled" });
+  const pick = (spawn) => runPicker("scripted-picker", { platform: "linux", spawn });
+  assert.deepEqual(await pick(scriptedSpawn({ code: 1 })), { status: "cancelled" });
+  assert.deepEqual(await pick(scriptedSpawn({ code: 0, stdout: "" })), { status: "cancelled" });
+  assert.deepEqual(await pick(scriptedSpawn({ code: 0, stdout: "   \r\n" })), { status: "cancelled" });
   // A non-zero exit is a cancellation even when stdout has a partial line.
-  assert.deepEqual(await runPicker("sh -c 'echo partial; exit 3'"), { status: "cancelled" });
+  assert.deepEqual(await pick(scriptedSpawn({ code: 3, stdout: "partial\n" })), { status: "cancelled" });
 
-  const spawnError = Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
-  const unavailable = await runPicker("some-command", {
-    spawn: () => {
-      throw spawnError;
-    },
-  });
+  const unavailable = await pick(enoentSpawn());
   assert.equal(unavailable.status, "unavailable");
   assert.match(unavailable.message, /folder picker failed to run/);
 
-  const timedOut = await runPicker("sh -c 'exec sleep 5'", { timeoutMs: 50 });
+  // Injected child that never closes: the timeout fires without starting a process.
+  const timedOut = await runPicker("scripted-picker", {
+    platform: "linux",
+    spawn: scriptedSpawn({ neverClose: true }),
+    timeoutMs: 20,
+  });
   assert.equal(timedOut.status, "unavailable");
   assert.match(timedOut.message, /timed out/);
 });
 
 test("runPicker: default auto picker selects/cancels and reports 503 when no picker exists", async (t) => {
   const dir = tmpDir(t, "limes-picker-auto-");
-  const withSh = (args) => ({ type: "auto", candidates: [{ command: "sh", args }] });
-  const selected = await runPicker(withSh(["-c", `printf '%s\\n' '${dir}'`]));
+  const auto = { type: "auto", candidates: [{ command: "scripted-picker", args: [] }] };
+  const selected = await runPicker(auto, { platform: "linux", spawn: scriptedSpawn({ stdout: dir + "\n" }) });
   assert.deepEqual(selected, { status: "selected", path: dir });
-  assert.deepEqual(await runPicker(withSh(["-c", "exit 1"])), { status: "cancelled" });
-  assert.deepEqual(await runPicker(withSh(["-c", "exit 0"])), { status: "cancelled" });
+  assert.deepEqual(
+    await runPicker(auto, { platform: "linux", spawn: scriptedSpawn({ code: 1 }) }),
+    { status: "cancelled" },
+  );
+  assert.deepEqual(
+    await runPicker(auto, { platform: "linux", spawn: scriptedSpawn({ code: 0, stdout: "" }) }),
+    { status: "cancelled" },
+  );
 
-  const missing = await runPicker({
-    type: "auto",
-    candidates: [{ command: "limes-bridge-no-such-picker-xyz", args: [] }],
-  });
+  const missing = await runPicker(
+    { type: "auto", candidates: [{ command: "limes-bridge-no-such-picker-xyz", args: [] }] },
+    { platform: "linux", spawn: enoentSpawn() },
+  );
   assert.deepEqual(missing, { status: "unavailable", message: PICKER_UNAVAILABLE_LINUX });
 
-  // The Windows default cannot start PowerShell on this host: a clear 503-style fact.
-  const noWindows = await runPicker({ type: "windows" }, { platform: "win32" });
+  // The Windows default cannot start PowerShell here: a clear 503-style fact.
+  // Injected spawn guarantees no real FolderBrowserDialog is opened.
+  const noWindows = await runPicker({ type: "windows" }, { platform: "win32", spawn: enoentSpawn() });
   assert.deepEqual(noWindows, { status: "unavailable", message: PICKER_UNAVAILABLE_WINDOWS });
 });
 
@@ -1062,7 +1114,11 @@ test("POST /grants: picker unavailable -> 503; selected path must be an existing
   assert.equal(autoResponse.status, 503);
   assert.deepEqual(autoResponse.json, { error: PICKER_UNAVAILABLE_LINUX });
 
-  const windowsMissing = await startBridge(t, { picker: { type: "windows" }, platform: "win32" });
+  const windowsMissing = await startBridge(t, {
+    picker: { type: "windows" },
+    platform: "win32",
+    spawn: enoentSpawn(),
+  });
   const windowsResponse = await api(windowsMissing.url, TOKEN, "POST", "/grants", { purpose: "save" });
   assert.equal(windowsResponse.status, 503);
   assert.deepEqual(windowsResponse.json, { error: PICKER_UNAVAILABLE_WINDOWS });
@@ -1806,7 +1862,7 @@ test("state file: atomic 0600 {pid,url,origins,started_at}, never the token; rea
   const raw = fs.readFileSync(stateFile, "utf8");
   assert.equal(raw.includes(TOKEN), false);
   assert.deepEqual(JSON.parse(raw), state);
-  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+  assertStateFileMode(stateFile);
   assert.deepEqual(await readBridgeState(stateFile), state);
   assert.deepEqual(fs.readdirSync(path.dirname(stateFile)), ["host-bridge.json"], "no temp file left");
 
@@ -2221,7 +2277,7 @@ test("detached bridge child smoke: startHostBridge -> protocol -> stopHostBridge
   assert.deepEqual(state.origins, [AGENT]);
   assert.equal(typeof state.started_at, "number");
   assert.equal(stateText.includes(TOKEN), false, "the state file never contains the token");
-  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+  assertStateFileMode(stateFile);
   assert.deepEqual(await readBridgeState(stateFile), state);
   assert.deepEqual(await probeBridgeHealth(Number(new URL(started.url).port), 1500), { ok: true });
 
@@ -2292,6 +2348,7 @@ test("detached bridge child smoke: startHostBridge -> protocol -> stopHostBridge
 });
 
 test("detached bridge child smoke: clean SIGTERM removes its state file and exits 0", async (t) => {
+  if (skipOnWindows(t, "POSIX SIGTERM semantics are unavailable on Windows")) return;
   const base = tmpDir(t, "limes-e2e-sigterm-");
   const snap = path.join(base, "snap");
   fs.mkdirSync(snap);

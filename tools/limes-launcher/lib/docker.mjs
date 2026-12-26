@@ -14,6 +14,11 @@ export const CONTAINER_PORT = 18991;
 export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
 export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";
+// A daemon-visible state root for runtimes whose VM filesystem cannot host a
+// Windows/WSL bind (macOS and Kiri 0.3.4+). SQLite WAL lives on this volume.
+export const STATE_VOLUME_DEFAULT = "limes-console-state";
+export const CONFIG_VOLUME_DEFAULT = "limes-console-config";
+export const SECRETS_VOLUME_DEFAULT = "limes-console-secrets";
 // The console manages the local toolhost container on the console network from the
 // dedicated toolhost image (ADR 0035); the launcher only passes the image name through.
 export const TOOLHOST_IMAGE_DEFAULT = "limes-toolhost:dev";
@@ -184,6 +189,8 @@ export function buildCreateBody({
   user = null,
   groupAdd = null,
   stateVolume = null,
+  configVolume = null,
+  secretsVolume = null,
   auditFile = "/state/audit/usage.jsonl",
   selinux = "off",
   launcherUser = null,
@@ -201,15 +208,29 @@ export function buildCreateBody({
   if (stateVolume !== null && (typeof stateVolume !== "string" || stateVolume.trim() === "")) {
     throw new LauncherError("state volume must be a non-empty volume name");
   }
+  if (configVolume !== null && (typeof configVolume !== "string" || configVolume.trim() === "")) {
+    throw new LauncherError("config volume must be a non-empty volume name");
+  }
+  if (secretsVolume !== null && (typeof secretsVolume !== "string" || secretsVolume.trim() === "")) {
+    throw new LauncherError("secrets volume must be a non-empty volume name");
+  }
+  if ((configVolume === null) !== (secretsVolume === null)) {
+    throw new LauncherError("config and secrets volumes must be provided together");
+  }
   const portKey = `${containerPort}/tcp`;
   const effectiveSocketGid = socketGid ?? 0;
+  const configBinds =
+    configVolume !== null
+      ? [`${configVolume}:/config:ro`, `${secretsVolume}:/config/secrets:rw`]
+      : [`${hostConfig}:/config:ro`, `${hostConfig}/secrets:/config/secrets:rw`];
   const binds = [
     stateVolume !== null ? `${stateVolume}:/state:rw` : `${hostState}:/state:rw`,
     // The config dir holds git.token and the console-owned secret store: read-only at
     // /config, with the nested `<config>/secrets` mounted read-write so only the secret
-    // store is writable by the console. It never enters session containers.
-    `${hostConfig}:/config:ro`,
-    `${hostConfig}/secrets:/config/secrets:rw`,
+    // store is writable by the console. It never enters session containers. On a
+    // Kiri 0.3.4 layout the config (and secrets) are named volumes instead, because
+    // a WSL ext4 bind is not daemon-visible.
+    ...configBinds,
     `${socketBindSource ?? socketPath}:/var/run/docker.sock:ro`,
   ];
   const body = {

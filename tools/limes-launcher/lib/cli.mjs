@@ -5,7 +5,13 @@ import path from "node:path";
 import { parseCli, USAGE } from "./args.mjs";
 import { LauncherError, UsageError } from "./errors.mjs";
 import { WslHost } from "./wsl.mjs";
-import { DEFAULT_NETWORK, DockerClient } from "./docker.mjs";
+import {
+  CONFIG_VOLUME_DEFAULT,
+  DEFAULT_NETWORK,
+  DockerClient,
+  SECRETS_VOLUME_DEFAULT,
+  STATE_VOLUME_DEFAULT,
+} from "./docker.mjs";
 import { upCommand, downCommand, statusCommand } from "./entry.mjs";
 import { runDarwinCli } from "./darwin.mjs";
 import {
@@ -24,6 +30,7 @@ import {
 } from "./paths.mjs";
 
 async function mapDirectory(hostPath, { label, kiri, wslHost }) {
+  const mapping = kiri.pathMapping ?? "roots";
   const unc = parseWslUnc(hostPath);
   if (unc) {
     if (unc.distro !== kiri.distro) {
@@ -35,7 +42,7 @@ async function mapDirectory(hostPath, { label, kiri, wslHost }) {
       kind: "unc",
       hostPath,
       distroPath: unc.wslPath,
-      daemonPath: daemonPathForWslPath(unc.wslPath, kiri.rootsPrefix),
+      daemonPath: daemonPathForWslPath(unc.wslPath, kiri.rootsPrefix, mapping),
     };
   }
   if (isWindowsDrivePath(hostPath)) {
@@ -50,7 +57,7 @@ async function mapDirectory(hostPath, { label, kiri, wslHost }) {
       kind: "windows",
       hostPath,
       distroPath,
-      daemonPath: daemonPathForWslPath(distroPath, kiri.rootsPrefix),
+      daemonPath: daemonPathForWslPath(distroPath, kiri.rootsPrefix, mapping),
     };
   }
   if (hostPath.startsWith("/")) {
@@ -59,7 +66,7 @@ async function mapDirectory(hostPath, { label, kiri, wslHost }) {
       kind: "wsl",
       hostPath,
       distroPath,
-      daemonPath: daemonPathForWslPath(distroPath, kiri.rootsPrefix),
+      daemonPath: daemonPathForWslPath(distroPath, kiri.rootsPrefix, mapping),
     };
   }
   throw new LauncherError(
@@ -67,7 +74,100 @@ async function mapDirectory(hostPath, { label, kiri, wslHost }) {
   );
 }
 
-export async function resolveUpDirectories({ options, kiri, wslHost }) {
+async function ensureVolume(docker, name) {
+  if (!docker || typeof docker.inspectVolume !== "function") {
+    throw new LauncherError(
+      `the Kiri layout needs the Docker volume "${name}", but no Docker client is available.`,
+    );
+  }
+  let volume = await docker.inspectVolume(name);
+  if (!volume) {
+    try {
+      volume = await docker.createVolume(name);
+    } catch (error) {
+      // Another writer may have created it between inspect and create.
+      volume = await docker.inspectVolume(name);
+      if (!volume) throw error;
+    }
+  }
+  return volume;
+}
+
+// Kiri 0.3.4 runs the engine in its own WSL distro; WSL distro paths bind
+// directly (identity mapping), so the native layout keeps host directories.
+// Named volumes remain a fallback for engines with no daemon-visible rootfs
+// mount at all, because DrvFs must not host console.db (SQLite WAL).
+async function resolveVolumeUpDirectories({ options, kiri, wslHost, docker, err = () => {} }) {
+  const state = await mapDirectory(options.stateDir, { label: "state directory", kiri, wslHost });
+  const config = await mapDirectory(options.configDir, { label: "config directory", kiri, wslHost });
+  assertSafeDirectory({
+    label: "state directory",
+    hostPath: state.hostPath,
+    distroPath: state.distroPath,
+    daemonPath: state.daemonPath,
+    rootsPrefix: kiri.rootsPrefix,
+  });
+  assertSafeDirectory({
+    label: "config directory",
+    hostPath: config.hostPath,
+    distroPath: config.distroPath,
+    daemonPath: config.daemonPath,
+    rootsPrefix: kiri.rootsPrefix,
+  });
+
+  const stateVolumeName = options.stateVolume ?? STATE_VOLUME_DEFAULT;
+  const stateInfo = await ensureVolume(docker, stateVolumeName);
+  const hostState = stateInfo?.Mountpoint;
+  if (typeof hostState !== "string" || !hostState.startsWith("/")) {
+    throw new LauncherError(
+      `the Kiri Docker volume "${stateVolumeName}" has no usable Mountpoint (got ${JSON.stringify(hostState)}); the console's session binds need a daemon-visible state root.`,
+    );
+  }
+
+  // A Windows drive (DrvFs) is still daemon-visible, so the config directory can
+  // keep its git.token/secrets bind there. A WSL ext4 config path cannot, so it
+  // moves to volumes as well.
+  let hostConfig = null;
+  let configVolume = null;
+  let secretsVolume = null;
+  if (config.kind === "windows") {
+    await wslHost.mkdir(kiri.distro, config.distroPath);
+    const secretsDistroPath = path.posix.join(config.distroPath, "secrets");
+    await wslHost.mkdir(kiri.distro, secretsDistroPath);
+    const chmod = await wslHost.run(kiri.distro, ["chmod", "700", secretsDistroPath]);
+    if (chmod.code !== 0) {
+      err(
+        `limes-launcher: warning: could not set 0700 on ${secretsDistroPath} (DrvFs does not enforce POSIX modes); protect the config directory with Windows ACLs.`,
+      );
+    }
+    hostConfig = config.daemonPath;
+  } else {
+    configVolume = CONFIG_VOLUME_DEFAULT;
+    secretsVolume = SECRETS_VOLUME_DEFAULT;
+    await ensureVolume(docker, configVolume);
+    await ensureVolume(docker, secretsVolume);
+  }
+
+  return {
+    state,
+    config,
+    hostState,
+    hostConfig,
+    volumes: { state: stateVolumeName, config: configVolume, secrets: secretsVolume },
+    // Root is needed to initialise a fresh named volume (as on macOS); GroupAdd 0
+    // keeps the Docker socket reachable with the console image's non-root group.
+    user: "0:0",
+    groupAdd: ["0"],
+  };
+}
+
+export async function resolveUpDirectories({ options, kiri, wslHost, docker = null, err = () => {} }) {
+  // Kiri 0.3.4 binds WSL distro paths directly (identity mapping): keep host
+  // state/config directories. Only a layout with neither a roots mount nor
+  // identity mapping needs the named-volume fallback.
+  if (kiri.pathMapping !== "identity" && !kiri.rootsPresent) {
+    return await resolveVolumeUpDirectories({ options, kiri, wslHost, docker, err });
+  }
   const state = await mapDirectory(options.stateDir, { label: "state directory", kiri, wslHost });
   const config = await mapDirectory(options.configDir, { label: "config directory", kiri, wslHost });
 
@@ -276,7 +376,13 @@ export async function runCli(argv, deps = {}) {
       const kiri = await wslHost.resolveKiri({ distro: options.wslDistro, socket: options.socket });
       const docker =
         deps.docker ??
-        new DockerClient(await wslHost.createDockerTransport(kiri.distro, kiri.socketPath));
+        new DockerClient(
+          await wslHost.createDockerTransport(kiri.distro, kiri.socketPath, {
+            platform,
+            pipePath: kiri.pipePath ?? null,
+            httpRequest: deps.httpRequest,
+          }),
+        );
       if (stateDir === null) {
         stateDir = path.posix.join(await wslHomeDir(wslHost, kiri.distro), ".limes");
       }
@@ -299,7 +405,13 @@ export async function runCli(argv, deps = {}) {
     const kiri = await wslHost.resolveKiri({ distro: options.wslDistro, socket: options.socket });
     const docker =
       deps.docker ??
-      new DockerClient(await wslHost.createDockerTransport(kiri.distro, kiri.socketPath));
+      new DockerClient(
+        await wslHost.createDockerTransport(kiri.distro, kiri.socketPath, {
+          platform,
+          pipePath: kiri.pipePath ?? null,
+          httpRequest: deps.httpRequest,
+        }),
+      );
 
     // Default state dir: `<WSL home>/.limes` on the distro's ext4 (never the Windows
     // profile/DrvFs, which cannot host SQLite WAL). An explicit --state-dir/LIMES_HOME
@@ -330,6 +442,8 @@ export async function runCli(argv, deps = {}) {
       options: { ...options, stateDir },
       kiri,
       wslHost,
+      docker,
+      err,
     });
     await upCommand({
       docker,
@@ -345,10 +459,16 @@ export async function runCli(argv, deps = {}) {
       apiStyle: options.apiStyle,
       timeoutMs: options.timeoutMs,
       restart: options.restart,
-      hostState: dirs.state.daemonPath,
-      hostConfig: dirs.config.daemonPath,
+      hostState: dirs.hostState ?? dirs.state.daemonPath,
+      hostConfig: dirs.hostConfig ?? dirs.config.daemonPath,
       socketPath: kiri.socketPath,
+      socketBindSource: kiri.socketBindSource ?? kiri.socketPath,
       socketGid: kiri.gid,
+      stateVolume: dirs.volumes?.state ?? null,
+      configVolume: dirs.volumes?.config ?? null,
+      secretsVolume: dirs.volumes?.secrets ?? null,
+      user: dirs.user ?? null,
+      groupAdd: dirs.groupAdd ?? null,
       profile: "kiri",
       auditFile: "/state/audit/usage.jsonl",
       selinux: "off",

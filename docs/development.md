@@ -14,7 +14,9 @@ MoonBack 0.9.0: its inner loop is the MoonBit toolchain (`just moon-check`, `moo
 Every entry point is a `just` recipe ([ADR 0022](adr/0022-moonbit-first-language-policy.md) §4): run
 `just <recipe>`, never `sh path/to/script.sh`; `scripts/` and `tests/` are what a recipe calls, and `just --list`
 is the surface. The one requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a gate
-*inside* an image has no `just` and calls its script directly.
+*inside* an image has no `just` and calls its script directly. JS tests run under Bun (`just ui-test` and
+`bun test tools/limes-launcher/test`); on Windows `just` also resolves its Python helper scripts through `uv`
+(the default `PYTHON` is `uv run --no-project --python 3.12 python`, while Linux/macOS use `python3`).
 
 ```bash
 just check        # build the components + every offline check (no key, no network; several minutes)
@@ -83,7 +85,7 @@ per-module `moon` command takes no `--target` flag:
 |---|---|---|
 | `kernel/` | `wasm` | the kernel component |
 | `gateway/` | `native` | the credential gateway, two dynamic artifacts (host glibc for tests, musl for the image; needs a C toolchain) |
-| `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
+| `ui/` | `js` | the browser bundle, one static ES module (needs bun for its tests) |
 | `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`down`/`serve`, HTTP adapter, config/token authentication, person-managed provider/MCP/skill/secret/toolhost control plane, launcher (incl. managed local toolhost with durable state), session reader; `console/core` is off `console/db` (domain records + audit sink port), `console/durable` is the target durable read model/file-store package (not created yet) |
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
 | `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; in the `limes:code-moonbit` builder image, never in the runtime image, never holds a credential (ADR 0022 §3, ADR 0029) |
@@ -210,7 +212,7 @@ neither token reaches the other side. Flow and limits:
 ```bash
 just bridge-test                 # built Linux bridge binary + scripted LIMES_HOST_BRIDGE_PICKER
 moon test console/src            # bridge protocol/lifecycle/picker/CLI unit + loopback tests
-node --test tools/limes-launcher/test/*.test.mjs   # Node bridge + launcher lifecycle tests
+bun test tools/limes-launcher/test   # Node bridge + launcher lifecycle tests (149: 136 pass + 13 Windows skips)
 just ui-test                     # jsdom wire test with a fake bridge server
 ```
 
@@ -321,7 +323,7 @@ file/Projects view; P2 adds **Open a folder…** (New session) and **Save to fol
 base/token layer. js helpers are whitebox-tested in `ui/src/*_wbtest.mbt`; wire coverage is
 `ui/test/wire.test.mjs`. `just ui` builds `build/ui/app.js` and copies `ui/site/index.html` to
 `build/ui/index.html`; `just ui-check` type-checks and `just ui-test` runs the jsdom wire test
-(`node ui/test/wire.test.mjs`) after the build.
+(`bun ui/test/wire.test.mjs`) after the build.
 
 **CSS architecture (v0.19.3).** Every view is on the **Luna CSS Style API** (v0.19.2 Proposals pilot).
 `ui/site/index.html` is a **1,831 B** base/token layer only: `:root` design tokens + `color-scheme`, the element

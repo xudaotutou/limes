@@ -11,6 +11,9 @@
 # `just ui` writes the compiled module next to its page; the console serves that directory at
 ui/site/app.js
 
+# JS test/install dependencies (jsdom for the UI wire test). Never committed.
+node_modules/
+
 # Wasm components are build artifacts, except a documentation sample if one is ever added.
 *.wasm
 !docs/*.wasm

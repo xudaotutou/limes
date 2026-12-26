@@ -7,6 +7,12 @@ MOON := "moon"
 WASMTOOLS := "wasm-tools"
 WITBINDGEN := "wit-bindgen"
 PODMAN := "podman"
+BUN := "bun"
+# Python is only needed for the schema/doc generators. On Windows there is no reliable
+# `python3` shim, so go through uv (which manages an interpreter); on Linux/macOS keep the
+# system `python3`. Scripts that index these generators read `${PYTHON:-python3}`, so the
+# value is exported and a caller may override it (e.g. `PYTHON="..." just schemas`).
+export PYTHON := env_var_or_default("PYTHON", if os() == "windows" { "uv run --no-project --python 3.12 python" } else { "python3" })
 # One directory for everything this justfile produces: the components and the kernel fixture
 # from the MoonBit kernel, and the native gateway binary. (Cargo writes its own root
 # `target/`; moon's workspace output is `_build/`, which is a different thing.)
@@ -206,11 +212,11 @@ moon-info-check:
 
 # Regenerate the schema constants compiled into the components (edit schemas/, then this)
 schemas:
-    python3 scripts/gen-schema.py schemas/tool-manifest.v1.json forge/src/schema_generated.mbt --name tool_manifest_schema_json
+    {{PYTHON}} scripts/gen-schema.py schemas/tool-manifest.v1.json forge/src/schema_generated.mbt --name tool_manifest_schema_json
 
 # Fail when an embedded schema constant drifts from schemas/ (ADR 0022 §3)
 schemas-check:
-    python3 scripts/gen-schema.py --check schemas/tool-manifest.v1.json forge/src/schema_generated.mbt --name tool_manifest_schema_json
+    {{PYTHON}} scripts/gen-schema.py --check schemas/tool-manifest.v1.json forge/src/schema_generated.mbt --name tool_manifest_schema_json
 
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
@@ -438,9 +444,9 @@ ui:
 ui-check:
     {{MOON}} check ui/src
 
-# build the browser bundle and run its jsdom wire test (needs node + jsdom)
+# build the browser bundle and run its jsdom wire test (needs bun + jsdom)
 ui-test: ui
-    node ui/test/wire.test.mjs
+    {{BUN}} ui/test/wire.test.mjs
 
 # The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.

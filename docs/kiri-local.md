@@ -1,9 +1,13 @@
 # Limes console on Windows with Kiri (WSL socket)
 
-This is the Windows + **Kiri 0.3.3** path to the Limes console: the same containerized
-deployment shape as Linux ([local-first](local-first.md)). A small Node.js host entry starts
-the `limes-console` container through Kiri's Docker-compatible Engine API on a Unix socket
-inside WSL2; the container mounts that socket and runs `LIMES_LAUNCHER=socket` +
+This is the Windows + **Kiri 0.3.4** path to the Limes console: the same containerized
+deployment shape as Linux ([local-first](local-first.md)), with the **legacy Kiri 0.3.3
+layout retained**. A small Node.js host entry starts the `limes-console` container through
+Kiri's Docker-compatible Engine API: on 0.3.4 the daemon runs in the `kiri` WSL distro,
+serves `/run/kiri/docker.sock`, and also relays over the Windows named pipe `\\.\pipe\kiri`,
+which Node speaks HTTP to directly (no `curl`/`python3` in WSL). Legacy 0.3.3 exposes
+`/mnt/wsl/kiri/sockets/<distro>/docker.sock` inside WSL and the entry uses `curl`/`python3`
+there. The container mounts the socket and runs `LIMES_LAUNCHER=socket` +
 `LIMES_LAUNCHER_PROFILE=kiri` to create sibling session containers, needing no Docker CLI in
 the image and no host `kiri` in its PATH. The console server never runs on the host; only the
 Windows host entry and path mapping differ from Linux.
@@ -27,14 +31,22 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
   Docker Desktop/OrbStack/Colima ([tools/limes-launcher/README.md](../tools/limes-launcher/README.md#macos-docker-desktop-orbstack-colima)).
   On Linux use `limes-console setup`/`start`/`down` (Kiri has no fixed socket path, so `setup`
   needs `--socket` / `LIMES_CONSOLE_SOCKET`).
-- **The default WSL distro is the bridge, not a Linux root.** Kiri's engine socket is
-  `/mnt/wsl/kiri/sockets/<distro>/docker.sock`, visible to every WSL2 distro; the entry uses the
-  default distro (`$WSL_DISTRO_NAME`; here `Ubuntu-20.04`). The minimal `kiri` distro has no
-  curl, python3 or node, so it is not the distro the entry talks through.
-- **Bind sources must be daemon-visible.** Kiri's daemon sees Windows drives at
-  `/mnt/<letter>` and a distro root at `/mnt/wsl/kiri/roots/<distro>`; `/home/you/.limes` is
-  not that path to the daemon. The entry computes the daemon view for
-  `LIMES_LAUNCHER_HOST_HOME` and the bind sources ([Path mapping](#path-mapping)).
+- **Kiri 0.3.4 runs its engine in the `kiri` WSL distro; legacy 0.3.3 sockets are still
+  found.** On 0.3.4 the socket is `/run/kiri/docker.sock` inside the `kiri` distro (and the
+  Engine API is relayed over `\\.\pipe\kiri`). With no `--wsl-distro` the entry probes the
+  default distro (`$WSL_DISTRO_NAME`), and if that finds neither the 0.3.4 socket nor a legacy
+  socket directory it probes the `kiri` distro by name. A legacy 0.3.3 socket is
+  `/mnt/wsl/kiri/sockets/<distro>/docker.sock`, visible to every WSL2 distro; its minimal
+  `kiri` distro has no curl, python3 or node and is not that probe target.
+- **Bind sources are daemon-visible.** On Kiri 0.3.4 there is no shared roots mount, and a
+  WSL path binds **directly** (identity: the chosen `kiri` distro's `/home/you/.limes` is the
+  daemon's `/home/you/.limes`). Legacy Kiri 0.3.3's daemon sees Windows drives at
+  `/mnt/<letter>` and a distro's root at `/mnt/wsl/kiri/roots/<distro>`, so `/home/you/.limes`
+  maps to `/mnt/wsl/kiri/roots/<distro>/home/you/.limes`. A layout with neither a roots mount
+  nor direct mapping falls back to named state/config/secrets volumes
+  (`limes-console-state`, `limes-console-config`, `limes-console-secrets`) with a root console
+  (`0:0`). The entry computes the daemon view for `LIMES_LAUNCHER_HOST_HOME` and the bind
+  sources ([Path mapping](#path-mapping)).
 - **The host entry starts only the console container;** session containers come from the
   console through the socket (`LIMES_LAUNCHER=socket`, `LIMES_LAUNCHER_PROFILE=kiri`).
 - **Soft stop works through the Engine API.** The agent container runs `limes` as PID 1;
@@ -49,8 +61,8 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
 
 | what | why |
 |---|---|
-| Windows with WSL2 and Kiri 0.3.3 running | the Engine API lives on the Kiri WSL socket; `kiri version` shows 0.3.3 and `kiri info` / `kiri engine status` show the engine is up |
-| a WSL2 distro the entry can use | the default distro is tried first; it needs `curl` (preferred) or `python3` to talk to the Unix socket |
+| Windows with WSL2 and Kiri 0.3.4 (or legacy 0.3.3) running | the Engine API lives on the Kiri native socket/named pipe (0.3.4) or WSL socket (0.3.3); `kiri version` shows the version and `kiri info` / `kiri engine status` show the engine is up |
+| a WSL2 distro the entry can use | on Kiri 0.3.4 Node talks to `\\.\pipe\kiri` directly (no `curl`/`python3` needed in WSL); a legacy 0.3.3 socket needs `curl` (preferred) or `python3` in the default distro |
 | Windows Node.js | tested with Node 26.13.1; the entry is standard-library only |
 | a console image in Kiri's image store | default `limes-console:dev` (`kiri images`): the local slim console image (no `kubectl`); the entry never pulls, so build/import it first |
 | a session runtime image in Kiri's image store | default `limes:dev`; override with `--session-image` / `LIMES_LAUNCHER_IMAGE` |
@@ -186,7 +198,7 @@ labels (`limes/session`, `limes/managed-by=console`) and are never touched here.
 | `LIMES_LAUNCHER` | `socket` |
 | `LIMES_LAUNCHER_PROFILE` | `kiri` |
 | `LIMES_LAUNCHER_SOCKET` | `/var/run/docker.sock` |
-| `LIMES_LAUNCHER_HOST_HOME` | the daemon-visible state path (see below) |
+| `LIMES_LAUNCHER_HOST_HOME` | the daemon-visible state path: the WSL state path itself on Kiri 0.3.4 (direct bind), `/mnt/wsl/kiri/roots/<distro>/...` on legacy 0.3.3, or the volume `Mountpoint` on the volume fallback (see below) |
 | `LIMES_LAUNCHER_NETWORK` | `limes-console-net` |
 | `LIMES_LAUNCHER_MCP_INTERNAL_URL` | `http://limes-console:18991` |
 | `LIMES_MCP_INTERNAL_TOKEN` | fresh service token for the console ↔ gateway lease/MCP channel |
@@ -230,17 +242,19 @@ bridge warns and continues with `host_bridge: null`. It reads host-side
 entry sets `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, so the socket launcher mounts
 `<state>/audit` at `/audit` in the gateway only — the same ledger path Linux `start` fixes.
 
-The socket is `root:docker` `0660` on the WSL side (gid 1001 here). Kiri's bind mount presents
-it in the console as `root:root` `0660` even when the host gid is passed to `GroupAdd`, and
+The socket is `root:docker` `0660` on the WSL side (gid 1001 here; `/run/kiri/docker.sock` on
+Kiri 0.3.4, bound into the console at `/var/run/docker.sock`). Kiri's bind mount presents it
+in the console as `root:root` `0660` even when the host gid is passed to `GroupAdd`, and
 uid 1000 is not in group 0; the entry adds the socket gid and `0` as supplementary groups
 (`HostConfig.GroupAdd: ["1001", "0"]`, deduplicated) without changing `User` (uid 1000). Linux
 `limes-console start` uses the same rule for a non-root Kiri console container:
 `--group-add <socket-gid> --group-add 0` (deduplicated); a root bootstrap gets neither group nor
 `--userns=keep-id`. The state directory must be writable by uid 1000 and on WSL ext4: `up`
-defaults `--state-dir` to `<WSL home>/.limes` (on the distro's ext4) and refuses a Windows-drive
-(DrvFs) state dir before creating anything; `up` creates the config and `secrets/` dirs in WSL
-and `chmod 700` on `secrets` (DrvFs config dirs cannot enforce POSIX modes — protect them with
-Windows ACLs).
+defaults `--state-dir` to `<WSL home>/.limes` (on the chosen distro's ext4; the `kiri` distro on
+0.3.4) and refuses a Windows-drive (DrvFs) state dir before creating anything; `up` creates the
+config and `secrets/` dirs in WSL and `chmod 700` on `secrets` (DrvFs config dirs cannot enforce
+POSIX modes — protect them with Windows ACLs). On the named-volume fallback (no roots mount and
+no direct bind) the console runs as `0:0` with `GroupAdd: ["0"]` and the state becomes a volume.
 
 `HostConfig.RestartPolicy` comes from `--restart` (default `unless-stopped`): an exited console
 is restarted with the same environment and `/state`; `down` or an explicit stop does not.
@@ -282,20 +296,26 @@ There are three views of a directory. Only the last one is valid in a bind sourc
 | inside the WSL distro | `/mnt/c/Users/you/.limes` |
 | what Kiri's daemon sees | `/mnt/c/Users/you/.limes` |
 
-For a directory that lives in a WSL distro, the daemon path is different:
+For a directory that lives in a WSL distro, Kiri 0.3.4 and legacy 0.3.3 differ:
 
-| what you type | inside the distro | daemon-visible bind source |
+- **Kiri 0.3.4 (direct bind):** the daemon runs in the `kiri` WSL distro and there is no shared
+  roots mount, so a WSL path is bound as-is (`identity` mapping).
+- **Legacy Kiri 0.3.3 (roots layout):** the daemon sees the distro root at
+  `/mnt/wsl/kiri/roots/<distro>`, so a WSL path is prefixed with that.
+
+| what you type | inside the distro | daemon-visible bind source (0.3.4 direct / 0.3.3 roots) |
 |---|---|---|
-| `\wsl.localhost\Ubuntu-20.04\home\you\.limes` | `/home/you/.limes` | `/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes` |
-| `/home/you/.limes` | `/home/you/.limes` | `/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes` |
+| `\wsl.localhost\kiri\home\you\.limes` | `/home/you/.limes` | `/home/you/.limes` |
+| `/home/you/.limes` | `/home/you/.limes` | `/home/you/.limes` (0.3.4) or `/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes` (0.3.3) |
 | `C:\work\limes\build\state` | `/mnt/c/work/limes/build/state` | `/mnt/c/work/limes/build/state` |
 
-`wslpath -u` converts Windows drive paths; WSL paths get the `/mnt/wsl/kiri/roots/<distro>`
-prefix unless already daemon-visible (`/mnt/<letter>/...` or
-`/mnt/wsl/kiri/roots/...`). `LIMES_LAUNCHER_HOST_HOME` is always the daemon-visible state path,
-because the console's socket launcher derives the session state bind sources from it. On this
-machine the socket is `/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock` and the rootfs prefix is
-`/mnt/wsl/kiri/roots/Ubuntu-20.04`.
+`wslpath -u` converts Windows drive paths. On legacy 0.3.3 WSL paths get the
+`/mnt/wsl/kiri/roots/<distro>` prefix unless already daemon-visible (`/mnt/<letter>/...` or
+`/mnt/wsl/kiri/roots/...`); on 0.3.4 the path binds directly. `LIMES_LAUNCHER_HOST_HOME` is
+always the daemon-visible state path, because the console's socket launcher derives the session
+state bind sources from it. On a 0.3.3 machine the socket is
+`/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock` with rootfs prefix
+`/mnt/wsl/kiri/roots/Ubuntu-20.04`; on 0.3.4 it is `/run/kiri/docker.sock` (and `\\.\pipe\kiri`).
 
 The entry refuses state/config that are the same directory or nested either way, and refuses a
 filesystem root, drive root, distro-rootfs root or shared home (`%USERPROFILE%` itself,
@@ -335,26 +355,40 @@ belong in the same backup set as `console.db`. Back up `console.db` with
 
 With no `--wsl-distro`, the entry probes **in the default WSL distro** (via
 `wsl.exe --exec sh -c ...`, never a shell-joined argument list): it reads
-`$WSL_DISTRO_NAME` and lists `/mnt/wsl/kiri/sockets/*/docker.sock`. If the default distro's
-socket exists it is used; otherwise exactly one socket directory is used; several candidates
-produce an error asking for `--wsl-distro`; no socket points at `kiri engine start`. The
-socket's group id is read with `stat -c %g` and used as `GroupAdd` (deduplicated, and `0` is
-added alongside it for a non-root Kiri console container, on Windows and Linux alike).
+`$WSL_DISTRO_NAME`, checks for the Kiri 0.3.4 native socket `/run/kiri/docker.sock`, and lists
+`/mnt/wsl/kiri/sockets/*/docker.sock` (legacy 0.3.3). If the default distro has neither, it
+probes the `kiri` WSL distro by name for `/run/kiri/docker.sock` (and any legacy socket): a
+0.3.4 engine runs there even when the person's default distro is something else. If the
+default distro's legacy socket exists it is used; if the native socket exists the chosen
+distro is used; otherwise exactly one legacy candidate is used; several candidates produce an
+error asking for `--wsl-distro`; no socket points at `kiri engine start`. The socket's group
+id is read with `stat -c %g` and used as `GroupAdd` (deduplicated, and `0` is added alongside it
+for a non-root Kiri console container, on Windows and Linux alike).
 
-`--wsl-distro NAME` skips the probe and assumes `/mnt/wsl/kiri/sockets/NAME/docker.sock`
-unless `--socket PATH` says otherwise. `--socket` is a path **inside WSL**, not a Windows path.
-The distro needs `curl` (preferred) or `python3`; the entry sends the request body over stdin to
+`--wsl-distro NAME` skips the probe and checks `NAME` for the native `/run/kiri/docker.sock`
+first, then the legacy `/mnt/wsl/kiri/sockets/NAME/docker.sock`, unless `--socket PATH` says
+otherwise. `--socket` is a path **inside WSL**, not a Windows path. On Kiri 0.3.4 the transport
+is the Windows named pipe `\\.\pipe\kiri`: Node speaks HTTP to it directly, probing `/version`
+and falling back to the in-WSL transports if the pipe does not answer. A legacy socket needs
+`curl` (preferred) or `python3` in the distro; the entry sends the request body over stdin to
 `curl --unix-socket` (or a small `python3` HTTP-over-Unix-socket script), so JSON and tokens
-are never shell-quoted. The minimal `kiri` distro has neither and is not the default probe
-target; the socket directory's name (`Ubuntu-20.04` here) is the ordinary user distro.
+are never shell-quoted. The minimal `kiri` distro of legacy 0.3.3 has neither and is not the
+default probe target; the socket directory's name (`Ubuntu-20.04` here) is the ordinary user
+distro. On 0.3.4 the `kiri` distro is the engine's own distro.
 
 ## Verification
 
-Offline tests (no Kiri, key or container needed):
+Offline tests (no Kiri, key or container needed; Windows uses Bun for JS tests):
 
 ```powershell
-node --test tools/limes-launcher/test
+bun test tools/limes-launcher/test
 ```
+
+On Windows the suite runs 149 tests: **136 pass + 13 platform skips** (the skips are
+POSIX-only: Unix sockets, `0600` mode bits, symlink/FS walker cases, SIGTERM cleanup, `/bin/sh`
+picker override and macOS path/volume flows). On POSIX those 13 run as well. `just ui-test`
+also uses Bun; `just` resolves its Python helpers through `uv` on Windows and `python3` on
+Linux/macOS.
 
 CI runs that suite, builds both console images (`just console-images` with `PODMAN=docker`),
 asserts the local default `limes-console:dev` carries the console, UI and curl but no
@@ -362,12 +396,15 @@ asserts the local default `limes-console:dev` carries the console, UI and curl b
 Alpine (`--help`). Docker/CI-only `tests/console_container_tests.sh`
 exercises the containerized console + socket launcher on Docker (not Kiri): labels/network/env/
 mounts, create/delete, `down`, soft stop with a mock LLM. The unit suite covers argument
-parsing/env fallbacks, path mapping/refusals, create payload/labels/restart policy, log
-demuxing/redaction, curl/python3 transports, the health probe and `up`/`down`/`status` flow
+parsing/env fallbacks, path mapping/refusals (Kiri 0.3.4 direct binds and legacy 0.3.3 roots,
+volume fallback), socket discovery (native `/run/kiri/docker.sock`, the `kiri` distro probe,
+legacy sockets), create payload/labels/restart policy, log demuxing/redaction, the named-pipe
+transport plus legacy curl/python3 transports, the health probe and `up`/`down`/`status` flow
 (replacement, foreign refusal, health-failure rollback with redacted logs, token once, exits).
 
 Live checks on the authoring machine (Windows, WSL2 Ubuntu-20.04, Node 26.13.1, Kiri 0.3.3,
-socket `root:docker` gid 1001):
+socket `root:docker` gid 1001; the Kiri 0.3.4 native socket/named-pipe path is covered by
+offline tests):
 
 - `status` auto-detected the Kiri socket (`limes-console: not running (no such container)`,
   exit 1). A throwaway `python:3.12-alpine` container confirmed Docker API facts (published
@@ -437,19 +474,22 @@ is left untouched with a warning, and cleanup failures only warn).
 - Session containers created through the socket backend keep running when the console is
   replaced or taken down; `down` stops the P2 host bridge, removes the console container and
   best-effort removes the owned `limes-toolhost`. Its restart policy (`--restart`, default `unless-stopped`) restarts it after exit
-  with the same environment and token; `down`/stop does not. **Kiri 0.3.3's Engine API has not
+  with the same environment and token; `down`/stop does not. **Kiri's Engine API has not
   been exercised for restart policies**, and a reboot or `kiri engine restart` is outside any
   container policy: after either, check `status`/`up`. An unhealthy-but-running console is not
   restarted (no health supervisor); `up` probes health at start only. Session containers are
   never auto-restarted.
 - **P2 host bridge on Windows/Kiri.** `up` starts the bridge child and `down` stops it; the Node
-  bridge/protocol/walker tests and detached-child smoke run on Linux with a scripted picker,
-  and the PowerShell `FolderBrowserDialog` construction is unit-tested and injectable, but no
-  Windows CI runner or live desktop picker test is recorded. If the bridge cannot start, `up`
-  warns and continues with `host_bridge: null`; `LIMES_HOST_BRIDGE_PICKER` substitutes a picker.
+  bridge/protocol/walker tests run on Linux and on Windows under Bun (13 POSIX-only tests
+  skip there), with a scripted picker, and the PowerShell `FolderBrowserDialog` construction
+  is unit-tested and injectable, but no Windows CI runner or live desktop picker test is
+  recorded. If the bridge cannot start, `up` warns and continues with `host_bridge: null`;
+  `LIMES_HOST_BRIDGE_PICKER` substitutes a picker.
 - The entry targets Windows and drives `wsl.exe`; it rejects other platforms and is not an
-  installer or signed binary. Only the default distro, socket/GroupAdd/port paths and Kiri 0.3.3
-  on x86_64 were exercised; other distros, arm64 and other Kiri versions are untested.
+  installer or signed binary. The live checks were recorded with Kiri 0.3.3 on x86_64; the
+  Kiri 0.3.4 native socket (`/run/kiri/docker.sock`), `\\.\pipe\kiri` named-pipe transport and
+  direct WSL path binds are covered by offline tests, not a live 0.3.4 run. Other distros,
+  arm64 and other Kiri versions are untested.
   Docker/Podman/Kubernetes are separate paths; Linux `limes-console start` is not exercised by
   this Windows entry.
 

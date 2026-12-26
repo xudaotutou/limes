@@ -19,6 +19,15 @@ import {
 import { bridgeStateFileFor } from "../lib/bridge-main.mjs";
 import { FakeBridge, FakeDocker, TOKEN, collector, bridgeDeps, makeContainer } from "./helpers.mjs";
 
+const WINDOWS = process.platform === "win32";
+
+// Unix domain sockets and macOS absolute-path validation are POSIX-only.
+function skipOnWindows(t, reason) {
+  if (!WINDOWS) return false;
+  t.skip(reason);
+  return true;
+}
+
 function tmpDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -52,6 +61,7 @@ function fakeSpawn({ stdout = "", stderr = "", code = 0, error = null } = {}) {
 }
 
 test("unix transport: GET/POST/body/query/status over a real Unix socket, and a clear connect error", async (t) => {
+  if (skipOnWindows(t, "Unix domain sockets are POSIX-only; Windows uses the named-pipe transport")) return;
   const dir = tmpDir(t, "limes-unix-");
   const socketPath = path.join(dir, "engine.sock");
   const seen = [];
@@ -215,6 +225,7 @@ test("buildCreateBody macOS shape: state volume, daemon socket bind, root user, 
 });
 
 test("runCli darwin up: creates volume/config/secrets, runs root with env parity, opens browser", async (t) => {
+  if (skipOnWindows(t, "runDarwinCli validates macOS absolute paths and state directories")) return;
   const home = tmpDir(t, "limes-darwin-up-");
   const stateDir = path.join(home, "bridge-state");
   const configDir = path.join(home, "config");
@@ -270,6 +281,7 @@ test("runCli darwin up: creates volume/config/secrets, runs root with env parity
 });
 
 test("runCli darwin up: a missing session image fails before creating anything; noOpen skips the browser", async (t) => {
+  if (skipOnWindows(t, "runDarwinCli validates macOS absolute paths and state directories")) return;
   const home = tmpDir(t, "limes-darwin-session-");
   const fake = new FakeDocker({
     image: (name) => (name === "limes:dev" ? null : { Id: "console-image" }),
@@ -347,6 +359,7 @@ test("runCli darwin up: a missing session image fails before creating anything; 
 });
 
 test("runCli darwin down: stops the host bridge before Docker, even when the engine is unreachable", async (t) => {
+  if (skipOnWindows(t, "runDarwinCli validates macOS absolute paths and state directories")) return;
   const home = tmpDir(t, "limes-darwin-down-");
   const bridge = makeBridge(t);
   bridge.running = true;

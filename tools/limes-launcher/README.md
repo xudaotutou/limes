@@ -2,9 +2,14 @@
 
 `limes-launcher.mjs` starts the `limes-console` container on:
 
-- **Windows + Kiri 0.3.3**: Kiri exposes its Docker-compatible Engine API on a Unix socket
-  inside WSL2; the console container mounts that socket and uses `LIMES_LAUNCHER=socket`
-  with profile `kiri`. Paths may be Windows drives, WSL paths or `\\wsl.localhost\...`.
+- **Windows + Kiri 0.3.4 (legacy 0.3.3 retained)**: Kiri runs its Docker-compatible Engine
+  API in the `kiri` WSL distro at `/run/kiri/docker.sock` and relays it over the Windows named
+  pipe `\\.\pipe\kiri`, which Node speaks HTTP to directly (no `curl`/`python3` in WSL); WSL
+  paths bind directly (identity mapping). Legacy Kiri 0.3.3 exposes
+  `/mnt/wsl/kiri/sockets/<distro>/docker.sock` inside WSL with `/mnt/wsl/kiri/roots/<distro>`
+  bind mapping, and the entry uses `curl`/`python3` in a WSL distro. The console container
+  mounts the socket and uses `LIMES_LAUNCHER=socket` with profile `kiri`. Paths may be
+  Windows drives, WSL paths or `\\wsl.localhost\...`.
 - **macOS + Docker Desktop / OrbStack / Colima**: Node talks to the host-side engine socket
   directly over HTTP, while the console container binds the VM's `/var/run/docker.sock` and
   uses profile `docker`. The console state is a **named Docker volume** (`limes-console-state`
@@ -64,14 +69,14 @@ saved, so a restart has to rotate it). An already-running session container is u
 | `--image IMAGE` | `limes-console:dev` | `LIMES_CONSOLE_IMAGE` |
 | `--name NAME` | `limes-console` | `LIMES_CONSOLE_NAME` |
 | `--port PORT` | `18991` | `LIMES_CONSOLE_PORT` |
-| `--state-dir DIR` | Windows: `<WSL home>/.limes` (resolved after Kiri; on ext4); macOS: the host bridge-state dir `~/.limes` (`~/.config` not used for state) | `LIMES_HOME` |
+| `--state-dir DIR` | Windows: `<WSL home>/.limes` (resolved after Kiri; on the chosen distro's ext4, the `kiri` distro on 0.3.4; bound directly on 0.3.4, `/mnt/wsl/kiri/roots/<distro>` mapped on legacy 0.3.3); macOS: the host bridge-state dir `~/.limes` (`~/.config` not used for state) | `LIMES_HOME` |
 | `--config-dir DIR` | Windows: `%APPDATA%\limes` (fallback `%USERPROFILE%\.config\limes`); macOS: `~/.config/limes` (`$XDG_CONFIG_HOME/limes`) | `LIMES_CONSOLE_CONFIG_DIR` |
 | `--session-image IMAGE` | `limes:dev` | `LIMES_LAUNCHER_IMAGE` |
 | `--api-base URL` | unset (gateway default) | `LIMES_LAUNCHER_API_BASE` |
 | `--api-style STYLE` | unset (gateway default) | `LIMES_LAUNCHER_API_STYLE` |
-| `--wsl-distro NAME` | auto-detect the default WSL distro | `LIMES_LAUNCHER_WSL_DISTRO` |
-| `--socket PATH` | Windows: `/mnt/wsl/kiri/sockets/<distro>/docker.sock`; macOS: auto-detect (`/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, `~/.colima/default/docker.sock`, `~/.colima/docker.sock`) | `LIMES_CONSOLE_SOCKET` |
-| `--state-volume NAME` | macOS only: `limes-console-state` (mounted at `/state`) | `LIMES_CONSOLE_STATE_VOLUME` |
+| `--wsl-distro NAME` | auto-detect the default WSL distro, then the `kiri` distro for Kiri 0.3.4 | `LIMES_LAUNCHER_WSL_DISTRO` |
+| `--socket PATH` | Windows: `/run/kiri/docker.sock` (Kiri 0.3.4; probed in the default distro, then the `kiri` distro) or legacy `/mnt/wsl/kiri/sockets/<distro>/docker.sock`; macOS: auto-detect (`/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, `~/.colima/default/docker.sock`, `~/.colima/docker.sock`) | `LIMES_CONSOLE_SOCKET` |
+| `--state-volume NAME` | macOS, and Kiri layouts with no daemon-visible rootfs mount: `limes-console-state` (mounted at `/state`) | `LIMES_CONSOLE_STATE_VOLUME` |
 | `--daemon-socket PATH` | macOS only: `/var/run/docker.sock` (the socket path **inside the engine VM** bound into the console) | `LIMES_CONSOLE_DAEMON_SOCKET` |
 | `--no-open` | macOS: do not open the browser after `up` | `LIMES_NO_BROWSER=1` |
 | `--timeout SECONDS` | `30` | `LIMES_CONSOLE_TIMEOUT` |
@@ -129,25 +134,32 @@ the host. See *State directory* below.
 ## What `up` does
 
 1. Finds the engine socket. **Windows/Kiri:** in the default WSL distro it reads
-   `$WSL_DISTRO_NAME` and looks for `/mnt/wsl/kiri/sockets/<name>/docker.sock`; if the default
-   distro has no socket but exactly one other socket directory exists, that one is used;
-   several candidates need `--wsl-distro`. `--socket` overrides the path. The socket's numeric
-   group id is read with `stat -c %g`. **macOS:** `--socket` / `LIMES_CONSOLE_SOCKET`, then
-   `DOCKER_HOST=unix://...`, then the first reachable candidate (Docker Desktop, OrbStack,
-   Colima); an explicit socket must answer. Node talks to the host socket over HTTP; the
-   console container binds `--daemon-socket` (default `/var/run/docker.sock`, the VM-side
-   socket), never the host forwarder.
+   `$WSL_DISTRO_NAME`, checks for the Kiri 0.3.4 native socket `/run/kiri/docker.sock`, and
+   looks for legacy `/mnt/wsl/kiri/sockets/<name>/docker.sock`; if the default distro has
+   neither, it probes the `kiri` WSL distro for `/run/kiri/docker.sock` (Kiri 0.3.4 runs its
+   engine there). If the default distro has no socket but exactly one other legacy socket
+   directory exists, that one is used; several candidates need `--wsl-distro`. `--socket`
+   overrides the path (and `--wsl-distro NAME` checks `NAME`'s native socket first, then the
+   legacy one). The socket's numeric group id is read with `stat -c %g`. On Kiri 0.3.4 the
+   transport is the Windows named pipe `\\.\pipe\kiri` (Node HTTP directly, probing
+   `/version`); legacy 0.3.3 uses `curl` or `python3` inside WSL. **macOS:** `--socket` /
+   `LIMES_CONSOLE_SOCKET`, then `DOCKER_HOST=unix://...`, then the first reachable candidate
+   (Docker Desktop, OrbStack, Colima); an explicit socket must answer. Node talks to the host
+   socket over HTTP; the console container binds `--daemon-socket` (default
+   `/var/run/docker.sock`, the VM-side socket), never the host forwarder.
 2. Maps the state and config directories to daemon-visible paths and refuses unsafe
    layouts: state and config may not be the same or nested either way; a filesystem root,
    drive root, distro rootfs root or shared home (`%USERPROFILE%` itself, `/home/<user>`,
    `/root`, `/tmp`, distro root) cannot be the state/config directory. On Windows the default
-   state dir is `<WSL home>/.limes` on the distro's ext4, and a Windows-drive (DrvFs) state
-   dir is refused before anything is created because SQLite WAL cannot live there. On macOS
-   the state is a named volume, and `--state-dir` is only the host bridge-state directory.
-   There is **no `provider.key`** (ADR 0035): after the preflight passes it creates the state
-   directory, the config directory and its `0700` `secrets/` store (on Windows `chmod 700`
-   in WSL; DrvFs config dirs cannot enforce POSIX modes and need Windows ACLs). Nothing is
-   created before these checks.
+   state dir is `<WSL home>/.limes` on the chosen distro's ext4; Kiri 0.3.4 binds WSL paths
+   directly (identity), legacy 0.3.3 maps them under `/mnt/wsl/kiri/roots/<distro>`, and a
+   layout with neither falls back to the named state/config/secrets volumes (console `0:0`).
+   A Windows-drive (DrvFs) state dir is refused before anything is created because SQLite WAL
+   cannot live there. On macOS the state is a named volume, and `--state-dir` is only the
+   host bridge-state directory. There is **no `provider.key`** (ADR 0035): after the preflight
+   passes it creates the state directory, the config directory and its `0700` `secrets/` store
+   (on Windows `chmod 700` in WSL; DrvFs config dirs cannot enforce POSIX modes and need
+   Windows ACLs). Nothing is created before these checks.
 3. Checks that the console image and the session image are present (`GET
    /images/<image>/json`, `GET /images/<sessionImage>/json`). **It never pulls**: a missing
    image is an error naming `--image` / `--session-image`. On macOS it also ensures the
@@ -167,8 +179,9 @@ the host. See *State directory* below.
    returns after `/api/health`, the bridge must outlive it; `down` stops it. A bridge failure
    prints a warning (secrets redacted) and continues without bridge env (`host_bridge: null`);
    a failed container start rolls back the bridge this `up` started.
-5. Creates the container through the Docker Engine API (via `curl` in WSL, falling back
-   to `python3`) and starts it. The create body sets `HostConfig.RestartPolicy` from
+5. Creates the container through the Docker Engine API (via the Windows named pipe on Kiri
+   0.3.4; legacy falls back to `curl` in WSL, then `python3`) and starts it. The create body
+   sets `HostConfig.RestartPolicy` from
    `--restart` (default `unless-stopped`): if the console process exits, the runtime
    restarts it with the same environment — same token, same `/state` — while `down` or an
    explicit stop does not. Session containers never get a restart policy: they are one-shot
@@ -214,7 +227,7 @@ provide; the only thing Compose would add for the console container — auto-res
 | `LIMES_LAUNCHER` | `socket` |
 | `LIMES_LAUNCHER_PROFILE` | `kiri` on Windows/Kiri; `docker` on macOS |
 | `LIMES_LAUNCHER_SOCKET` | `/var/run/docker.sock` |
-| `LIMES_LAUNCHER_HOST_HOME` | daemon-visible path of the state root: the WSL-ext4 state dir on Windows/Kiri, or the state volume's `Mountpoint` on macOS |
+| `LIMES_LAUNCHER_HOST_HOME` | daemon-visible path of the state root: the WSL-ext4 state dir itself on Kiri 0.3.4 (direct bind), `/mnt/wsl/kiri/roots/<distro>/...` on legacy 0.3.3, or the state volume's `Mountpoint` on macOS / the volume fallback |
 | `LIMES_LAUNCHER_PROVIDER_LEASE` | `1` — the local gateway leases from the console (no `provider.key`) |
 | `LIMES_CONSOLE_CONFIG_DIR` | `/config` (config-dir `git.token` fallback) |
 | `LIMES_CONSOLE_SECRETS_DIR` | `/config/secrets` (the console-owned secret store) |
@@ -239,15 +252,17 @@ receives the host-side `LIMES_HOST_BRIDGE_PICKER` and `LIMES_HOST_BRIDGE_MAX_*` 
 
 | daemon-visible bind source | in the container | mode |
 |---|---|---|
-| state directory (Windows/Kiri) or named volume `limes-console-state` (macOS) | `/state` | `rw` |
-| config directory (`git.token`) | `/config` | `ro` |
-| `<config>/secrets` (console secret store) | `/config/secrets` | `rw` |
-| Kiri's Docker socket (Windows); `--daemon-socket`, default `/var/run/docker.sock` (macOS VM-side socket) | `/var/run/docker.sock` | `ro` |
+| state directory (Windows/Kiri; bound directly on 0.3.4, roots-mapped on legacy 0.3.3) or named volume `limes-console-state` (macOS / volume fallback) | `/state` | `rw` |
+| config directory (`git.token`) or named volume `limes-console-config` (volume fallback) | `/config` | `ro` |
+| `<config>/secrets` (console secret store) or named volume `limes-console-secrets` (volume fallback) | `/config/secrets` | `rw` |
+| Kiri's Docker socket (Windows; `/run/kiri/docker.sock` on 0.3.4, bound at `/var/run/docker.sock` in the console); `--daemon-socket`, default `/var/run/docker.sock` (macOS VM-side socket) | `/var/run/docker.sock` | `ro` |
 
-**Windows/Kiri:** the image runs as uid 1000. The socket is `root:<gid>` mode `0660` on the
-WSL side and Kiri presents it as `root:root` `0660` inside the container, so the container
-gets `HostConfig.GroupAdd = [<socket gid>, "0"]` (1001 on the authoring machine); `up` does
-not change `User`. The state directory must therefore be writable by uid 1000. **macOS:** the
+**Windows/Kiri:** on the direct-bind layout the image runs as uid 1000. The socket is
+`root:<gid>` mode `0660` on the WSL side and Kiri presents it as `root:root` `0660` inside the
+container, so the container gets `HostConfig.GroupAdd = [<socket gid>, "0"]` (1001 on the
+authoring machine); `up` does not change `User`. The state directory must therefore be
+writable by uid 1000. On the named-volume fallback (no roots mount and no direct bind) the
+console runs as `User: "0:0"` with `GroupAdd: ["0"]`. **macOS:** the
 console runs as `User: "0:0"` with `GroupAdd: ["0"]`; session containers still run as
 `LIMES_LAUNCHER_USER` (default `1000:1000`), and the existing console root ownership handoff
 chowns per-session dirs against the state volume. The config directory is mounted only into
@@ -268,22 +283,26 @@ is never removed. These are not the session labels (`limes/session`,
 
 ## Path mapping (Windows -> WSL -> Kiri daemon)
 
-Kiri's daemon sees Windows drives at `/mnt/<letter>` and a WSL distro's root filesystem at
-`/mnt/wsl/kiri/roots/<distro>`. It does **not** see the distro's `/home/...` as `/home/...`.
-`up` computes both views and passes only daemon-visible paths in bind sources:
+Windows drives are `/mnt/<letter>` to Kiri's daemon under both layouts. For WSL paths: on
+**Kiri 0.3.4** the daemon runs in the `kiri` WSL distro with no shared roots mount, so a WSL
+path binds **directly** (`identity`); on **legacy Kiri 0.3.3** the daemon sees a distro's root
+filesystem at `/mnt/wsl/kiri/roots/<distro>`, so `/home/...` maps under that prefix. `up`
+computes both views and passes only daemon-visible paths in bind sources:
 
 | what | where it is | daemon-visible bind source |
 |---|---|---|
 | state on Windows | `C:\Users\you\.limes` | `/mnt/c/Users/you/.limes` |
 | config on Windows | `C:\Users\you\AppData\Roaming\limes` | that same `/mnt/c/...` path |
-| state in the WSL distro | `/home/you/.limes` | `/mnt/wsl/kiri/roots/<distro>/home/you/.limes` |
-| the socket | `/mnt/wsl/kiri/sockets/<distro>/docker.sock` | the same path |
+| state in the WSL distro (0.3.4) | `/home/you/.limes` | `/home/you/.limes` |
+| state in the WSL distro (legacy 0.3.3) | `/home/you/.limes` | `/mnt/wsl/kiri/roots/<distro>/home/you/.limes` |
+| the socket (0.3.4) | `/run/kiri/docker.sock` | the same path (and `\\.\pipe\kiri` for Node) |
+| the socket (legacy 0.3.3) | `/mnt/wsl/kiri/sockets/<distro>/docker.sock` | the same path |
 
-`wslpath -u` converts a Windows drive path; a WSL path gets the rootfs prefix (an already
-host-visible `/mnt/wsl/kiri/roots/...` path is kept). `\wsl.localhost\<distro>\...` is
-accepted when `<distro>` is the selected distro. `LIMES_LAUNCHER_HOST_HOME` is always the
-daemon-visible state path, because the console's socket launcher builds session state bind
-sources from it.
+`wslpath -u` converts a Windows drive path; on legacy 0.3.3 a WSL path gets the rootfs prefix
+(an already host-visible `/mnt/wsl/kiri/roots/...` path is kept), while on 0.3.4 it binds
+directly. `\wsl.localhost\<distro>\...` is accepted when `<distro>` is the selected distro.
+`LIMES_LAUNCHER_HOST_HOME` is always the daemon-visible state path, because the console's
+socket launcher builds session state bind sources from it.
 
 **Windows/Kiri:** the state directory is mounted read-write at `/state`. Anything inside it
 is reachable by the console and by the state binds its sessions get; do not put unrelated
@@ -323,12 +342,14 @@ host-owned.
 
 **WAL needs WSL ext4 or a VM volume, never a Windows DrvFs bind or a macOS VirtioFS bind.**
 SQLite WAL uses shared memory and POSIX file locking. On **Windows/Kiri** the state directory
-must live on WSL ext4: `up` defaults `--state-dir` to `<WSL home>/.limes` (on the distro's
-ext4) and **refuses a Windows-drive (DrvFs) state dir before creating anything**; pass a
-WSL path explicitly (`/home/you/.limes` or `\\wsl.localhost\<distro>\home\you\.limes`).
-On **macOS** the console state is the named Docker volume `--state-volume`
-(`limes-console-state`), which lives on the VM's local ext4; `--state-dir` is only the host
-bridge-state directory, not a `/state` bind. Keep one console per state root (single writer).
+must live on WSL ext4: `up` defaults `--state-dir` to `<WSL home>/.limes` (on the chosen
+distro's ext4) and **refuses a Windows-drive (DrvFs) state dir before creating anything**;
+pass a WSL path explicitly (`/home/you/.limes` or `\\wsl.localhost\<distro>\home\you\.limes`).
+Kiri 0.3.4 binds that WSL path directly; legacy 0.3.3 maps it under the roots mount; a layout
+with neither falls back to the named volume `limes-console-state`. On **macOS** the console
+state is the named Docker volume `--state-volume` (`limes-console-state`), which lives on the
+VM's local ext4; `--state-dir` is only the host bridge-state directory, not a `/state` bind.
+Keep one console per state root (single writer).
 Back up `console.db` with SQLite `.backup`/`VACUUM INTO`, or stop the console and copy the DB
 with `-wal`/`-shm` together; on macOS export the state volume (stop the console first) plus
 `<config>/secrets` and `git.token`. The DB is not backed up by this launcher; rules are in
@@ -344,12 +365,15 @@ console only when the bridge started (and never into a session).
 
 ## Talking to the Docker API
 
-**Windows/Kiri:** the host entry runs `wsl.exe -d <distro> --exec curl ...` (or `python3`)
-with the request body on stdin and does not build a shell command line. `--exec` is
-important: it passes the argument vector directly to `execve`; the plain `--` form lets WSL
-re-parse the line as a shell command and breaks on spaces/quotes. The token travels in the
-create request's JSON body, never in a command line argument. If the distro has neither curl
-nor Python 3 the entry errors with that name.
+**Windows/Kiri 0.3.4:** Node speaks HTTP over the Windows named pipe `\\.\pipe\kiri`
+(`http.request({socketPath})`) and probes `/version`; if the pipe does not answer it falls
+back to the in-WSL transports below, so legacy Kiri keeps working. **Legacy Windows/Kiri
+0.3.3:** the host entry runs `wsl.exe -d <distro> --exec curl ...` (or `python3`) with the
+request body on stdin and does not build a shell command line. `--exec` is important: it
+passes the argument vector directly to `execve`; the plain `--` form lets WSL re-parse the
+line as a shell command and breaks on spaces/quotes. The token travels in the create request's
+JSON body, never in a command line argument. If the distro has neither curl nor Python 3 the
+entry errors with that name.
 
 **macOS:** Node uses `http.request({socketPath})` against the host forwarder socket and sends
 the same JSON body; no curl/Python is required on the host. `--daemon-socket` is the separate
@@ -390,27 +414,36 @@ env contract as Windows/Kiri:
 ## Tests
 
 ```powershell
-node --test tools/limes-launcher/test
+bun test tools/limes-launcher/test
 ```
 
-The suite is offline: fake Docker clients/WSL runners for the commands and transports, a
-real loopback HTTP server for the health probe, fake picker dirs and a fake picker for the
-bridge tests, and subprocess checks of `--help`. `test/bridge.test.mjs` covers the bridge
-protocol (CORS/Origin/Host/Bearer, picker cancel/`503`/concurrent `409`, walk/skip/secret
-rules, sorted POSIX paths + SHA-256 manifest, limits, read re-verification, `plan`, atomic
-write/overwrite confirmation, symlink/traversal refusal), the PowerShell picker command
-construction/injection, and state-file handling, with fake pickers, plus a real detached
-`bridge` child smoke on loopback with a scripted picker (`--picker` and the env fallback).
-`test/entry.test.mjs`, `test/cli.test.mjs` and `test/args.test.mjs` cover `up` starting a
-detached bridge / passing env only when healthy / rollback on failure, `down` stopping it
-without a container, env forwarding, WSL-state defaults/DrvFs refusal/path safety, session
-image preflight and the bridge CLI/env parsing. `test/darwin.test.mjs` covers the Unix-socket
-transport (against a real local HTTP-over-Unix server), macOS engine detection, volume/state
-create body, config/secrets modes, bridge-before-Docker `down`, osascript picker and browser
-open, plus the Windows picker PowerShell/`cmd.exe` branches with an injected spawn. The suite
-needs no Kiri, no Docker, no GUI, no key or container (runs on Linux with fake engines; the
-real PowerShell dialog/osascript and live macOS/Kiri behaviour are not exercised without a
-runner). Live Kiri checks are described in [docs/kiri-local.md](../../docs/kiri-local.md).
+Windows uses Bun for JS tests (`just ui-test` also invokes `bun`; `just` resolves its Python
+helpers through `uv` on Windows and `python3` on Linux/macOS). The suite is **149 tests**:
+**136 pass + 13 platform skips** on Windows (the skips are POSIX-only: Unix sockets, `0600`
+mode bits, symlink/FS walker cases, SIGTERM cleanup, `/bin/sh` picker override and macOS
+path/volume flows); on POSIX those 13 run too. The suite is offline: fake Docker clients/WSL
+runners for the commands and transports, a real loopback HTTP server for the health probe,
+fake picker dirs and a fake picker for the bridge tests, and subprocess checks of `--help`.
+`test/bridge.test.mjs` covers the bridge protocol (CORS/Origin/Host/Bearer, picker
+cancel/`503`/concurrent `409`, walk/skip/secret rules, sorted POSIX paths + SHA-256 manifest,
+limits, read re-verification, `plan`, atomic write/overwrite confirmation, symlink/traversal
+refusal), the PowerShell picker command construction/injection, and state-file handling, with
+fake pickers (injected spawn on Windows), plus a real detached `bridge` child smoke on
+loopback with a scripted picker (`--picker` and the env fallback). `test/entry.test.mjs`,
+`test/cli.test.mjs` and `test/args.test.mjs` cover `up` starting a detached bridge / passing
+env only when healthy / rollback on failure, `down` stopping it without a container, env
+forwarding, WSL-state defaults/DrvFs refusal/path safety, session image preflight and the
+bridge CLI/env parsing. `test/wsl.test.mjs` covers the named-pipe transport
+(`\\.\pipe\kiri`), Kiri 0.3.4 `/run/kiri/docker.sock` discovery (including the `kiri` distro
+probe), direct WSL path mapping and the retained legacy 0.3.3 roots/socket layout; the
+transport/mapping suites prefer the pipe on Windows and fall back to curl/python3.
+`test/darwin.test.mjs` covers the Unix-socket transport (against a real local
+HTTP-over-Unix server), macOS engine detection, volume/state create body, config/secrets
+modes, bridge-before-Docker `down`, osascript picker and browser open, plus the Windows
+picker PowerShell/`cmd.exe` branches with an injected spawn. The suite needs no Kiri, no
+Docker, no GUI, no key or container (runs on Linux and on Windows under Bun with fake
+engines; the real PowerShell dialog/osascript and live macOS/Kiri behaviour are not exercised
+without a runner). Live Kiri checks are described in [docs/kiri-local.md](../../docs/kiri-local.md).
 
 Layout:
 
@@ -421,15 +454,15 @@ Layout:
 | `lib/cli.mjs` | WSL/socket resolution, path preflight, command dispatch, env forwarding, bridge state file / `up`/`down` wiring |
 | `lib/unix.mjs` | macOS host-side Unix-socket Docker transport and engine-socket detection |
 | `lib/darwin.mjs` | macOS host entry: state volume, config/secrets, root user, `up`/`down`/`status`, browser open |
-| `lib/paths.mjs` | Windows/WSL/daemon path mapping and refusal rules |
-| `lib/wsl.mjs` | `wsl.exe --exec`, distro/socket probe, curl/python3 transport |
+| `lib/paths.mjs` | Windows/WSL/daemon path mapping and refusal rules; Kiri 0.3.4 direct vs legacy 0.3.3 roots layout |
+| `lib/wsl.mjs` | `wsl.exe --exec`, distro/socket probe (native `/run/kiri/docker.sock` + legacy), named-pipe and curl/python3 transports |
 | `lib/docker.mjs` | Docker API client, create payload, labels, log demux, redaction |
 | `lib/entry.mjs` | `up`/`down`/`status` orchestration, health wait and bridge lifecycle |
 | `lib/bridge.mjs` | P2 host bridge protocol: loopback HTTP, walker/skip/secret/hash, grants, picker (PowerShell/override), plan/write/path checks (pure Node stdlib) |
 | `lib/bridge-main.mjs` | P2 bridge child/lifecycle: `bridge` run, token env, state-file read/write/cleanup, detached spawn, health probe, `up`/`down` start/stop |
 | `lib/probe.mjs` | loopback `/api/health` probe |
 | `lib/errors.mjs` | error types with exit codes |
-| `test/*.test.mjs` | `node --test` suite (`bridge.test.mjs`, `entry.test.mjs`, `args.test.mjs`, ...) |
+| `test/*.test.mjs` | `bun test` suite (`bridge.test.mjs`, `entry.test.mjs`, `args.test.mjs`, ...; 149 tests, 13 POSIX-only skips on Windows) |
 
 ## Security notes and limits
 
@@ -487,8 +520,8 @@ Layout:
 - Supported platforms: `up`/`down`/`status` run on **Windows (Kiri/WSL)** and **macOS
   (Docker Desktop/OrbStack/Colima)**; on Linux use `limes-console setup`/`start`/`down` (the
   internal `bridge` command is pure Node and runs on any platform with a host picker; tests
-  run it on Linux with a scripted `LIMES_HOST_BRIDGE_PICKER`). Windows/Kiri and macOS have no
-  live runner in this tree: the Node tests run on Linux against fake engines/transports, and
-  real PowerShell/osascript, WSL socket/GroupAdd/uid-1000 ownership, macOS socket bind, volume
-  `Mountpoint` and WAL-on-volume remain live-unverified. No installer or signed binary; run
-  from the checkout.
+  run it with a scripted `LIMES_HOST_BRIDGE_PICKER`). The Node suite runs under Bun on Linux
+  and on Windows (where 13 POSIX-only tests skip) against fake engines/transports; there is no
+  Windows CI runner, and real PowerShell/osascript, WSL socket/GroupAdd/uid-1000 ownership,
+  the Kiri 0.3.4 named pipe, macOS socket bind, volume `Mountpoint` and WAL-on-volume remain
+  live-unverified. No installer or signed binary; run from the checkout.
