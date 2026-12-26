@@ -272,6 +272,9 @@ jobs:
 
       # The UI bundle is already built; run its jsdom wire test here (outside `just check`)
       # so tags keep the coverage CI's `ui` job has without adding to the critical path.
+      - name: Install Bun
+        run: npm install -g bun@1.4.5
+
       - name: The console UI's logic holds
         run: |
           npm install --prefix /tmp/domtest jsdom
