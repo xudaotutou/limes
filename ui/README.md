@@ -762,7 +762,7 @@ jsdom is not a package dependency of this repository. The test looks for it next
 repository first and then in `/tmp/domtest/node_modules`; if neither has it:
 
 ```sh
-npm install --prefix /tmp/domtest jsdom
+npm install --prefix /tmp/domtest jsdom@26.1.0
 ```
 
 ## Implementation notes

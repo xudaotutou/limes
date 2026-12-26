@@ -53,8 +53,8 @@ function loadJsdom() {
     }
   }
   throw new Error(
-    "jsdom is not installed. Try `npm install --prefix /tmp/domtest jsdom` " +
-      "or `npm install --prefix ui jsdom`.",
+    "jsdom is not installed. Try `npm install --prefix /tmp/domtest jsdom@26.1.0` " +
+      "or `npm install --prefix ui jsdom@26.1.0`.",
   );
 }
 

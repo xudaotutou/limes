@@ -277,7 +277,7 @@ jobs:
 
       - name: The console UI's logic holds
         run: |
-          npm install --prefix /tmp/domtest jsdom
+          npm install --prefix /tmp/domtest jsdom@26.1.0
           # `just ui-test` rebuilds build/ui if needed (already built above) and runs the
           # jsdom wire test against that same bundle; there is no second staging copy.
           just ui-test

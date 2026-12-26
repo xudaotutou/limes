@@ -15,8 +15,10 @@ Every entry point is a `just` recipe ([ADR 0022](adr/0022-moonbit-first-language
 `just <recipe>`, never `sh path/to/script.sh`; `scripts/` and `tests/` are what a recipe calls, and `just --list`
 is the surface. The one requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a gate
 *inside* an image has no `just` and calls its script directly. JS tests run under Bun (`just ui-test` and
-`bun test tools/limes-launcher/test`); on Windows `just` also resolves its Python helper scripts through `uv`
-(the default `PYTHON` is `uv run --no-project --python 3.12 python`, while Linux/macOS use `python3`).
+`bun test tools/limes-launcher/test`); the jsdom wire test uses **jsdom 26.1.0** (`npm install --prefix
+/tmp/domtest jsdom@26.1.0`; jsdom 31's undici interceptors are not available under Bun yet). On Windows `just`
+also resolves its Python helper scripts through `uv` (the default `PYTHON` is `uv run --no-project --python
+3.12 python`, while Linux/macOS use `python3`).
 
 ```bash
 just check        # build the components + every offline check (no key, no network; several minutes)
