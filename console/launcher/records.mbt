@@ -138,15 +138,15 @@ pub async fn read_owner_file(state_dir : String) -> String? {
 }
 
 ///|
-/// Append one launch record to the `launches` table in `<home>/console.db`. The table is
-/// append-only and existing rows are never rewritten; a failed append is fatal to the
-/// start and the caller rolls the runtime back. `console/db` creates the home directory
-/// when it is missing.
+/// Append one launch record to the `launches` table in `<home>/console.db` (through
+/// `console/repo`). The table is append-only and existing rows are never rewritten; a
+/// failed append is fatal to the start and the caller rolls the runtime back. The store
+/// creates the home directory when it is missing.
 pub fn append_launch(
   home : String,
   record : LaunchRecord,
 ) -> Result[Unit, String] {
-  @db.append_launch(home, record.to_json_string())
+  @repo.append_launch(home, record.to_json_string())
 }
 
 ///|
@@ -292,7 +292,7 @@ pub fn read_launch(
   home : String,
   session : String,
 ) -> Result[LaunchRecord?, String] {
-  let line = match @db.current_launch_json(home, session) {
+  let line = match @repo.current_launch_json(home, session) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -310,7 +310,7 @@ pub fn find_by_request_id(
   home : String,
   request_id : String,
 ) -> Result[LaunchRecord?, String] {
-  let line = match @db.find_launch_json_by_request_id(home, request_id) {
+  let line = match @repo.find_launch_json_by_request_id(home, request_id) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -326,7 +326,7 @@ pub fn find_by_request_id(
 pub fn read_launches(
   home : String,
 ) -> Result[Map[String, LaunchRecord], String] {
-  let lines = match @db.current_launches_json(home) {
+  let lines = match @repo.current_launches_json(home) {
     Ok(value) => value
     Err(error) => return Err(error)
   }

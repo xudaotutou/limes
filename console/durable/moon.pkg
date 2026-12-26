@@ -1,0 +1,9 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moonbitlang/x/fs",
+}
+
+supported_targets = "native"
+
+warnings = "-reserved_keyword"

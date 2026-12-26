@@ -2647,7 +2647,7 @@ async test "files: artifact snapshot limit, DB facts, session decoys and tampere
 
   // Tampered artifact rows in the DB: an id that would escape the artifact store is
   // rejected on load, so list/artifact_path never build a path from it.
-  let tamper = match open_facts_db(home, "tamper") {
+  let tamper = match @db.open_control_db(home) {
     Ok(value) => value
     Err(error) => fail("could not open the DB for tampering: " + error)
   }

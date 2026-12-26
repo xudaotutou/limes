@@ -171,7 +171,7 @@ fn mcp_discovery_select_response(
 /// lease).
 fn mcp_discovery_auth_headers(
   state : ServerState,
-  row : @db.McpServerRow,
+  row : @repo.McpServerEntry,
 ) -> Result[Map[@http.CaseInsensitiveString, String], (Int32, String)] {
   let headers : Map[@http.CaseInsensitiveString, String] = Map([])
   headers["content-type"] = "application/json"
@@ -649,7 +649,7 @@ async fn mcp_discovery_list_tools(
 /// writes: the caller saves the tools only on `Ok`.
 async fn discover_mcp_server_tools(
   state : ServerState,
-  row : @db.McpServerRow,
+  row : @repo.McpServerEntry,
 ) -> Result[Array[@core.McpTool], (Int32, String)] {
   let auth = match mcp_discovery_auth_headers(state, row) {
     Ok(value) => value
@@ -695,7 +695,7 @@ async fn handle_mcp_server_discover(
   name : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  let row = match @db.get_mcp_server(home, name) {
+  let row = match @repo.get_mcp_server(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
       @core.record(
@@ -720,6 +720,7 @@ async fn handle_mcp_server_discover(
       return Err(api_error(500, "could not read the MCP server: " + error))
     }
   }
+  let target = @repo.McpDiscoveryTarget::from_server(row)
   let tools = match discover_mcp_server_tools(state, row) {
     Ok(value) => value
     Err((status, message)) => {
@@ -734,12 +735,19 @@ async fn handle_mcp_server_discover(
       return Err(api_error(status, message))
     }
   }
-  // Re-read the row after the probe: a concurrent edit must not be clobbered by the copy
-  // loaded before the request. A changed transport/credential makes the probed tools stale;
-  // ask the person to run discovery again instead of saving them against the new target.
-  let latest = match @db.get_mcp_server(home, name) {
-    Ok(Some(value)) => value
-    Ok(None) => {
+  // The repository save re-reads the row after the probe: a concurrent edit must not be
+  // clobbered by the copy loaded before the request. A changed transport/credential makes
+  // the probed tools stale; ask the person to run discovery again instead of saving them
+  // against the new target.
+  let updated = match
+    @repo.save_mcp_discovered_tools(
+      home,
+      target,
+      tools,
+      @launcher.now_seconds(),
+    ) {
+    @repo.McpDiscoverySave::Saved(entry) => entry
+    @repo.McpDiscoverySave::Missing => {
       @core.record(
         home,
         who.user,
@@ -755,7 +763,25 @@ async fn handle_mcp_server_discover(
         ),
       )
     }
-    Err(error) => {
+    @repo.McpDiscoverySave::Changed => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, Some(tools.length())),
+      )
+      return Err(
+        api_error(
+          409,
+          "MCP server " +
+          rust_quote(name) +
+          " changed while discovery was running; run Discover tools again",
+        ),
+      )
+    }
+    @repo.McpDiscoverySave::ReadFailed(error) => {
       @core.record(
         home,
         who.user,
@@ -766,41 +792,7 @@ async fn handle_mcp_server_discover(
       )
       return Err(api_error(500, "could not read the MCP server: " + error))
     }
-  }
-  if latest.url != row.url ||
-    latest.auth_header != row.auth_header ||
-    latest.credential_ref != row.credential_ref {
-    @core.record(
-      home,
-      who.user,
-      @core.ACTION_MCP_SERVER_UPDATE,
-      "",
-      false,
-      detail=audit_detail_mcp_discover(name, Some(tools.length())),
-    )
-    return Err(
-      api_error(
-        409,
-        "MCP server " +
-        rust_quote(name) +
-        " changed while discovery was running; run Discover tools again",
-      ),
-    )
-  }
-  let updated : @db.McpServerRow = {
-    name: latest.name,
-    url: latest.url,
-    auth_header: latest.auth_header,
-    credential_ref: latest.credential_ref,
-    tools_json: @core.mcp_tools_to_json(tools).stringify(),
-    artifact_json: latest.artifact_json,
-    enabled: latest.enabled,
-    created_at: latest.created_at,
-    updated_at: @launcher.now_seconds(),
-  }
-  match @db.upsert_mcp_server(home, updated) {
-    Ok(_) => ()
-    Err(error) => {
+    @repo.McpDiscoverySave::SaveFailed(error) => {
       @core.record(
         home,
         who.user,
@@ -815,7 +807,7 @@ async fn handle_mcp_server_discover(
     }
   }
   refresh_mcp_registry(state)
-  let allowlist = match @db.list_mcp_server_allowlist(home, name) {
+  let allowlist = match @repo.list_mcp_server_allowlist(home, name) {
     Ok(value) => value
     Err(error) =>
       return Err(

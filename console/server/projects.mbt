@@ -1,8 +1,8 @@
 ///|
 /// Project records API (P1b): persistent `{name, repo_url, ref, instructions}` records a
 /// session can be created from. Projects live in the `projects` table of
-/// `<home>/console.db`; deleting a project never touches existing sessions, seeds or
-/// launch records.
+/// `<home>/console.db` and are read/written through `console/repo`; deleting a project
+/// never touches existing sessions, seeds or launch records.
 ///
 /// Routes: `GET,POST /api/projects` and `GET,PUT,DELETE /api/projects/{id}` (exact).
 /// Audit rule: reads are unaudited; create/update/delete are audited as
@@ -25,7 +25,7 @@ const MAX_PROJECT_INSTRUCTIONS_BYTES : Int32 = 16384
 const PROJECT_BODY_PREFIX : String = "body must be a JSON object with a \"name\" string and a \"repo_url\" string"
 
 ///|
-fn project_json(project : @db.ProjectRow) -> @json.Json {
+fn project_json(project : @repo.ProjectRecord) -> @json.Json {
   Json::object({
     "id": Json::string(project.id),
     "name": Json::string(project.name),
@@ -35,17 +35,6 @@ fn project_json(project : @db.ProjectRow) -> @json.Json {
     "created_at": json_int64(project.created_at),
     "updated_at": json_int64(project.updated_at),
   })
-}
-
-///|
-fn open_projects_db(
-  home : String,
-  what : String,
-) -> Result[@db.ControlDb, String] {
-  match @db.open_control_db(home) {
-    Ok(value) => Ok(value)
-    Err(error) => Err(what + ": " + error)
-  }
 }
 
 ///|
@@ -180,18 +169,11 @@ async fn handle_projects_list(
   res : @moonback.Responder,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  let db = match open_projects_db(home, "could not read projects") {
+  let projects = match @repo.list_projects(home) {
     Ok(value) => value
-    Err(error) => return Err(api_error(500, error))
-  }
-  let projects = match db.list_projects() {
-    Ok(value) => value
-    Err(error) => {
-      db.close()
+    Err(error) =>
       return Err(api_error(500, "could not read projects: " + error))
-    }
   }
-  db.close()
   let items : Array[@json.Json] = []
   for project in projects {
     items.push(project_json(project))
@@ -222,7 +204,7 @@ async fn handle_project_create(
   let home = state.config.home
   let now = @launcher.now_seconds()
   let id = @launcher.random_id(PROJECT_ID_PREFIX)
-  let row : @db.ProjectRow = {
+  let row : @repo.ProjectRecord = {
     id,
     name,
     repo_url,
@@ -231,16 +213,7 @@ async fn handle_project_create(
     created_at: now,
     updated_at: now,
   }
-  let db = match open_projects_db(home, "could not create the project") {
-    Ok(value) => value
-    Err(error) => {
-      @core.record(home, identity.user, @core.ACTION_PROJECT_CREATE, id, false)
-      return Err(api_error(500, error))
-    }
-  }
-  let inserted = db.insert_project(row)
-  db.close()
-  match inserted {
+  match @repo.insert_project(home, row) {
     Ok(_) => {
       @core.record(home, identity.user, @core.ACTION_PROJECT_CREATE, id, true)
       send_json_value(
@@ -267,18 +240,10 @@ async fn handle_project_get(
   id : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  let db = match open_projects_db(home, "could not read project") {
+  let project = match @repo.get_project(home, id) {
     Ok(value) => value
-    Err(error) => return Err(api_error(500, error))
+    Err(error) => return Err(api_error(500, "could not read project: " + error))
   }
-  let project = match db.get_project(id) {
-    Ok(value) => value
-    Err(error) => {
-      db.close()
-      return Err(api_error(500, "could not read project: " + error))
-    }
-  }
-  db.close()
   match project {
     Some(project) => {
       send_json_value(
@@ -310,30 +275,21 @@ async fn handle_project_update(
     Err(error) => return Err(error)
   }
   let home = state.config.home
-  let db = match open_projects_db(home, "could not update the project") {
+  let existing = match @repo.get_project(home, id) {
     Ok(value) => value
     Err(error) => {
-      @core.record(home, identity.user, @core.ACTION_PROJECT_UPDATE, id, false)
-      return Err(api_error(500, error))
-    }
-  }
-  let existing = match db.get_project(id) {
-    Ok(value) => value
-    Err(error) => {
-      db.close()
       @core.record(home, identity.user, @core.ACTION_PROJECT_UPDATE, id, false)
       return Err(api_error(500, "could not update the project: " + error))
     }
   }
   match existing {
     None => {
-      db.close()
       @core.record(home, identity.user, @core.ACTION_PROJECT_UPDATE, id, false)
       Err(api_error(404, "no project with id " + rust_quote(id)))
     }
     Some(current) => {
       let now = @launcher.now_seconds()
-      let row : @db.ProjectRow = {
+      let row : @repo.ProjectRecord = {
         id,
         name,
         repo_url,
@@ -342,9 +298,7 @@ async fn handle_project_update(
         created_at: current.created_at,
         updated_at: now,
       }
-      let updated = db.update_project(row)
-      db.close()
-      match updated {
+      match @repo.update_project(home, row) {
         Ok(project) => {
           @core.record(
             home,
@@ -388,16 +342,7 @@ async fn handle_project_delete(
   id : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  let db = match open_projects_db(home, "could not delete the project") {
-    Ok(value) => value
-    Err(error) => {
-      @core.record(home, identity.user, @core.ACTION_PROJECT_DELETE, id, false)
-      return Err(api_error(500, error))
-    }
-  }
-  let deleted = db.delete_project(id)
-  db.close()
-  match deleted {
+  match @repo.delete_project(home, id) {
     Ok(true) => {
       @core.record(home, identity.user, @core.ACTION_PROJECT_DELETE, id, true)
       send_no_content(req, res)
@@ -416,13 +361,14 @@ async fn handle_project_delete(
 
 ///|
 /// Load one project for `POST /api/sessions` validation/materialization. Returns `None`
-/// for an unknown id; a DB error is a 500.
-fn load_project(home : String, id : String) -> Result[@db.ProjectRow?, String] {
-  let db = match @db.open_control_db(home) {
-    Ok(value) => value
-    Err(error) => return Err("could not read project: " + error)
+/// for an unknown id; a DB error is a 500. The `"could not read project: "` prefix keeps
+/// the handler's `"could not read the project: "` error text unchanged.
+fn load_project(
+  home : String,
+  id : String,
+) -> Result[@repo.ProjectRecord?, String] {
+  match @repo.get_project(home, id) {
+    Ok(value) => Ok(value)
+    Err(error) => Err("could not read project: " + error)
   }
-  let row = db.get_project(id)
-  db.close()
-  row
 }

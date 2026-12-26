@@ -62,8 +62,8 @@ pub fn human_files_dir(home : String, session : String) -> String {
 }
 
 ///|
-/// Convert one `human_files` row into a `HumanFile`.
-fn human_file_from_row(row : @db.HumanFileRow) -> HumanFile {
+/// Convert one repository `human_files` record into a `HumanFile`.
+fn human_file_from_record(row : @repo.HumanFileRecord) -> HumanFile {
   HumanFile::{
     id: row.id,
     name: row.name,
@@ -273,12 +273,7 @@ pub async fn attach_human_file(
       " bytes",
     )
   }
-  let db = match open_facts_db(home, "could not read human files") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let existing = match db.list_human_files(session) {
+  let existing = match @repo.list_human_files(home, session) {
     Ok(value) => value
     Err(error) => return Err("could not read human files: " + error)
   }
@@ -366,7 +361,7 @@ pub async fn attach_human_file(
       return Err(error)
     }
   }
-  let row : @db.HumanFileRow = {
+  let record : @repo.HumanFileRecord = {
     id,
     session,
     name,
@@ -374,7 +369,7 @@ pub async fn attach_human_file(
     sha256: hash,
     created_at: now_seconds(),
   }
-  match db.insert_human_file(row) {
+  match @repo.insert_human_file(home, record) {
     Ok(_) => ()
     Err(error) => {
       rollback_human_file_write(target, dirs, existed)
@@ -396,7 +391,7 @@ pub async fn attach_human_file(
         error,
       )
   }
-  Ok(human_file_from_row(row))
+  Ok(human_file_from_record(record))
 }
 
 ///|
@@ -409,18 +404,13 @@ pub fn list_human_files(
     Err(error) => return Err("invalid session id: " + error)
     Ok(_) => ()
   }
-  let db = match open_facts_db(home, "could not read human files") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let rows = match db.list_human_files(session) {
+  let rows = match @repo.list_human_files(home, session) {
     Ok(value) => value
     Err(error) => return Err("could not read human files: " + error)
   }
   let files : Array[HumanFile] = []
   for row in rows {
-    files.push(human_file_from_row(row))
+    files.push(human_file_from_record(row))
   }
   Ok(files)
 }

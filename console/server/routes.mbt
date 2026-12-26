@@ -11,9 +11,10 @@
 ///   `{id}[/grant|/reject|/revoke]` routes, `/api/uploads`, the registry routes
 ///   (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`
 ///   and their `{name}`/`{id}`/`import`/`default`/`start|stop|restart` suffixes), the
-///   `/sessions/{id}/{events,messages,stop,provider}` routes and the session file/P1b routes
+///   `/sessions/{id}/{events,journal,messages,stop,provider}` routes and the session file/P1b routes
 ///   (`sources`, `workspace`, `diff`, `artifacts`, `human-files`, `export/patch`, `push`)
-///   match exactly;
+///   match exactly; `GET /api/sessions/{id}/journal` is the read-only durable-facts view
+///   (GET only: other methods get 405 with `Allow: GET`);
 /// - everything else is the catch-all route `/{*path}`, which is GET/HEAD only;
 /// - a session id segment may be empty only on the suffixed routes
 ///   (`/api/sessions//events` matches with id `""`), matching matchit's behaviour for
@@ -24,6 +25,7 @@ priv enum RouteKind {
   Sessions
   SessionDetail
   SessionEvents
+  SessionJournal
   SessionMessages
   SessionStop
   SessionSources
@@ -113,6 +115,18 @@ fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
       raw_aid: "",
       raw_tail: "",
       allow: "GET,HEAD",
+    })
+  }
+  // The durable journal/checkpoint read model (ADR 0037) is read-only: GET only, so a
+  // write verb (and HEAD) answers 405 with `Allow: GET`.
+  if suffix == "/journal" {
+    return Some({
+      kind: SessionJournal,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET",
     })
   }
   if suffix == "/messages" {

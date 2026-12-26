@@ -53,10 +53,13 @@ delete). **Storage layers (2026-12-27, [ADR 0037](adr/0037-durable-and-sqlite-la
 Phase 1 makes console continuation use the host's explicit `--resume` briefing, gives the
 managed toolhost a durable `<home>/tools/state` mount/env, takes `console/core` off `console/db`
 (domain records + audit sink port) and adds the `scripts/check-console-layers.sh` gate; the
-console durable read model (`console/durable`), file-store split, direct `@db` burn-down and the
-schema-v7 outbox/reconciler remain later phases. **K8s toolhost lifecycle and skill delivery
-remain the platform follow-up**; a browser Audit view and narrow concurrency/real-runtime
-coverage are still open.
+same-day wave-2 closure adds the read-only `console/durable` model + `GET /api/sessions/{id}/journal`
+(facts only, no UI, no decisions) and the `console/repo` repository layer, driving
+server/launcher direct `@db` to **0/0** (was 131/28; `@db` only in `console/db` and `console/repo`).
+Remaining: file-store split out of `console/launcher`, a journal UI, core's remaining
+filesystem reads + the Postgres seam, and the schema-v7 outbox/reconciler (Phase 4). **K8s toolhost
+lifecycle and skill delivery remain the platform follow-up**; a browser Audit view and narrow
+concurrency/real-runtime coverage are still open.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
   and the console registries person-managed in v0.21.0 and the local-first entry closed for
@@ -968,8 +971,12 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane),
 [limitations](limitations.md), [verification](verification.md).
 
-Phase 1 of the storage-layering decision closes the worst leaks and makes the remaining debt
-measurable; it adds no new package, DB, schema version or WIT import.
+The storage-layering decision shipped in two waves on main; it adds no DB, schema version or WIT
+import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt measurable;
+**wave 2 (Phase 2 read model + Phase 3 repository layer)** adds `console/durable` with
+`GET /api/sessions/{id}/journal` and `console/repo`, closing the direct-`@db` debt.
+
+### Wave 1 — Phase 1
 
 - **Console continuation uses the host's durable briefing.** The socket launcher's
   `continue_session` (person-triggered only; K8s and legacy local refuse continuation) passes
@@ -993,17 +1000,51 @@ measurable; it adds no new package, DB, schema version or WIT import.
   `console/db` imports `moonbit-community/sqlite3`/names `@db` in production; `console/core`
   imports neither; direct `@db` counts in `console/server`/`console/launcher` are printed and
   fail if they rise above the recorded baseline (Phase 3 debt).
-- **Not implemented, stated honestly:** `console/durable` and the console journal/checkpoint/
-  toolhost-state read model (Phase 2); moving the file store out of `console/launcher` (Phase 2);
-  the server/launcher `@db` burn-down (Phase 3); the schema-v7 outbox and reconciler (Phase 4).
-  Durable-first is the rule, but a crash between a DB row and a derived file can leave the
-  projection missing/stale until the next explicit boundary. Console continuation is
-  person-triggered only; the console reads no durable facts itself. `session.db`/`usage.db` and
-  Postgres remain ADR 0032 Phase 2/3.
+- **Not implemented in wave 1 (now partly closed in wave 2 below):** the console journal/
+  checkpoint read model (`console/durable`, now read-only + API), moving the file store out of
+  `console/launcher` (still pending), the server/launcher `@db` burn-down (now 0/0 via
+  `console/repo`), the schema-v7 outbox and reconciler (still Phase 4). Console continuation is
+  person-triggered only; the host builds the briefing. `session.db`/`usage.db` and Postgres
+  remain ADR 0032 Phase 2/3.
 - **Verification:** host journal tests for `--resume <task>` and the no-journal legacy case; the
   socket launcher's continuation argv and K8s resume refusal; managed-toolhost create body
   (state bind, env, user, keep-id, reuse check); core blackbox tests with the audit sink port;
   the layer gate. Current totals: [verification](verification.md).
+
+### Wave 2 — durable read model + repository layer
+
+- **`console/durable` read model + `GET /api/sessions/{id}/journal` (Phase 2).** A read-only
+  model over the host's `journal.jsonl`, `checkpoints/latest.json` and `memory/transcript.json`:
+  tolerant parsing, SHA-256 chain verification (`verified`/`broken`/`absent`/`unreadable`),
+  summary/unknown/waits/task counts, checkpoint state (`missing`/`invalid`/`stale`/`verified`,
+  lagging = verified + `events_after_checkpoint`, ahead = `stale`), newest **200** events
+  (summary/checkpoint over all), warnings. The route is GET-only (other verbs incl. `HEAD` →
+  `405 Allow: GET`), auth 401 before 404/405, malformed/traversal id 400, unknown session 404
+  equal to `/events`, launch-only record `200 available:false`, and returns exactly
+  `{session, available, events, summary, checkpoint, warnings}`. It writes nothing, repairs
+  nothing, records no audit row, returns no token, has no model route/prompt and no advice/
+  recommendation wording; a stale checkpoint or unknown start is a fact. **MoonBit tests +15**
+  (durable +13, server +2; 806 total). No browser UI; API only.
+- **`console/repo` repository layer (Phase 3).** Domain records and persistence use cases for the
+  control plane; `console/server` and `console/launcher` call `@repo`, so their production
+  direct `@db` is **0/0** (was 131/28). `@db`/`limes/console/db` now appear only in `console/db`
+  and `console/repo` (server/launcher keep `console/db` only in test-only manifest blocks);
+  `repo.audit_sink()` backs core's audit port; row mapping is private to repo/db. The layer gate
+  (`scripts/check-console-layers.sh`, 6 `ok` lines, 88 production files / 8 manifests) holds
+  the server/launcher ceilings at 0/0 and keeps core and durable off both. Behavior unchanged
+  (audit actions/detail, read API, projects, file facts, skills rollback, tool proposals,
+  MCP discovery, provider/MCP/active-tool loading, toolhost status).
+- **Not implemented, stated honestly:** file/blob-store extraction out of `console/launcher`
+  (Phase 2); a journal UI; core's remaining filesystem reads (quota/retention/catalog) and the
+  Postgres seam (Phase 3); the schema-v7 outbox and reconciler (Phase 4); K8s toolhost
+  lifecycle/skill delivery (parked). Durable-first is the rule, but a crash between a DB row and
+  a derived file can leave the projection missing/stale until the next explicit boundary;
+  nothing auto-adopts/repairs/retries/resumes. `session.db`/`usage.db` and Postgres remain
+  ADR 0032 Phase 2/3.
+- **Verification:** durable read-model tests (hash vectors, chain, checkpoint states, bound,
+  read-only, no policy words, traversal-safe ids) and route tests (405/401/400/404/200, no
+  audit, no writes); existing server/launcher/db tests updated only where records moved;
+  layer gate. Current totals: [verification](verification.md).
 
 ## v0.21.2 — MCP tool discovery
 

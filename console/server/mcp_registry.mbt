@@ -12,33 +12,18 @@
 /// last good control.
 
 ///|
-/// Map one `console.db` provider row to the core-owned provider record. The SQLite adapter
-/// is the only layer that knows its row type; core parses/validates the record fields.
-fn provider_record_from_row(row : @db.ProviderRow) -> @core.ProviderRecord {
-  {
-    name: row.name,
-    base_url: row.base_url,
-    style: row.style,
-    api_tags_json: row.api_tags_json,
-    anthropic_version: row.anthropic_version,
-    credential_ref: row.credential_ref,
-    is_default: row.is_default,
-    enabled: row.enabled,
-  }
-}
-
-///|
-/// Read the provider registry from `<home>/console.db` through the SQLite adapter, map the
-/// rows to core records and let core build the control. Keeps the pre-inversion error texts.
+/// Read the provider registry from `<home>/console.db` through the repository layer, map
+/// the rows to core records and let core build the control. Keeps the pre-inversion error
+/// texts.
 fn load_provider_control(
   home : String,
   secrets_dir : String,
 ) -> Result[@core.ProviderControl, String] {
-  let rows = match @db.list_providers(home) {
+  let records = match @repo.list_provider_records(home) {
     Ok(value) => value
     Err(error) => return Err("cannot read providers from console.db: " + error)
   }
-  let pairs = match @db.list_provider_sessions(home) {
+  let pairs = match @repo.list_provider_session_overrides(home) {
     Ok(value) => value
     Err(error) =>
       return Err(
@@ -49,40 +34,23 @@ fn load_provider_control(
   for pair in pairs {
     sessions[pair.0] = pair.1
   }
-  let records : Array[@core.ProviderRecord] = []
-  for row in rows {
-    records.push(provider_record_from_row(row))
-  }
   @core.ProviderControl::from_rows(records, sessions, secrets_dir)
 }
 
 ///|
-/// Map one `console.db` MCP-server row to the core-owned record.
-fn mcp_server_record_from_row(row : @db.McpServerRow) -> @core.McpServerRecord {
-  {
-    name: row.name,
-    url: row.url,
-    auth_header: row.auth_header,
-    credential_ref: row.credential_ref,
-    tools_json: row.tools_json,
-    artifact_json: row.artifact_json,
-    enabled: row.enabled,
-  }
-}
-
-///|
-/// Read the MCP registry (servers and allowlists) from `<home>/console.db`, map the rows to
-/// core records and let core build the base control. Keeps the pre-inversion error texts.
+/// Read the MCP registry (servers and allowlists) from `<home>/console.db` through the
+/// repository layer, map the rows to core records and let core build the base control.
+/// Keeps the pre-inversion error texts.
 fn load_mcp_control(
   home : String,
   secrets_dir : String,
 ) -> Result[@core.McpControl, String] {
-  let rows = match @db.list_mcp_servers(home) {
+  let records = match @repo.list_mcp_server_records(home) {
     Ok(value) => value
     Err(error) =>
       return Err("cannot read MCP servers from console.db: " + error)
   }
-  let pairs = match @db.list_mcp_server_sessions(home) {
+  let pairs = match @repo.list_mcp_server_allowlists(home) {
     Ok(value) => value
     Err(error) =>
       return Err(
@@ -99,44 +67,19 @@ fn load_mcp_control(
       }
     }
   }
-  let records : Array[@core.McpServerRecord] = []
-  for row in rows {
-    records.push(mcp_server_record_from_row(row))
-  }
   @core.McpControl::from_rows(records, allowlists, secrets_dir)
 }
 
 ///|
-/// Map one `console.db` active-tool row to the core-owned record used by
-/// `McpControl::with_dynamic`.
-fn active_tool_record_from_row(row : @db.ToolRow) -> @core.ActiveToolRecord {
-  {
-    id: row.id,
-    name: row.name,
-    version: row.version,
-    description: row.description,
-    manifest_json: row.manifest_json,
-    wasm_sha256: row.wasm_sha256,
-    scope: row.scope,
-    session_id: row.session_id,
-  }
-}
-
-///|
-/// Read the active DB tools from `<home>/console.db` and map them to core records.
+/// Read the active DB tools from `<home>/console.db` through the repository layer and map
+/// them to core records.
 fn load_active_tools(
   home : String,
 ) -> Result[Array[@core.ActiveToolRecord], String] {
-  let rows = match @db.list_active_tools(home) {
-    Ok(value) => value
-    Err(error) =>
-      return Err("cannot read active tools from console.db: " + error)
+  match @repo.list_active_tool_records(home) {
+    Ok(value) => Ok(value)
+    Err(error) => Err("cannot read active tools from console.db: " + error)
   }
-  let records : Array[@core.ActiveToolRecord] = []
-  for row in rows {
-    records.push(active_tool_record_from_row(row))
-  }
-  Ok(records)
 }
 
 ///|
@@ -148,9 +91,9 @@ fn served_toolhost_url(state : ServerState) -> String {
   if config.toolhost_url.trim().length() > 0 {
     return config.toolhost_url.trim().to_owned()
   }
-  match @db.get_toolhost(config.home) {
-    Ok(Some(row)) =>
-      if row.mode == "managed" && row.status == "running" {
+  match @repo.get_toolhost_record(config.home) {
+    Ok(Some(record)) =>
+      if record.mode == "managed" && record.status == "running" {
         config.toolhost_effective_url()
       } else {
         ""

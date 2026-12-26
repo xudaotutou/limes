@@ -1,26 +1,29 @@
 # console/server — the MoonBack adapter
 
 The only package in the rewritten console that imports MoonBack. Every other console package
-(`console/core`, `console/session`, `console/launcher`, `console/db`) is HTTP-free, so the
+(`console/core`, `console/session`, `console/launcher`, `console/db`, `console/repo`,
+`console/durable`) is HTTP-free, so the
 web framework is isolated to this boundary and could be replaced without touching the control
 plane's rules. The server writes **no files** and no launch/file-fact/human-file rows: those
-are written by `console/launcher` through `console/db`; it reads the launch/
-audit state back through the launcher (and uses `@db.control_db_path` to name
+are written by `console/launcher` through `console/repo`; it reads the launch/
+audit state back through the launcher/repository (and uses `repo.control_db_path` to name
 `<home>/console.db` in the stop-404 error). It is the composition root for ADR 0037: `build_state` installs the
-SQLite audit sink (`audit.mbt` → `@core.install_audit_sink`) so core's audit port still writes
-the same append-only `console_audit` rows, and `mcp_registry.mbt` loads provider/MCP/active-tool
-rows and maps them to core records. Its DB writes are P1b project CRUD:
-`projects.mbt` inserts/updates/deletes project rows through `console/db` for `/api/projects`
+repository-backed audit sink (`audit.mbt` → `@core.install_audit_sink`) so core's audit port still writes
+the same append-only `console_audit` rows, `mcp_registry.mbt` loads provider/MCP/active-tool
+records over `console/repo` and maps them to core records, and `durable_facts.mbt` exposes the
+read-only `console/durable` facts as `GET /api/sessions/{id}/journal`. Its DB writes are P1b project CRUD:
+`projects.mbt` inserts/updates/deletes project rows through `console/repo` for `/api/projects`
 (audited through `console/core`), Phase 1 tool sedimentation: tool/build/grant/control-event
-rows for `/mcp` and `/api/tool-proposals` through `console/db`, ADR 0035 person registry
-rows through `console/db` for `/api/providers`, `/api/mcp-servers`, `/api/secrets`,
+rows for `/mcp` and `/api/tool-proposals` through `console/repo`, ADR 0035 person registry
+rows through `console/repo` for `/api/providers`, `/api/mcp-servers`, `/api/secrets`,
 `/api/skills`, `/api/toolhost` (`registries.mbt`), and the schema-v6 audit read API
 `GET,HEAD /api/audit` (`audit.mbt`), with artifact files written by
 `console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`
 and the managed toolhost container by `console/launcher/toolhost.mbt` (the server writes no
-files). `console/core` production code no longer imports `console/db` (ADR 0037); the server's
-direct `@db` references are within the gate's **131** baseline (`scripts/check-console-layers.sh`,
-Phase 3 debt). The toolhost never reads or writes `console.db`; the server never runs tools;
+files). `console/core` production code does not import `console/db` (ADR 0037); the server has
+**0** direct `@db` references (Phase 3 `console/repo`; `console/db` appears only in its test-only
+manifest block), and `scripts/check-console-layers.sh` holds the 0/0 ceilings. The toolhost never
+reads or writes `console.db`; the server never runs tools;
 the console's person-triggered continuation calls the socket launcher's `continue_session`
 (`--resume`).
 
@@ -77,7 +80,8 @@ MoonBack's router normalizes repeated and trailing slashes and has no per-route 
 app registers one app-level middleware that:
 
 1. matches the **raw** `req.path` exactly (see `routes.mbt`): `/api/health`, `/api/sessions`,
-   `/api/sessions/{id}`, `/api/sessions/{id}/{events,messages,stop}`, the session-file routes
+   `/api/sessions/{id}`, `/api/sessions/{id}/{events,journal,messages,stop}` (the journal route is
+   `GET` only, so its `Allow` is `GET`), the session-file routes
    (`/api/uploads`, `/api/uploads/{id}`, `/api/uploads/{id}/content`, `sessions/{id}/sources*`,
    `sessions/{id}/human-files`, `sessions/{id}/workspace*`, `sessions/{id}/diff`,
    `sessions/{id}/artifacts*`, `sessions/{id}/export/patch`, `sessions/{id}/push`),
@@ -88,7 +92,7 @@ app registers one app-level middleware that:
    are public; `/api/health/`, `/api`, `/api%2fnope` follow the oracle's exact rules). A
    wrong-method request that also fails auth is a 401 carrying the route's `Allow` header, as
    axum's MethodRouter does;
-3. answers 405 (empty body + `Allow` in axum order: `GET,HEAD`, `GET,HEAD,POST`,
+3. answers 405 (empty body + `Allow` in axum order: `GET`, `GET,HEAD`, `GET,HEAD,POST`,
    `GET,HEAD,DELETE`, `POST`) for a known route with a wrong method, and 405 `GET,HEAD` for any
    non-GET/HEAD request that falls to the static catch-all;
 4. percent-decodes `{id}` after matching (invalid UTF-8 is the plain 400 `Invalid URL: Invalid
@@ -110,6 +114,7 @@ table.
 | GET | `/api/sessions/{id}` | meta + summary + owner/backend/capabilities + subtasks (+ endpoint/diagnostics) |
 | DELETE | `/api/sessions/{id}` | stop a console-launched session; 501 when no launcher; 409 for a session this console did not launch |
 | GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
+| GET | `/api/sessions/{id}/journal` | read-only durable facts (ADR 0037): GET only (other verbs incl. `HEAD` → 405 `Allow: GET`); auth 401 before 404/405; malformed/traversal id 400; unknown session 404 identical to `/events`; launch-only record 200 `{available:false}`; body `{session, available, events, summary, checkpoint, warnings}` — newest 200 valid journal events (`events_truncated` when bounded), summary/checkpoint over the whole journal, chain state, `unknown` starts, waits/task counts, checkpoint `verified`/`stale`/`missing`/`invalid` (lagging = verified + `events_after_checkpoint`; ahead = stale), warnings; writes nothing, records no audit row, returns no token, no model route/advice |
 | GET, POST | `/api/projects` | list `{projects:[…]}` newest first; create `{name, repo_url, ref?, instructions?}` → 201 `{project}`; create audited `project_create` |
 | GET, PUT, DELETE | `/api/projects/{id}` | get `{project}`; full-replace → 200 `{project}`; delete → 204; unknown id 404 `no project with id "<id>"`; update/delete audited `project_update`/`project_delete` (204/404) |
 | GET, HEAD | `/api/sessions/{id}/export/patch` | `workspace.diff` as `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`); 404 only before the host has written the diff (`no diff has been written for session "<id>" yet`), **200 with an empty body** (empty attachment) for a finished no-change session; 413 over the diff read bound; unaudited |
@@ -175,7 +180,7 @@ snapshots `outputs/` **and** the optional model-declared `outputs/artifacts.json
 a different-uid agent can read them; the mount is read-only; not secret) and their rows in
 `console.db`; the server itself writes neither files nor launch/file-fact rows (its DB writes
 are project rows for `/api/projects`, tool rows for `/mcp`/`/api/tool-proposals` and person
-registry rows, all through `console/db` and audited). P1b's
+registry rows, all through `console/repo` and audited). P1b's
 `/api/projects`, `/export/patch` and `/push` routes are in the table above; a Git source
 appears in `GET /sources` with `url`/`ref?`/`commit` and `…/content` is 400 (`… is a git
 repository, not a downloadable file`).
@@ -218,6 +223,13 @@ rejected before the body).
   the 64 KiB body limit, and raw invalid-UTF-8 paths. Requests are hand-written HTTP over a
   socket so attacker paths reach the server byte-for-byte (a high-level client normalizes
   `..` and `%2f`).
+- `durable_facts_wbtest.mbt`: the `GET /api/sessions/{id}/journal` route and facts
+  (ADR 0037): exact route match with `Allow: GET` and 405 for POST/PUT/DELETE/PATCH/HEAD,
+  auth 401 before 405/404, 400 traversal/malformed ids, the same 404 as `/events`, 200 for
+  verified and stale checkpoints / unknown operation / torn journal, the six-key JSON shape,
+  raw event number spelling, launch-only `available:false`, no token/audit row/file writes,
+  trailing-slash and sibling 404, and no recommendation wording; the 13 durable model tests
+  live in `console/durable/durable_wbtest.mbt`.
 - `api_wbtest.mbt`: sessions list/detail/events/messages/stop with a fixture home; one
   token seeing every session and launch-only record (owner fields exposed, ownerless CLI
   sessions included, malformed ids 400, missing ids 404); create/quota/delete/message/audit

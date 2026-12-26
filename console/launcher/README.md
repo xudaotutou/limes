@@ -12,10 +12,13 @@ requirements (aliases, `--user`, SELinux, Windows path handling, image policy, p
 local gateway's usage-ledger mount and root-console directory ownership).
 
 It is a single package `limes/console/launcher` (folder `console/launcher/`) with no dependency on
-`console/core`, `console/server` or `console/session` (it calls `limes/console/db` for launch
-records and file-fact metadata), so it can be tested and used on its own.
-`console/server` is the only MoonBack contact; this package uses MoonBit core
-(`async/process`, `async/fs`, `json`, `env`) plus `limes/console/db`.
+`console/core`, `console/server` or `console/session` (it calls `limes/console/repo` for launch
+records and file-fact metadata; **0** direct `@db` since ADR 0037 Phase 3, with
+`limes/console/db` only in its test-only manifest block), so it can be tested and used on its
+own. `console/server` is the only MoonBack contact; this package uses MoonBit core
+(`async/process`, `async/fs`, `json`, `env`) plus `limes/console/repo`.
+The session/file bytes store still lives in this package; moving it to `console/durable` is the
+remaining ADR 0037 Phase 2 work, and a journal/checkpoint read model is in `console/durable`.
 
 ## Files
 
@@ -42,7 +45,7 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only reader/writer of secret values |
 | `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/` with backup + multi-skill rollback; manifest SHA-256 over commit + sorted files), `skill_set_enabled` (`.disabled-<name>` rename + row update with rollback), `skill_delete` (staged dirs + DB row + restore on DB failure), `skills_dir` |
 | `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `<host_home>/tools/state:/state` rw + `LIMES_TOOLHOST_STATE=/state/idempotency.json` (ADR 0037 durable idempotency), `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels, launcher-user/keep-id rules and durable-config reuse check; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
-| `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
+| `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/repo` — **0** direct `@db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
 | `*_wbtest.mbt` | whitebox tests (v0.20.0: 67; pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges; ADR 0035 adds secret-store, skill-import, toolhost-lifecycle and registry-call tests) |
@@ -136,8 +139,9 @@ kubectl that cannot run/answer, a missing Pod or a foreign Pod returns `Ok(None)
 
 ### Launch records, owner, human channel
 
-Launch records are **sync** `console/db` calls (they append to/read the `launches` table in
-`<home>/console.db`); the owner-file and human-channel helpers are **async** fs functions.
+Launch records are **sync** `console/repo` calls (they append to/read the `launches` table in
+`<home>/console.db`; the launcher has no direct `@db`); the owner-file and human-channel helpers
+are **async** fs functions.
 Call these instead of hand-writing `launches.jsonl` (legacy-only: imported once on first open
 and renamed `launches.jsonl.imported`; new sessions never write it):
 
@@ -690,6 +694,13 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   an unknown outcome. Windows `up`/`down` clean up a stale
   owned `limes-toolhost` (exact labels; foreign containers untouched). No MCP server-side
   MCP discovery is person-triggered only (no automatic/background discovery), and there is no secret reveal.
+- **Storage-layer debt (ADR 0037):** the durable file/blob store still lives in this package
+  (`files`/`human_files`/`artifact_manifest`/`git`/`tools`/`secrets`/`skills`/`toolhost`) — moving
+  it to `console/durable` is the remaining Phase 2 work; the read-only journal/checkpoint/transcript
+  model is in `console/durable`. `console/launcher` production code has **0** direct `@db`
+  references (it calls `console/repo`); moving core's remaining filesystem reads and the Postgres
+  seam remain Phase 3, and the schema-v7 outbox/reconciler remain Phase 4. Continuation stays
+  person-triggered only (no auto-resume/retry/replay).
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real

@@ -1,0 +1,8 @@
+import {
+  "limes/console/db",
+  "limes/console/core",
+}
+
+supported_targets = "native"
+
+warnings = "-reserved_keyword"

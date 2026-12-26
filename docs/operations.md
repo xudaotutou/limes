@@ -537,36 +537,49 @@ bytes under `skills/`, pushed remote branches, MCP catalogs, the console **secre
 registries are DB rows (v6); no secret value, provider key or Git token enters the DB. `human_files` rows are in the DB but bytes are on the human channel (K8s `limes-human-channels`, read-only at `/human`). Full path map:
 [local-first](local-first.md#data-sessions-and-stopping).
 
-**Ownership and security.** `console/db` (the sixth console package) is the only writer; it reaches SQLite through `moonbit-community/sqlite3@0.2.5`
+**Ownership and security.** `console/db` is the only SQLite caller; it reaches SQLite through `moonbit-community/sqlite3@0.2.5`
 (Apache-2.0, SQLite 3.49.1, native+wasm, transitive `moonbitlang/async` 0.22.7/0.22.11), statically linked, and owns the schema, migrations and
-one-time legacy importer. `console/launcher` still calls it directly (within the recorded baseline; Phase 3 debt), and `console/server` writes no
+one-time legacy importer. Control-plane persistence goes through `console/repo` (ADR 0037 Phase 3): `console/server` and `console/launcher`
+call `@repo` and have **0** direct `@db` references (was 131/28); `@db` appears only in `console/db` and `console/repo`. `console/server` writes no
 files and no launch/file-fact rows directly — its DB writes are project rows (`/api/projects`), tool/build/grant/control-event rows
 (`/api/tool-proposals`, `/mcp`) and person registry rows (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`)
-through `console/db`, with artifact files written by `console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`,
-and the managed toolhost container by `console/launcher/toolhost.mbt`. `console/core` production code no longer imports `console/db`: it owns
-domain records (`ProviderRecord`/`McpServerRecord`) and an audit sink port installed by the server, so the same append-only `console_audit`
-rows (detail included) are still written through `console/db`. The toolhost reads only `<home>/tools/active`, writes only its own state under
-`<home>/tools/state`, and never reads or writes `console.db`. The DB
+through `console/repo` → `console/db`, with artifact files written by `console/launcher/tools.mbt`, secret/skill bytes by
+`console/launcher/{secrets,skills}.mbt`, and the managed toolhost container by `console/launcher/toolhost.mbt`. `console/core` production code
+imports no `console/db`: it owns domain records (`ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`) and an audit sink port installed by the
+server (`repo.audit_sink()`), so the same append-only `console_audit` rows (detail included) are still written through `console/db`. The
+toolhost reads only `<home>/tools/active`, writes only its own state under `<home>/tools/state`, and never reads or writes `console.db`. The DB
 is host-owned and outside the agent's write reach (local `/state` read-only; on K8s on the console's own PVC); it is not encrypted and has no per-user
 ACLs — the token holder can read every row, and backups must be protected like session records and the audit ledger. `DELETE`/stop/rollback errors and
 warnings name `<home>/console.db` where they used to name `launches.jsonl`.
 
-**Storage layers and remaining debt (ADR 0037).** [ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the target layering
-(interfaces → core/ports → durable adapter `console/durable`, SQLite adapter `console/db`, runtime adapter `console/launcher`) and one
-writer per fact; the compact diagrams/matrix are in
-[architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane). Implemented now: core off `@db` (domain records +
-audit sink port), the layer gate `scripts/check-console-layers.sh` (only `console/db` imports SQLite/names `@db`; core imports neither;
-server/launcher `@db` baselines are printed and must not increase), console continuation via host `--resume`, and the managed toolhost `tools/state`
-mount. Not implemented / debt: `console/durable` and a console journal/checkpoint read model; the file store still lives in `console/launcher`
-(Phase 2); server/launcher direct `@db` calls within the baseline (Phase 3); no schema-v7 outbox or reconciler (Phase 4) — durable-first is the
-rule, but a crash between a DB row and a derived file can leave the projection missing/stale until the next explicit boundary. Console
-continuation is person-triggered only; no auto-resume/retry/replay; a missing-journal legacy session runs the new task and states that no journal
-exists; empty `--resume` with no journal still errors. `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate.
+**Durable-fact read model.** `console/durable` (ADR 0037 Phase 2) reads `<home>/sessions/<id>/journal.jsonl`, `checkpoints/latest.json` and
+`memory/transcript.json` read-only and serves `GET /api/sessions/{id}/journal` (GET-only; `405 Allow: GET` for other verbs; auth before
+404/405; malformed id 400; the same 404 as `/events`; launch-only record 200 `available:false`; body `{session, available, events, summary,
+checkpoint, warnings}`). The newest 200 valid events are returned (`events_truncated` when bounded); the summary and checkpoint cover the whole
+journal. The hash chain is `verified`/`broken`/`absent`/`unreadable`; a checkpoint is `verified` (a lagging checkpoint with a matching digest
+stays verified with `events_after_checkpoint`), `stale` (digest mismatch or `journalSeq` ahead of the journal), `missing` or `invalid`. The
+route writes nothing, repairs nothing, records no audit row and returns no token; `unknown` starts and stale checkpoints are facts, never
+advice or a retry signal. There is no browser view for the facts yet.
+
+**Storage layers and remaining debt (ADR 0037).** [ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the layering
+(interfaces → core/ports → durable adapter `console/durable`, repository layer `console/repo`, SQLite adapter `console/db`, runtime adapter
+`console/launcher`) and one writer per fact; the compact diagrams/matrix are in
+[architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane). Implemented: Phase 1 (core off `@db` with domain
+records + audit sink port; console continuation via host `--resume`; managed toolhost `tools/state` mount); Phase 2 read model
+(`console/durable` + read-only `GET /api/sessions/{id}/journal`, described above); Phase 3 repository layer (`console/repo`; server/launcher
+direct `@db` **0/0**, `@db` only in `console/db` and `console/repo`, 6 `ok` gate lines). Not implemented / debt: the file store still lives
+in `console/launcher` and there is no journal UI (Phase 2 remainder); core's remaining filesystem reads (quota/retention/catalog) and the
+Postgres seam remain Phase 3/ADR 0032; no schema-v7 outbox or reconciler (Phase 4) — durable-first is the rule, but a crash between a DB row
+and a derived file can leave the projection missing/stale until the next explicit boundary. Console continuation is person-triggered only;
+no auto-resume/retry/replay; a missing-journal legacy session runs the new task and states that no journal exists; empty `--resume` with no
+journal still errors. `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate.
 
 **Backup and restore** ([local-first](local-first.md#backup-and-restore)): online `.backup`/`VACUUM INTO`, or stop and copy DB + `-wal`/`-shm`
 together; restore stopped at `<home>/console.db`. Keep snapshots, `tools/candidates/` + `tools/active/` (no automatic rematerialization) + `tools/state/` (managed-toolhost idempotency facts; restore with `tools/`), imported skills (`skills/`), **the secret store
 (`<config>/secrets`)** and the matching DB, seeds, the human channel and session records in the same backup set; `human_files` rows and human bytes must
-be restored together. A DB restored without the secret store leaves providers/MCP servers without credentials (clear lease failure, not silent loss). On K8s: `console.db`,
+be restored together. The journal/checkpoint/transcript facts served by `GET /api/sessions/{id}/journal` are the existing `sessions/<id>/` files
+(the read model is read-only and adds no backup item); a restored session missing them reads as `available:false`/warnings. A DB restored without the
+secret store leaves providers/MCP servers without credentials (clear lease failure, not silent loss). On K8s: `console.db`,
 snapshots, `tools/` and catalogs on `limes-console-state`; human bytes/`project.md` on `limes-human-channels`; repo seeds/session records on the
 shared claim. Pushed branches live in the remote; `git.token` is a separate secret.
 
@@ -822,8 +835,10 @@ starts the next run with `--resume <message>`: the new message is the task and t
 facts as above; no auto-retry). This is the only console continuation path; after a crash/restart or container exit nothing resumes
 automatically, and K8s and legacy local continuation stay unsupported (`continue_session` refuses; the K8s Pod manifest also refuses a resume
 spec). A legacy/no-journal session takes the new-task path above.
-The console itself does not read or render the journal/checkpoint; a console durable read model (`console/durable`) is Phase 2 of
-[ADR 0037](adr/0037-durable-and-sqlite-layers.md).
+The console reads the journal/checkpoint/transcript through the read-only `console/durable` model and exposes them as facts at
+`GET /api/sessions/{id}/journal` ([API routes](local-first.md#api-routes)); there is no browser view and no decision, retry, repair or resume
+made from those facts. It does not pass `--resume` on its own: continuation is person-triggered only
+([ADR 0037](adr/0037-durable-and-sqlite-layers.md)).
 
 Journal events carry a schema version (`v`, currently `1`; a line without it reads as version 1). `session.resumed` records `resume_count`, and the
 recovery briefing states that number as a fact (how a person/model sees a crash loop; neither host nor console acts on it). The host journals each

@@ -1,0 +1,90 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/durable"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub const CHECKPOINT_FILE : String = "checkpoints/latest.json"
+
+pub const JOURNAL_FILE : String = "journal.jsonl"
+
+pub const JOURNAL_SCHEMA_VERSION : UInt64 = 1
+
+pub const MAX_RETURNED_EVENTS : Int32 = 200
+
+pub fn read_session_journal(String, String, max_events? : Int32) -> SessionJournalFacts
+
+// Errors
+
+// Types and methods
+pub(all) struct ChainFacts {
+  state : String
+  reason : String
+  records : Int32
+}
+
+pub(all) struct CheckpointFacts {
+  present : Bool
+  state : String
+  reason : String
+  journal_seq : UInt64?
+  latest_journal_seq : UInt64
+  events_after_checkpoint : Int32
+  resume_count : UInt64?
+  pending_calls : Int32?
+  waiting_tasks : Int32?
+  inbox_offset : UInt64?
+  transcript_sha256 : String?
+  transcript_bytes : UInt64?
+  written_at : UInt64?
+}
+
+pub(all) struct JournalSummaryFacts {
+  first_seq : UInt64
+  last_seq : UInt64
+  resume_count : Int32
+  kinds : Array[(String, Int32)]
+  unknown : Array[UnknownStartFacts]
+  human_message_count : Int32
+  task_requested : Int32
+  task_started : Int32
+  task_finished : Int32
+  waits : WaitFacts
+  waiting_tasks : Array[UInt64]
+  chain : ChainFacts
+}
+
+pub(all) struct SessionJournalFacts {
+  session : String
+  session_dir_present : Bool
+  available : Bool
+  events : Array[@json.Json]
+  event_count : Int32
+  events_truncated : Bool
+  summary : JournalSummaryFacts
+  checkpoint : CheckpointFacts
+  warnings : Array[String]
+}
+pub fn SessionJournalFacts::to_json(Self) -> @json.Json
+
+pub(all) struct UnknownStartFacts {
+  kind : String
+  call_id : String
+  task_id : UInt64?
+  label : String?
+}
+
+pub(all) struct WaitFacts {
+  total : Int32
+  running : Int32
+  done : Int32
+  cancelled : Int32
+  failed : Int32
+  error : Int32
+}
+
+// Type aliases
+
+// Traits

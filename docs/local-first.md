@@ -956,6 +956,7 @@ allowed only for upload content.
 | `GET /api/sessions/{id}/workspace` | `{session, root, running, diff, entries, skipped, truncated}` (`root` is `work`/`seed`) |
 | `GET /api/sessions/{id}/workspace/file?path=…[&download=1]` | Preview or download one workspace file |
 | `GET /api/sessions/{id}/diff` | `workspace.diff` as `text/plain; charset=utf-8`; 404 JSON only before the host has written it; 200 with an empty body for a finished no-change session |
+| `GET /api/sessions/{id}/journal` | Read-only durable facts (ADR 0037): GET only (other verbs incl. `HEAD` → 405 `Allow: GET`); auth 401 before 404/405; malformed/traversal id 400; unknown session 404 identical to `/events`; launch-only record 200 `{available:false}`. Returns `{session, available, events, summary, checkpoint, warnings}` — newest 200 valid journal events (`events_truncated` when bounded), summary/checkpoint over the whole journal, hash-chain state, `unknown` starts, waits/task counts, checkpoint `verified`/`stale`/`missing`/`invalid` (lagging checkpoint stays `verified` + `events_after_checkpoint`; ahead is `stale`), warnings. No writes, repair, audit row or advice; token holder only (no model route) |
 | `GET /api/sessions/{id}/artifacts` | `{session, artifacts}`; snapshots `outputs/` lazily when the session is not running |
 | `POST /api/sessions/{id}/artifacts` | Pin `{path, title?}`: 201 `{artifact, created:true}`, 200 `{artifact, created:false}` |
 | `GET /api/sessions/{id}/artifacts/{aid}` | Download an artifact (attachment; GET audited as `artifact_download`, HEAD not audited) |
@@ -1119,18 +1120,27 @@ store](operations.md#console-state-store-sqlite-wal).
 
 ### Storage layers and ownership (ADR 0037)
 
-[ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the target layering and the one-writer-per-fact rule behind these stores:
-interfaces → core/ports → durable adapter (`console/durable`, target), SQLite adapter (`console/db`), runtime adapter
-(`console/launcher`, target runtime-only); the host, gateway and toolhost own their durable facts (`journal.jsonl`/`checkpoints/`,
-`audit/usage.jsonl`, the managed toolhost's `tools/state/idempotency.json`). Implemented in this change: `console/core` production code no
-longer imports `console/db` (core domain records + an audit sink port installed at composition), `scripts/check-console-layers.sh` gates
-that and ratchets the direct `@db` call counts in `console/server`/`console/launcher`, console continuation calls the host's `--resume`
-(the host builds the factual briefing and the new message is the task), and the managed toolhost state is mounted as above. **Still debt:**
-`console/durable` and a console journal/checkpoint read model do not exist yet; the file store still lives in `console/launcher`;
-server/launcher still call `@db` directly within the recorded baseline; there is no outbox table (schema v7) or reconciler, so a crash
-between a DB row and a derived file (for example a catalog) can leave the projection missing/stale until the next explicit boundary.
-Durable-first (write the owning fact, then the derived projection) is the rule; outbox/reconcile is Phase 4. Ownership matrix, phases and
-Freehand guardrails: [ADR 0037](adr/0037-durable-and-sqlite-layers.md#freehand-check); compact summary:
+[ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the layering and the one-writer-per-fact rule behind these stores:
+interfaces → core/ports → durable adapter (`console/durable`), repository layer (`console/repo`), SQLite adapter (`console/db`), runtime
+adapter (`console/launcher`); the host, gateway and toolhost own their durable facts (`journal.jsonl`/`checkpoints/`, `audit/usage.jsonl`,
+the managed toolhost's `tools/state/idempotency.json`).
+
+- **Phase 1:** `console/core` production code does not import `console/db` (core domain records + an audit sink port installed at
+  composition); console continuation calls the host's `--resume` (the host builds the factual briefing and the new message is the task);
+  the managed toolhost mounts `<home>/tools/state` at `/state` as above.
+- **Phase 2 read model (2026-12-27):** `console/durable` reads the host's journal/checkpoint/transcript read-only and backs
+  `GET /api/sessions/{id}/journal` (facts only: events, summary, checkpoint state, warnings; no writes, repair, advice or audit row; see
+  [API routes](#api-routes)). **Still pending:** the file store still lives in `console/launcher` and there is no journal UI.
+- **Phase 3 repository layer (2026-12-27):** `console/repo` owns control-plane persistence and domain records; `console/server` and
+  `console/launcher` have **0** direct `@db` references (was 131/28), and `@db` appears only in `console/db` and `console/repo`;
+  `scripts/check-console-layers.sh` (in `just check`, 6 `ok` lines) gates this with 0/0 ceilings and keeps core/durable off both.
+- **Still debt:** there is no outbox table (schema v7) or reconciler, so a crash between a DB row and a derived file (for example a
+  catalog) can leave the projection missing/stale until the next explicit boundary; core's remaining filesystem reads and the Postgres
+  seam remain Phase 3/ADR 0032. Durable-first (write the owning fact, then the derived projection) is the rule; outbox/reconcile is
+  Phase 4. A journal/checkpoint is reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never auto-repaired,
+  auto-resumed or retried.
+
+Ownership matrix, phases and Freehand guardrails: [ADR 0037](adr/0037-durable-and-sqlite-layers.md#freehand-check); compact summary:
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane).
 
 ### Filesystem and replica requirements
@@ -1166,7 +1176,9 @@ up together with the secret store and the rest of the state:
 - **Restore:** stopped, put the backup (and its `-wal`/`-shm` if copied) back at `<home>/console.db`; `.imported` files are not needed.
 - Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` + `tools/active/`; the toolhost serves the
   materialized files) **and `<home>/tools/state/`** (the managed toolhost's idempotency facts; a restored `tools/` without it loses
-  idempotency history), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`.
+  idempotency history), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`
+  (the journal/checkpoint/transcript inside `sessions/<id>/` are the facts `GET /api/sessions/{id}/journal` reads; a restored session missing them
+  reads as `available:false`/warnings, never invented).
   **The console secret store (`<config>/secrets`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
   `credential_ref` ids, so a DB restore without the secret store leaves providers/MCP servers without credentials (they fail leases clearly; they are
   not silently recreated; the APIs/UI report the missing file and leases/discovery refuse it). Per-session catalogs regenerate. On K8s:

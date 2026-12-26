@@ -703,12 +703,7 @@ pub async fn materialize_repo_source(
       }
     None => None
   }
-  let db = match open_facts_db(home, "could not read sources metadata") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let existing_mode = match db.file_facts_mode(session) {
+  let existing_mode = match @repo.read_repo_source_mode(home, session) {
     Ok(value) => value
     Err(error) => return Err("could not read sources metadata: " + error)
   }
@@ -868,7 +863,7 @@ pub async fn materialize_repo_source(
       " bytes",
     )
   }
-  let row : @db.SourceRow = {
+  let source : @repo.SourceRecord = {
     id: random_id(source_id_prefix),
     session,
     kind: "git",
@@ -882,7 +877,7 @@ pub async fn materialize_repo_source(
     ref: requested_ref,
     commit: Some(commit),
   }
-  match db.save_sources(session, "repo", [row]) {
+  match @repo.save_repo_source(home, session, source) {
     Ok(_) => ()
     Err(error) => {
       remove_seed_best_effort(seed)
@@ -966,27 +961,17 @@ pub async fn materialize_project_source(
   session : String,
   project_id : String,
   limits : FileLimits,
-) -> Result[(GitSource, @db.ProjectRow), String] {
+) -> Result[(GitSource, @repo.ProjectRecord), String] {
   match validate_session_id(session) {
     Err(error) => return Err("invalid session id: " + error)
     Ok(_) => ()
   }
-  let db = match open_facts_db(home, "could not read project") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let project = match db.get_project(project_id) {
+  let project = match @repo.get_project(home, project_id) {
     Ok(Some(value)) => value
-    Ok(None) => {
-      db.close()
+    Ok(None) =>
       return Err(not_found_prefix + "project " + debug_quote(project_id))
-    }
-    Err(error) => {
-      db.close()
-      return Err("could not read project: " + error)
-    }
+    Err(error) => return Err("could not read project: " + error)
   }
-  db.close()
   let git = match
     materialize_repo_source(
       home,
@@ -1029,15 +1014,9 @@ pub async fn rollback_repo_source(
     error =>
       errors.push("could not remove repository seed: " + error.to_string())
   }
-  match open_facts_db(home, "could not remove sources metadata") {
-    Ok(db) => {
-      defer db.close()
-      match db.delete_sources(session) {
-        Ok(_) => ()
-        Err(error) => errors.push("could not remove sources metadata: " + error)
-      }
-    }
-    Err(error) => errors.push(error)
+  match @repo.remove_git_source_facts(home, session) {
+    Ok(_) => ()
+    Err(error) => errors.push("could not remove sources metadata: " + error)
   }
   let human = human_dir(home, session)
   let project_md = join_path(human, "project.md")

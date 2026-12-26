@@ -1,0 +1,348 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/repo"
+
+import {
+  "limes/console/core",
+}
+
+// Values
+pub fn activate_tool(String, String, String, String, String, String, String, Int64) -> Result[Unit, String]
+
+pub fn active_tool_record_of(ToolRecord) -> @core.ActiveToolRecord
+
+pub fn append_control_event(String, String, String, String?, String?, String, Int64) -> Result[Unit, String]
+
+pub fn append_launch(String, String) -> Result[Unit, String]
+
+pub fn audit_sink() -> @core.ConsoleAuditSink
+
+pub fn clear_provider_sessions_for(String, String) -> Result[Unit, String]
+
+pub fn control_db_path(String) -> String
+
+pub fn count_live_tools(String) -> Result[Int64, String]
+
+pub fn count_pending_tools(String) -> Result[Int64, String]
+
+pub fn current_launch_json(String, String) -> Result[String?, String]
+
+pub fn current_launches_json(String) -> Result[Array[String], String]
+
+pub fn delete_mcp_server(String, String) -> Result[Bool, String]
+
+pub fn delete_project(String, String) -> Result[Bool, String]
+
+pub fn delete_provider(String, String, Int64) -> Result[Bool, String]
+
+pub fn delete_secret(String, String) -> Result[Bool, String]
+
+pub fn delete_skill(String, String) -> Result[Bool, String]
+
+pub fn delete_sources(String, String) -> Result[Unit, String]
+
+pub fn ensure_default_provider(String, Int64) -> Result[String?, String]
+
+pub fn file_facts_mode(String, String) -> Result[String?, String]
+
+pub fn find_launch_json_by_request_id(String, String) -> Result[String?, String]
+
+pub fn find_live_tool_by_name(String, String) -> Result[ToolRecord?, String]
+
+pub fn find_tool_by_name_version(String, String, String) -> Result[ToolRecord?, String]
+
+pub fn get_artifact(String, String, String) -> Result[ArtifactRecord?, String]
+
+pub fn get_mcp_server(String, String) -> Result[McpServerEntry?, String]
+
+pub fn get_project(String, String) -> Result[ProjectRecord?, String]
+
+pub fn get_provider(String, String) -> Result[ProviderEntry?, String]
+
+pub fn get_secret(String, String) -> Result[SecretRecord?, String]
+
+pub fn get_session_provider(String, String) -> Result[String?, String]
+
+pub fn get_skill(String, String) -> Result[SkillRecord?, String]
+
+pub fn get_tool(String, String) -> Result[ToolRecord?, String]
+
+pub fn get_tool_build(String, String) -> Result[ToolBuildRecord?, String]
+
+pub fn get_toolhost(String) -> Result[ToolhostRecord?, String]
+
+pub fn get_toolhost_record(String) -> Result[ToolhostStateRecord?, String]
+
+pub fn insert_human_file(String, HumanFileRecord) -> Result[Unit, String]
+
+pub fn insert_project(String, ProjectRecord) -> Result[Unit, String]
+
+pub fn insert_tool_proposal(String, ToolRecord, ToolBuildRecord) -> Result[Unit, String]
+
+pub fn list_active_tool_records(String) -> Result[Array[@core.ActiveToolRecord], String]
+
+pub fn list_active_tools(String) -> Result[Array[ToolRecord], String]
+
+pub fn list_artifacts(String, String) -> Result[Array[ArtifactRecord], String]
+
+pub fn list_audit_events(String, Int32, Int64?) -> Result[AuditPageRecord, String]
+
+pub fn list_control_events(String) -> Result[Array[ControlEventRecord], String]
+
+pub fn list_human_files(String, String) -> Result[Array[HumanFileRecord], String]
+
+pub fn list_mcp_server_allowlist(String, String) -> Result[Array[String], String]
+
+pub fn list_mcp_server_allowlists(String) -> Result[Array[(String, String)], String]
+
+pub fn list_mcp_server_records(String) -> Result[Array[@core.McpServerRecord], String]
+
+pub fn list_mcp_servers(String) -> Result[Array[McpServerEntry], String]
+
+pub fn list_projects(String) -> Result[Array[ProjectRecord], String]
+
+pub fn list_provider_records(String) -> Result[Array[@core.ProviderRecord], String]
+
+pub fn list_provider_session_overrides(String) -> Result[Array[(String, String)], String]
+
+pub fn list_providers(String) -> Result[Array[ProviderEntry], String]
+
+pub fn list_secrets(String) -> Result[Array[SecretRecord], String]
+
+pub fn list_skills(String) -> Result[Array[SkillRecord], String]
+
+pub fn list_sources(String, String) -> Result[Array[SourceRecord], String]
+
+pub fn list_tools(String) -> Result[Array[ToolRecord], String]
+
+pub fn read_repo_source_mode(String, String) -> Result[String?, String]
+
+pub fn reject_tool(String, String, Int64) -> Result[Unit, String]
+
+pub fn remove_git_source_facts(String, String) -> Result[Unit, String]
+
+pub fn revoke_tool(String, String, Int64) -> Result[Unit, String]
+
+pub fn save_artifacts(String, String, Array[ArtifactRecord]) -> Result[Unit, String]
+
+pub fn save_mcp_discovered_tools(String, McpDiscoveryTarget, Array[@core.McpTool], Int64) -> McpDiscoverySave
+
+pub fn save_repo_source(String, String, SourceRecord) -> Result[Unit, String]
+
+pub fn save_sources(String, String, String, Array[SourceRecord]) -> Result[Unit, String]
+
+pub fn save_toolhost(String, ToolhostRecord) -> Result[ToolhostRecord, String]
+
+pub fn secret_references(String, String) -> Result[Array[String], String]
+
+pub fn set_default_provider(String, String, Int64) -> Result[ProviderEntry, String]
+
+pub fn set_mcp_server_allowlist(String, String, Array[String]?) -> Result[Unit, String]
+
+pub fn set_session_provider(String, String, String?) -> Result[Unit, String]
+
+pub fn update_project(String, ProjectRecord) -> Result[ProjectRecord, String]
+
+pub fn upsert_mcp_server(String, McpServerEntry) -> Result[McpServerEntry, String]
+
+pub fn upsert_provider(String, ProviderEntry) -> Result[ProviderEntry, String]
+
+pub fn upsert_secret(String, SecretRecord) -> Result[SecretRecord, String]
+
+pub fn upsert_skill(String, SkillRecord) -> Result[SkillRecord, String]
+
+// Errors
+
+// Types and methods
+pub(all) struct ArtifactRecord {
+  id : String
+  session : String
+  title : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  from : String
+  created_at : Int64
+}
+
+pub(all) struct AuditEventRecord {
+  seq : Int64
+  ts : Int64
+  user : String
+  action : String
+  session : String
+  ok : Bool
+  detail : String
+}
+
+pub(all) struct AuditPageRecord {
+  events : Array[AuditEventRecord]
+  has_more : Bool
+}
+
+pub(all) struct ControlEventRecord {
+  seq : Int64
+  ts : Int64
+  actor : String
+  action : String
+  tool_id : String?
+  session_id : String?
+  detail_json : String
+}
+
+pub(all) struct GrantRecord {
+  id : String
+  tool_id : String
+  capabilities_json : String
+  granted_by : String
+  grant_kind : String
+  scope : String
+  granted_at : Int64
+  revoked_at : Int64?
+}
+
+pub(all) struct HumanFileRecord {
+  id : String
+  session : String
+  name : String
+  bytes : Int64
+  sha256 : String
+  created_at : Int64
+}
+
+pub(all) enum McpDiscoverySave {
+  Saved(McpServerEntry)
+  Missing
+  Changed
+  ReadFailed(String)
+  SaveFailed(String)
+}
+
+pub(all) struct McpDiscoveryTarget {
+  name : String
+  url : String
+  auth_header : String
+  credential_ref : String?
+}
+pub fn McpDiscoveryTarget::from_server(McpServerEntry) -> Self
+pub fn McpDiscoveryTarget::same_as(Self, Self) -> Bool
+
+pub(all) struct McpServerEntry {
+  name : String
+  url : String
+  auth_header : String
+  credential_ref : String?
+  tools_json : String
+  artifact_json : String?
+  enabled : Bool
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct ProjectRecord {
+  id : String
+  name : String
+  repo_url : String
+  ref : String?
+  instructions : String
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct ProviderEntry {
+  name : String
+  base_url : String
+  style : String
+  api_tags_json : String
+  anthropic_version : String?
+  credential_ref : String?
+  is_default : Bool
+  enabled : Bool
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct SecretRecord {
+  id : String
+  kind : String
+  label : String
+  fingerprint : String
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct SkillRecord {
+  name : String
+  description : String
+  source : String
+  source_url : String
+  source_ref : String?
+  commit : String
+  manifest_sha256 : String
+  enabled : Bool
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct SourceRecord {
+  id : String
+  session : String
+  kind : String
+  title : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  original_name : String
+  created_at : Int64
+  url : String?
+  ref : String?
+  commit : String?
+}
+
+pub(all) struct ToolBuildRecord {
+  id : String
+  tool_id : String
+  session_id : String?
+  source_sha256 : String
+  wasm_sha256 : String
+  artifact_dir : String
+  validation_json : String
+  validation_status : String
+  created_at : Int64
+}
+
+pub(all) struct ToolRecord {
+  id : String
+  name : String
+  version : String
+  description : String
+  manifest_json : String
+  manifest_sha256 : String
+  wasm_sha256 : String
+  entry : String
+  requested_permissions : String
+  status : String
+  scope : String
+  session_id : String?
+  created_by : String
+  created_at : Int64
+  activated_at : Int64?
+  revoked_at : Int64?
+}
+
+pub(all) struct ToolhostRecord {
+  mode : String
+  url : String
+  image : String
+  status : String
+  detail : String
+  updated_at : Int64
+}
+
+pub(all) struct ToolhostStateRecord {
+  mode : String
+  status : String
+}
+
+// Type aliases
+
+// Traits

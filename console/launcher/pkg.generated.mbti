@@ -2,7 +2,7 @@
 package "limes/console/launcher"
 
 import {
-  "limes/console/db",
+  "limes/console/repo",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
 }
@@ -396,7 +396,7 @@ pub let managed_toolhost_url : String
 
 pub async fn materialize_active_tool(String, String, ToolProposalArtifact) -> Result[Unit, String]
 
-pub async fn materialize_project_source(String, String, String, FileLimits) -> Result[(GitSource, @db.ProjectRow), String]
+pub async fn materialize_project_source(String, String, String, FileLimits) -> Result[(GitSource, @repo.ProjectRecord), String]
 
 pub async fn materialize_repo_source(String, String, String, String?, FileLimits) -> Result[GitSource, String]
 

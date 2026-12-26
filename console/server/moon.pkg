@@ -1,7 +1,8 @@
 import {
   "limes/console/core",
-  "limes/console/db",
+  "limes/console/durable",
   "limes/console/launcher",
+  "limes/console/repo",
   "limes/console/session",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
@@ -13,6 +14,7 @@ import {
 }
 
 import {
+  "limes/console/db",
   "moonbitlang/core/async",
   "moonbitlang/core/async/socket",
 } for "wbtest"

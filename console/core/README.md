@@ -8,9 +8,10 @@ per-owner spend quota reader and retention of disposable `ephemeral/` workspace 
 
 It has no MoonBack dependency, no socket code and **no `console/db` import** (ADR 0037):
 audit writes go through the composition-installed `ConsoleAuditSink` port, and the server
-maps `console.db` rows onto core `ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`
-values. `console/server` maps HTTP requests onto these functions and installs the SQLite
-audit sink; `console/launcher` and `console/src` consume the configuration. The port
+maps `console/repo` records onto core `ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`
+values. `console/server` maps HTTP requests onto these functions and installs the
+repository-backed audit sink (`repo.audit_sink()`); `console/launcher` and `console/src`
+consume the configuration. The port
 follows the earlier Rust console's rules and error text, with the intentional differences
 listed under "Differences from Rust".
 
@@ -186,7 +187,8 @@ error messages mirror `console/launcher/config.mbt`.
 - `ConsoleAuditSink { append : (String, ConsoleAuditEntry, String) -> Result[Unit, String],
   store_path : (String) -> String }` is the port `install_audit_sink(sink)` installs at
   composition time (`clear_audit_sink()` removes it; tests use it). `console/server/audit.mbt`
-  installs the SQLite sink (`@db.append_audit`/`@db.control_db_path`), so the same
+  installs the repository-backed sink (`repo.audit_sink()`; ADR 0037 Phase 3, previously
+  `@db.append_audit`/`@db.control_db_path` directly), so the same
   `console_audit` rows (schema-v6 `detail` included) are still written by `console/db`.
 - `append(home, entry, detail~ = "") -> Result[Unit, String]` forwards to the installed sink;
   with no sink installed it fails predictably. `detail` is the optional schema-v6 target JSON

@@ -921,7 +921,7 @@ priv struct SkillPlacement {
   target : String
   original : String
   backup : String?
-  prior : @db.SkillRow?
+  prior : @repo.SkillRecord?
   mut placed : Bool
   mut row_written : Bool
 }
@@ -959,7 +959,7 @@ async fn rollback_skill_placements(
     if placement.row_written {
       match placement.prior {
         Some(row) =>
-          match @db.upsert_skill(home, row) {
+          match @repo.upsert_skill(home, row) {
             Ok(_) => ()
             Err(error) =>
               eprintln(
@@ -967,7 +967,7 @@ async fn rollback_skill_placements(
               )
           }
         None =>
-          match @db.delete_skill(home, placement.name) {
+          match @repo.delete_skill(home, placement.name) {
             Ok(_) => ()
             Err(error) =>
               eprintln(
@@ -1001,7 +1001,7 @@ async fn place_staged_skills(
     let (skill_parsed, stage, manifest_sha) = item
     let target = join_path(skills_root, skill_parsed.name)
     let disabled = disabled_skill_path(skills_root, skill_parsed.name)
-    let prior = match @db.get_skill(home, skill_parsed.name) {
+    let prior = match @repo.get_skill(home, skill_parsed.name) {
       Ok(value) => value
       Err(error) => {
         rollback_skill_placements(home, staged, placements)
@@ -1064,7 +1064,7 @@ async fn place_staged_skills(
       }
     }
     placements[placements.length() - 1].placed = true
-    let row : @db.SkillRow = {
+    let row : @repo.SkillRecord = {
       name: skill_parsed.name,
       description: skill_parsed.description,
       source: skill_source_git,
@@ -1076,7 +1076,7 @@ async fn place_staged_skills(
       created_at: now,
       updated_at: now,
     }
-    match @db.upsert_skill(home, row) {
+    match @repo.upsert_skill(home, row) {
       Ok(_) => placements[placements.length() - 1].row_written = true
       Err(error) => {
         rollback_skill_placements(home, staged, placements)
@@ -1141,7 +1141,7 @@ pub async fn skill_set_enabled(
   }
   let skills_root = skills_dir(home)
   let disabled_dir = disabled_skill_path(skills_root, name)
-  let row = match @db.get_skill(home, name) {
+  let row = match @repo.get_skill(home, name) {
     Ok(Some(value)) => value
     Ok(None) => return Err("no skill named " + debug_quote(name))
     Err(error) => return Err("could not read the skill record: " + error)
@@ -1192,8 +1192,12 @@ pub async fn skill_set_enabled(
         "could not move the skill directory for \{debug_quote(name)}: \{error.to_string()}",
       )
   }
-  let updated : @db.SkillRow = { ..row, enabled, updated_at: now_seconds(), }
-  match @db.upsert_skill(home, updated) {
+  let updated : @repo.SkillRecord = {
+    ..row,
+    enabled,
+    updated_at: now_seconds(),
+  }
+  match @repo.upsert_skill(home, updated) {
     Ok(_) => Ok(())
     Err(error) => {
       let _ = @fs.rename(to, from, replace=true) catch { _ => () }
@@ -1250,7 +1254,7 @@ pub async fn skill_delete(home : String, name : String) -> Result[Unit, String] 
       }
     }
   }
-  match @db.delete_skill(home, name) {
+  match @repo.delete_skill(home, name) {
     Ok(_) => ()
     Err(error) => {
       restore_staged_skill_deletes(staged)

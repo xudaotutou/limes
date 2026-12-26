@@ -7,14 +7,15 @@
 #   2. `console/core` production code does not import `console/db` and does not
 #      reference `@db.`; core owns domain records and ports, the server maps DB rows
 #      onto them.
-#   3. Direct `@db.` references are confined to `console/db` and the recorded
-#      Phase 3 debt in `console/server` and `console/launcher`.
-#   4. The server and launcher direct-`@db.` counts do not grow above the recorded
-#      baseline. Both must be driven to zero in Phase 3; this gate only prevents the
-#      debt from increasing while the adapter migration is pending.
+#   3. Direct `@db.` references are confined to the SQLite adapter (`console/db`) and
+#      the control-plane repository layer (`console/repo`). `console/core`,
+#      `console/durable`, `console/server` and `console/launcher` name neither.
+#   4. The server and launcher direct-`@db.` counts are zero and must stay zero
+#      (ADR 0037 Phase 3: repositories own the SQLite calls; server/launcher call
+#      `console/repo`).
 #
 # Source checks, not behavioural ones. Test files (`*_test.mbt` / `*_wbtest.mbt`),
-# generated `.mbt` sources and `console/core/README.md` are excluded from the walk;
+# generated `.mbt` sources and README files are excluded from the walk;
 # the core check also scans `console/core/pkg.generated.mbti` so a stale public
 # interface cannot keep `@db` types in core.
 #
@@ -32,11 +33,10 @@ ok() { printf 'ok   %s\n' "$1"; }
 section() { section_fails=$fails; }
 section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 
-# Recorded task-47 baseline AFTER moving core's provider/MCP/audit DB reads into the
-# server composition layer (before: 121 server, 28 launcher). Phase 3 must drive both
-# to zero; until then these are ceilings, not targets. Lower them as debt is removed.
-BASELINE_SERVER_DB=131
-BASELINE_LAUNCHER_DB=28
+# ADR 0037 Phase 3 closed the direct-@db debt: `console/repo` is now the only layer
+# besides `console/db` that names @db. These ceilings stay at zero; a regression fails.
+BASELINE_SERVER_DB=0
+BASELINE_LAUNCHER_DB=0
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -101,23 +101,35 @@ if [ -s "$tmp/core-db" ]; then
 fi
 section_ok "console/core production code is off console/db and mentions no @db reference"
 
-# ---- 3. @db references and db imports outside the adapter and recorded debt ---------
+# ---- 3. @db references and db imports outside the adapter/repository layer ----------
+# Production sources may name @db only in console/db (SQL adapter) and console/repo
+# (repositories). Manifests may import limes/console/db in those two packages, and in
+# console/server + console/launcher only as a test-only (`for "wbtest"`) block; their
+# production files are checked to contain zero `@db.` references below, and an unused
+# main-block import fails `moon-check --deny-warn`.
 section
-grep -HnE '@db\.|limes/console/db' $(cat "$tmp/sources") $(cat "$tmp/pkgs") 2>/dev/null \
+grep -Hn '@db\.' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
       case "$file" in
-        console/db/*|console/server/*|console/launcher/*|console/core/*) ;;
+        console/db/*|console/repo/*) ;;
         *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
       esac
     done > "$tmp/stray-db"
+grep -Hn 'limes/console/db' $(cat "$tmp/pkgs") 2>/dev/null \
+  | while IFS=: read -r file line rest; do
+      case "$file" in
+        console/db/*|console/repo/*|console/server/moon.pkg|console/launcher/moon.pkg) ;;
+        *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
+      esac
+    done >> "$tmp/stray-db"
 if [ -s "$tmp/stray-db" ]; then
   while IFS= read -r hit; do
-    bad "console/db dependency outside console/db, console/server and console/launcher: $hit"
+    bad "direct @db reference outside console/db and console/repo: $hit"
   done < "$tmp/stray-db"
 fi
-section_ok "console/db references are confined to console/db and the recorded server/launcher debt"
+section_ok "@db references are confined to console/db and console/repo"
 
-# ---- 4./5. server and launcher direct-@db baselines (Phase 3 debt) ------------------
+# ---- 4./5. server and launcher direct-@db must stay at zero ------------------------
 # Count `@db.` occurrences (not grep lines, so two on one line count twice) in each
 # production file under the package. Test files are already excluded from `sources`.
 count_db_hits() {
@@ -138,25 +150,21 @@ count_db_hits() {
 
 section
 server_db=$(count_db_hits console/server)
-printf 'info console/server direct @db occurrences: %s (baseline ceiling %s; remaining Phase 3 debt, must reach 0)\n' \
-  "$server_db" "$BASELINE_SERVER_DB"
+printf 'info console/server direct @db occurrences: %s (must be 0; call console/repo)\n' \
+  "$server_db"
 if [ "$server_db" -gt "$BASELINE_SERVER_DB" ]; then
-  bad "console/server direct @db occurrences increased above baseline: $server_db > $BASELINE_SERVER_DB (Phase 3 must drive this debt to zero; do not add new @db calls)"
-elif [ "$server_db" -lt "$BASELINE_SERVER_DB" ]; then
-  printf 'info console/server debt decreased; lower BASELINE_SERVER_DB in scripts/check-console-layers.sh\n'
+  bad "console/server directly references @db $server_db time(s); call console/repo instead"
 fi
-section_ok "console/server direct @db occurrences stay within baseline ($server_db <= $BASELINE_SERVER_DB; Phase 3 target 0)"
+section_ok "console/server has no direct @db references ($server_db = 0)"
 
 section
 launcher_db=$(count_db_hits console/launcher)
-printf 'info console/launcher direct @db occurrences: %s (baseline ceiling %s; remaining Phase 3 debt, must reach 0)\n' \
-  "$launcher_db" "$BASELINE_LAUNCHER_DB"
+printf 'info console/launcher direct @db occurrences: %s (must be 0; call console/repo)\n' \
+  "$launcher_db"
 if [ "$launcher_db" -gt "$BASELINE_LAUNCHER_DB" ]; then
-  bad "console/launcher direct @db occurrences increased above baseline: $launcher_db > $BASELINE_LAUNCHER_DB (Phase 3 must drive this debt to zero; do not add new @db calls)"
-elif [ "$launcher_db" -lt "$BASELINE_LAUNCHER_DB" ]; then
-  printf 'info console/launcher debt decreased; lower BASELINE_LAUNCHER_DB in scripts/check-console-layers.sh\n'
+  bad "console/launcher directly references @db $launcher_db time(s); call console/repo instead"
 fi
-section_ok "console/launcher direct @db occurrences stay within baseline ($launcher_db <= $BASELINE_LAUNCHER_DB; Phase 3 target 0)"
+section_ok "console/launcher has no direct @db references ($launcher_db = 0)"
 
 printf '\n'
 if [ "$fails" -eq 0 ]; then

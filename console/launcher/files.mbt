@@ -823,9 +823,9 @@ fn parse_upload_meta(text : String) -> Result[UploadMeta, String] {
 }
 
 ///|
-/// Convert one `sources` row into a `Source`, re-validating the id and path before
-/// anything derives a file path from them (a tampered DB must not escape the seed).
-fn source_from_row(row : @db.SourceRow) -> Result[Source, String] {
+/// Convert one repository `sources` record into a `Source`, re-validating the id and path
+/// before anything derives a file path from them (a tampered DB must not escape the seed).
+fn source_from_record(row : @repo.SourceRecord) -> Result[Source, String] {
   if !is_valid_source_id(row.id) {
     return Err("source row has an invalid id " + debug_quote(row.id))
   }
@@ -908,9 +908,10 @@ fn source_from_row(row : @db.SourceRow) -> Result[Source, String] {
 }
 
 ///|
-/// Convert one `artifacts` row into an `Artifact`, re-validating the id and path before
-/// anything derives a snapshot path from them (a tampered DB must not escape the store).
-fn artifact_from_row(row : @db.ArtifactRow) -> Result[Artifact, String] {
+/// Convert one repository `artifacts` record into an `Artifact`, re-validating the id and
+/// path before anything derives a snapshot path from them (a tampered DB must not escape
+/// the store).
+fn artifact_from_record(row : @repo.ArtifactRecord) -> Result[Artifact, String] {
   if !is_valid_artifact_id(row.id) {
     return Err("artifact row has an invalid id " + debug_quote(row.id))
   }
@@ -933,16 +934,6 @@ fn artifact_from_row(row : @db.ArtifactRow) -> Result[Artifact, String] {
     from: row.from,
     created_at: row.created_at,
   })
-}
-
-///|
-/// Open `<home>/console.db` for a file-facts operation, prefixing any open error with
-/// the caller's message.
-fn open_facts_db(home : String, what : String) -> Result[@db.ControlDb, String] {
-  match @db.open_control_db(home) {
-    Ok(value) => Ok(value)
-    Err(error) => Err(what + ": " + error)
-  }
 }
 
 // --- path constants and low-level file helpers ----------------------------------------
@@ -2171,12 +2162,7 @@ pub async fn materialize_sources(
   let files_dir = files_session_dir_path(home, session)
   let seed = seed_dir(home, session)
   let seed_sources = join_path(seed, files_sources_dir)
-  let db = match open_facts_db(home, "could not read sources metadata") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let existing_mode = match db.file_facts_mode(session) {
+  let existing_mode = match @repo.file_facts_mode(home, session) {
     Ok(value) => value
     Err(error) => return Err("could not read sources metadata: " + error)
   }
@@ -2231,7 +2217,7 @@ pub async fn materialize_sources(
       Ok(_) => ()
       Err(error) => return Err(error)
     }
-    match db.save_sources(session, "empty", []) {
+    match @repo.save_sources(home, session, "empty", []) {
       Ok(_) => Ok([])
       Err(error) => {
         if !files_existed {
@@ -2284,9 +2270,9 @@ pub async fn materialize_sources(
         return Err(error)
       }
     }
-    let rows : Array[@db.SourceRow] = []
+    let rows : Array[@repo.SourceRecord] = []
     for source in sources {
-      rows.push(@db.SourceRow::{
+      rows.push(@repo.SourceRecord::{
         id: source.id,
         session,
         kind: source.kind,
@@ -2301,7 +2287,7 @@ pub async fn materialize_sources(
         commit: None,
       })
     }
-    match db.save_sources(session, "files", rows) {
+    match @repo.save_sources(home, session, "files", rows) {
       Ok(_) => Ok(sources)
       Err(error) => {
         materialize_cleanup(
@@ -2351,15 +2337,9 @@ pub async fn rollback_materialized_sources(
   }
   let errors : Array[String] = []
   let files_dir = files_session_dir_path(home, session)
-  match open_facts_db(home, "could not remove sources metadata") {
-    Ok(db) => {
-      defer db.close()
-      match db.delete_sources(session) {
-        Ok(_) => ()
-        Err(error) => errors.push("could not remove sources metadata: " + error)
-      }
-    }
-    Err(error) => errors.push(error)
+  match @repo.delete_sources(home, session) {
+    Ok(_) => ()
+    Err(error) => errors.push("could not remove sources metadata: " + error)
   }
   if path_is_dir(files_dir) {
     let remaining = @fs.readdir(files_dir, sort=true) catch {
@@ -2404,18 +2384,13 @@ pub fn session_sources(
     Err(error) => return Err("invalid session id: " + error)
     Ok(_) => ()
   }
-  let db = match open_facts_db(home, "could not read sources metadata") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let rows = match db.list_sources(session) {
+  let rows = match @repo.list_sources(home, session) {
     Ok(value) => value
     Err(error) => return Err("could not read sources metadata: " + error)
   }
   let sources : Array[Source] = []
   for row in rows {
-    match source_from_row(row) {
+    match source_from_record(row) {
       Ok(source) => sources.push(source)
       Err(error) => return Err("could not read sources metadata: " + error)
     }
@@ -3237,18 +3212,13 @@ fn load_artifacts(
   home : String,
   session : String,
 ) -> Result[Array[Artifact], String] {
-  let db = match open_facts_db(home, "could not read artifact metadata") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let rows = match db.list_artifacts(session) {
+  let rows = match @repo.list_artifacts(home, session) {
     Ok(value) => value
     Err(error) => return Err("could not read artifact metadata: " + error)
   }
   let artifacts : Array[Artifact] = []
   for row in rows {
-    match artifact_from_row(row) {
+    match artifact_from_record(row) {
       Ok(artifact) => artifacts.push(artifact)
       Err(error) => return Err("could not read artifact metadata: " + error)
     }
@@ -3719,9 +3689,9 @@ pub async fn snapshot_outputs(
           return Err(error)
         }
       }
-      let rows : Array[@db.ArtifactRow] = []
+      let rows : Array[@repo.ArtifactRecord] = []
       for artifact in updated {
-        rows.push(@db.ArtifactRow::{
+        rows.push(@repo.ArtifactRecord::{
           id: artifact.id,
           session,
           title: artifact.title,
@@ -3732,28 +3702,14 @@ pub async fn snapshot_outputs(
           created_at: artifact.created_at,
         })
       }
-      let save_result = match
-        open_facts_db(home, "could not write artifact metadata") {
-        Ok(db) => {
-          defer db.close()
-          db.save_artifacts(session, rows)
-        }
-        Err(error) => Err(error)
-      }
-      match save_result {
+      match @repo.save_artifacts(home, session, rows) {
         Ok(_) => ()
         Err(error) => {
           for id in created_ids {
             remove_dir_best_effort(join_path(artifacts_root_dir, id))
           }
           prune_empty_files_dirs(home, session)
-          return Err(
-            if error.has_prefix("could not write artifact metadata") {
-              error
-            } else {
-              "could not write artifact metadata: " + error
-            },
-          )
+          return Err("could not write artifact metadata: " + error)
         }
       }
       for id in old_ids_to_delete {
@@ -3792,18 +3748,13 @@ pub fn artifact_info(
   if !is_valid_artifact_id(artifact_id) {
     return Ok(None)
   }
-  let db = match open_facts_db(home, "could not read artifact metadata") {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  defer db.close()
-  let row = match db.get_artifact(session, artifact_id) {
+  let row = match @repo.get_artifact(home, session, artifact_id) {
     Ok(value) => value
     Err(error) => return Err("could not read artifact metadata: " + error)
   }
   match row {
     Some(value) =>
-      match artifact_from_row(value) {
+      match artifact_from_record(value) {
         Ok(artifact) => Ok(Some(artifact))
         Err(error) => Err("could not read artifact metadata: " + error)
       }
@@ -4009,9 +3960,9 @@ pub async fn pin_artifact(
       return Err(error)
     }
   }
-  let rows : Array[@db.ArtifactRow] = []
+  let rows : Array[@repo.ArtifactRecord] = []
   for item in updated {
-    rows.push(@db.ArtifactRow::{
+    rows.push(@repo.ArtifactRecord::{
       id: item.id,
       session,
       title: item.title,
@@ -4022,26 +3973,12 @@ pub async fn pin_artifact(
       created_at: item.created_at,
     })
   }
-  let save_result = match
-    open_facts_db(home, "could not write artifact metadata") {
-    Ok(db) => {
-      defer db.close()
-      db.save_artifacts(session, rows)
-    }
-    Err(error) => Err(error)
-  }
-  match save_result {
+  match @repo.save_artifacts(home, session, rows) {
     Ok(_) => ()
     Err(error) => {
       remove_dir_best_effort(join_path(artifacts_root_dir, id))
       prune_empty_files_dirs(home, session)
-      return Err(
-        if error.has_prefix("could not write artifact metadata") {
-          error
-        } else {
-          "could not write artifact metadata: " + error
-        },
-      )
+      return Err("could not write artifact metadata: " + error)
     }
   }
   match previous {

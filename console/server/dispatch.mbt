@@ -251,6 +251,7 @@ async fn dispatch(
       let decoded_id = match route.kind {
         SessionDetail
         | SessionEvents
+        | SessionJournal
         | SessionMessages
         | SessionStop
         | ToolProposalDetail
@@ -281,6 +282,7 @@ async fn dispatch(
             handle_detail(state, decoded_id)
           }
         SessionEvents => handle_events(state, req, decoded_id)
+        SessionJournal => handle_session_journal(state, decoded_id)
         SessionMessages => handle_messages(state, req, who, decoded_id)
         SessionStop => handle_stop(state, who, decoded_id)
         Retention => handle_retention(state)

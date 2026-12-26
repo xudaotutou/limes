@@ -1,5 +1,5 @@
 import {
-  "limes/console/db",
+  "limes/console/repo",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
@@ -11,6 +11,7 @@ import {
 }
 
 import {
+  "limes/console/db",
   "moonbitlang/core/debug",
 } for "wbtest"
 

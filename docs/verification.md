@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1930 shell checks + 265 Rust tests + 791 MoonBit tests, all offline
+just check   # 1930 shell checks + 265 Rust tests + 806 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -30,12 +30,12 @@ below say what each suite covers, not how many lines it prints.
 **Totals on main (post-v0.21.2):** **1930** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 6 `ok` lines),
-**265** Rust tests, **791** MoonBit tests on main (wasm 116, js **111**, native **564**; console **502**
-= src 98, server 86, core 73, launcher 156, session 41, db 48), **111** UI js tests, **1,593**
+**265** Rust tests, **806** MoonBit tests on main (wasm 116, js **111**, native **579**; console **517**
+= src 98, server 88, core 73, launcher 156, session 41, db 48, repo 0, durable 13), **111** UI js tests, **1,593**
 wire assertions, **149** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
 136 pass + 13 Windows platform skips under Bun, CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
-image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
-release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
+image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
+(CI `packaging` + release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
 `/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills, the
 `limes-console-secrets` PVC and schema v6) and ADR 0037 (the managed toolhost's `/state`
 bind, `LIMES_TOOLHOST_STATE`, `User: 1000:1000`, `0700` state dir/owner, and no `tools/state`
@@ -179,7 +179,7 @@ before explicit start) and were not run in the local loop.
   reported, falls back to inbox offset 0), human delivery facts (`human.message`, no
   re-delivery when a verified checkpoint covers it), checkpoint digest verification and
   torn-tail detection.
-- **Storage layers (ADR 0037, Phase 1)**: `tests/journal_tests.sh` runs the real host
+- **Storage layers (ADR 0037)**: `tests/journal_tests.sh` runs the real host
   `--resume <task>` path (briefing + new task in the transcript, unknown operations stay
   unknown, no `should`/`recommend`/`safe to retry` words, `session.resumed` task fact, legacy
   `session.started` with the new task) and
@@ -187,17 +187,36 @@ before explicit start) and were not run in the local loop.
   `--resume` still exits non-zero). `console/core` blackbox tests cover the audit-sink port
   (in-memory capture, no-sink predictable failure/warning) and provider/MCP control built
   from core domain records (no `@db` rows). `console/server/audit_sink_wbtest.mbt` installs
-  the SQLite sink and asserts the `console_audit` rows, schema-v6 `detail`, nested-home
-  creation, idempotent reinstall and best-effort-vs-error failure behaviour; the append-only
-  UPDATE/DELETE trigger assertions remain in `console/db/db_wbtest.mbt`. `console/launcher` tests cover `SessionSpec.resume` → `--resume` in the socket
+  the repository-backed sink and asserts the `console_audit` rows, schema-v6 `detail`,
+  nested-home creation, idempotent reinstall and best-effort-vs-error failure behaviour; the
+  append-only UPDATE/DELETE trigger assertions remain in `console/db/db_wbtest.mbt`.
+  `console/launcher` tests cover `SessionSpec.resume` → `--resume` in the socket
   and legacy argv, the K8s Pod manifest refusing a resume spec, the socket continuation
   setting resume only for the person-triggered path, and the managed toolhost create body
   and local argv (state bind rw at `/state`, `LIMES_TOOLHOST_STATE=/state/idempotency.json`,
   launcher user, rootless Podman keep-id, no host port), durable-config reuse/replace, root
-  state-dir ownership and lazy start. `scripts/check-console-layers.sh` (in `just check`)
-  enforces the SQLite/core rules and prints the direct-`@db` baselines (**131** server /
-  **28** launcher; Phase 3 debt) without letting them grow. No test exercises an outbox or
-  reconciler: they do not exist (Phase 4).
+  state-dir ownership and lazy start. **Phase 2 durable read model:** `console/durable`
+  (`durable_wbtest.mbt`, 13 tests) covers SHA-256 vectors, a valid journal (events, kinds,
+  unknown starts, waits, chain facts), finished/task-finished resolution, missing journal
+  (`available:false`), torn/malformed tail warnings with earlier events readable, a modified
+  hash byte, legacy/future schema versions, checkpoint `verified`/`stale` (digest and ahead)/
+  behind/missing/invalid, never repairing bad shapes, the newest-N event bound with
+  summary/checkpoint over all, read-only non-mutation of journal/checkpoint/transcript/
+  directory, no recommendation wording in any state and traversal-safe ids.
+  `console/server/durable_facts_wbtest.mbt` (2 tests) covers the exact GET-only route
+  (`405 Allow: GET` for POST/PUT/DELETE/PATCH/HEAD), auth before 405/404, 400 traversal/
+  malformed ids, the same 404 as `/events`, 200 facts/unknown op/verified and stale
+  checkpoints, the six-key JSON shape, raw event spelling, no token/audit row/file writes,
+  trailing-slash/sibling 404 and no-policy words. **Phase 3 repository layer:** the `@db`
+  calls, row mapping and use-case transactions live in `console/repo`; `console/server` and
+  `console/launcher` call `@repo` (behavior covered by the existing registry/projects/
+  files/git/tool/MCP tests, with tests updated only where record types moved), and
+  `scripts/check-console-layers.sh` (in `just check`, 6 `ok` lines, 88 production files / 8
+  manifests) allows `@db`/`limes/console/db` only in `console/db` and `console/repo` (plus
+  server/launcher test-only manifest blocks), keeps core off both, and holds the
+  server/launcher direct-`@db` ceilings at **0/0** (was 131/28). No test exercises an outbox
+  or reconciler: they do not exist (Phase 4); the file store remains in `console/launcher`
+  (Phase 2 remainder).
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -483,15 +502,20 @@ before explicit start) and were not run in the local loop.
   `gateway/src/main.mbt` runs its tests on the native target: request/response shapes, routes,
   the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
-  `db`) cover the API, token authentication, session reader, launcher, the SQLite store,
-  the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
+  `db`, `repo`, `durable`) cover the API, token authentication, session reader, launcher, the
+  SQLite store, the repository layer (`repo` has no tests of its own; its behavior is covered
+  through server/launcher and db tests), the durable read model (`durable`), the P2 host
+  bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 791** = wasm 116 + js **111** + native **564** (console **502** =
-  src 98, server 86, core 73, launcher 156, session 41, db 48; gateway 54; forge 8). ADR 0037
-  adds server +3 (`audit_sink_wbtest.mbt`) and launcher +2 (resume argv / K8s refusal; toolhost
-  state assertions extend existing tests), Rust host +2 (`journal.rs`), and shell +12 (6
-  `journal_tests.sh` + 6 layer-gate `ok` lines). ADR 0035
+  **MoonBit totals on main: 806** = wasm 116 + js **111** + native **579** (console **517** =
+  src 98, server 88, core 73, launcher 156, session 41, db 48, repo 0, durable 13; gateway 54;
+  forge 8). ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
+  (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
+  (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
+  closure on 2026-12-27 adds `console/durable` +13, `console/server` +2
+  (`durable_facts_wbtest.mbt`), and no shell count change (1930; same 6 layer-gate `ok`
+  lines). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -534,11 +558,15 @@ before explicit start) and were not run in the local loop.
   (`LIMES_PERSON_LABEL`), owner attribution with every session visible to the token holder,
   quotas on the person, retention report/prune and the 25-action audit trail; the ADR 0035
   registry APIs (providers, MCP servers, write-only secrets, skills, toolhost) and DB v5
-  tests; ADR 0037 storage layers: the audit-sink port and SQLite sink rows/detail,
+  tests; ADR 0037 storage layers: the audit-sink port and repository-backed sink rows/detail,
   core-owned provider/MCP/active-tool records, `SessionSpec.resume`/continuation argv and
-  the K8s resume refusal, managed-toolhost durable state bind/env/user/keep-id/reuse, and
-  `scripts/check-console-layers.sh` (only `console/db` imports SQLite/names `@db`; core
-  off `console/db`; server/launcher `@db` baselines **131**/**28** printed and ratcheted);
+  the K8s resume refusal, managed-toolhost durable state bind/env/user/keep-id/reuse,
+  `console/repo` persistence (covered through server/launcher/db), `console/durable` facts
+  (hash chain, checkpoint states, bound/summary, read-only) and the GET-only
+  `GET /api/sessions/{id}/journal` route (401/405/400/404/200, `available:false`, no audit,
+  no writes), and `scripts/check-console-layers.sh` (only `console/db` imports SQLite; `@db`
+  confined to `console/db` and `console/repo`; core and durable off both; server/launcher
+  `@db` **0/0**; 6 `ok` lines, 88 production files / 8 manifests);
   with fake runtimes/Engine exchange, the
   launcher's argv, labels, rollback and stop, the gateway-only local audit mount and refusal
   rules, the root-console ownership spec (root-only assertions skip when not root), the
@@ -842,7 +870,8 @@ the current source was exercised through the real console and gateway:
   are in [gateway/README.md](../gateway/README.md).
 ## What is not run locally
 - **Docker/CI-only, not run in the local loop:** `just console-container-test`
-  (`tests/console_container_tests.sh`; CI sets `CONSOLE_CONTAINER_TESTS_REQUIRE=1`; covers
+  (`tests/console_container_tests.sh`; **817** container assertions in CI, not part of `just check`; CI sets
+  `CONSOLE_CONTAINER_TESTS_REQUIRE=1`; covers
   ADR 0031 files, P2 `host_bridge` and ADR 0035's no-`provider.key`/secrets/registries/managed
   toolhost/skills checks), the builder/toolhost image checks and `limes:dev`/console-image
   smokes (CI `packaging`; release `verify`/`publish` also build and smoke the published

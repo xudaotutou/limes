@@ -9,36 +9,17 @@
 // --- audit sink composition ---------------------------------------------------------------
 //
 // `console/core/audit.mbt` owns the audit vocabulary, entry shape and best-effort policy but
-// no longer imports the SQLite adapter. The server is the composition root: it installs a
-// sink that writes the same append-only `console_audit` rows through `console/db` and names
-// `<home>/console.db` in failure warnings. Every `@core.record`/`@core.append` call site is
-// unchanged.
+// no longer imports the SQLite adapter. The server is the composition root: it installs the
+// repository-backed sink (`console/repo/audit.mbt` writes the same append-only
+// `console_audit` rows and names `<home>/console.db` in failure warnings). Every
+// `@core.record`/`@core.append` call site is unchanged.
 
 ///|
-/// The SQLite-backed audit sink: one `append_audit` transaction per row (detail included),
-/// with the store path used only for the best-effort warning text.
-fn db_audit_sink() -> @core.ConsoleAuditSink {
-  @core.ConsoleAuditSink::{
-    append: fn(home, entry, detail) {
-      @db.append_audit(
-        home,
-        entry.ts.reinterpret_as_int64(),
-        entry.user,
-        entry.action,
-        entry.session,
-        entry.ok,
-        detail~,
-      )
-    },
-    store_path: fn(home) { @db.control_db_path(home) },
-  }
-}
-
-///|
-/// Install the SQLite audit sink. Called by `build_state` before any request can record an
-/// action; idempotent (installing again replaces the sink with the same functions).
+/// Install the repository-backed audit sink (one `append_audit` transaction per row, detail
+/// included). Called by `build_state` before any request can record an action; idempotent
+/// (installing again replaces the sink with the same functions).
 fn install_db_audit_sink() -> Unit {
-  @core.install_audit_sink(db_audit_sink())
+  @core.install_audit_sink(@repo.audit_sink())
 }
 
 ///|
@@ -137,7 +118,7 @@ fn handle_audit(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let page = match @db.list_audit_events(state.config.home, limit, before) {
+  let page = match @repo.list_audit_events(state.config.home, limit, before) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }

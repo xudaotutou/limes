@@ -45,7 +45,7 @@ fn launch_records(state : ServerState) -> Map[String, @launcher.LaunchRecord] {
     Err(error) => {
       eprintln(
         "limes-console: warning: could not read the launch record (" +
-        @db.control_db_path(state.config.home) +
+        @repo.control_db_path(state.config.home) +
         "); treating every session as unowned: " +
         error,
       )

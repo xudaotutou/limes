@@ -432,7 +432,7 @@ priv enum CreateSourceMode {
   SourceNone
   SourceUploads(Array[@launcher.SourceRequest])
   SourceGit(String, String?)
-  SourceProject(@db.ProjectRow)
+  SourceProject(@repo.ProjectRecord)
 }
 
 ///|
@@ -918,7 +918,7 @@ async fn handle_create(
   }
   match provider {
     Some(name) =>
-      match @db.get_provider(state.config.home, name) {
+      match @repo.get_provider(state.config.home, name) {
         Ok(Some(row)) =>
           if !row.enabled {
             @core.record(
@@ -1097,7 +1097,7 @@ async fn handle_create(
     Some(id) => id
     None => ""
   }
-  match @db.set_session_provider(home, session_id_for_override, provider) {
+  match @repo.set_session_provider(home, session_id_for_override, provider) {
     Ok(_) => ()
     Err(error) => {
       // The seed is materialized but the session never starts: undo it like a launch failure.
@@ -1236,7 +1236,7 @@ async fn handle_create(
       // A pre-launch override belongs to a session that never started; remove it again.
       match provider {
         Some(_) => {
-          let _ = @db.set_session_provider(home, session_id, None)
+          let _ = @repo.set_session_provider(home, session_id, None)
           @core.record(
             home,
             identity.user,
@@ -1314,7 +1314,7 @@ async fn handle_delete(
           "session " +
           rust_quote(id) +
           " was not started by this console, so it cannot be stopped here: only sessions with a launch record in " +
-          @db.control_db_path(state.config.home) +
+          @repo.control_db_path(state.config.home) +
           " are ours to remove",
         ),
       )
@@ -1349,7 +1349,7 @@ async fn handle_delete(
         "limes-console: warning: session " +
         rust_quote(id) +
         " was stopped but its stop marker could not be recorded in " +
-        @db.control_db_path(state.config.home) +
+        @repo.control_db_path(state.config.home) +
         ": " +
         error,
       )
@@ -1751,7 +1751,7 @@ async fn handle_stop(
             "session " +
             rust_quote(id) +
             " has no launch record in " +
-            @db.control_db_path(state.config.home) +
+            @repo.control_db_path(state.config.home) +
             ", so the socket launcher does not know its agent container; soft stop only works for sessions this console started. Use DELETE /api/sessions/" +
             id +
             " to stop the session itself.",

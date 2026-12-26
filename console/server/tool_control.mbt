@@ -17,7 +17,7 @@
 /// action appends `control_events` only (the console audit actions stay as they are). The
 /// operator's action is a capability/safety grant or deny, never a judgment on the
 /// abstraction. File writes stay in `console/launcher/tools.mbt`; DB rows go through
-/// `console/db`.
+/// `console/repo`.
 
 // --- shared helpers ---------------------------------------------------------------------
 
@@ -64,7 +64,7 @@ fn tool_record_event(
   detail_json : String,
   ts : Int64,
 ) -> Result[Unit, String] {
-  @db.append_control_event(
+  @repo.append_control_event(
     home, actor, action, tool_id, session_id, detail_json, ts,
   )
 }
@@ -114,9 +114,9 @@ fn parse_requested_permissions(text : String) -> @json.Json {
 /// running, or an external `LIMES_TOOLHOST_URL` override).
 fn tool_view(
   state : ServerState,
-  tool : @db.ToolRow,
+  tool : @repo.ToolRecord,
 ) -> Result[@json.Json, String] {
-  let build = match @db.get_tool_build(state.config.home, tool.id) {
+  let build = match @repo.get_tool_build(state.config.home, tool.id) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -222,7 +222,7 @@ async fn read_optional_json_object(
 fn handle_tool_proposals_list(
   state : ServerState,
 ) -> Result[ApiReply, ApiError] {
-  let tools = match @db.list_tools(state.config.home) {
+  let tools = match @repo.list_tools(state.config.home) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
@@ -242,7 +242,7 @@ fn handle_tool_proposal_get(
   state : ServerState,
   id : String,
 ) -> Result[ApiReply, ApiError] {
-  let tool = match @db.get_tool(state.config.home, id) {
+  let tool = match @repo.get_tool(state.config.home, id) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
@@ -299,7 +299,7 @@ async fn handle_tool_proposal_grant(
     None => ()
   }
   let home = state.config.home
-  let tool = match @db.get_tool(home, id) {
+  let tool = match @repo.get_tool(home, id) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
@@ -352,7 +352,7 @@ async fn handle_tool_proposal_grant(
   }
   let now = @launcher.now_seconds()
   let grant_id = @launcher.random_id(@launcher.capability_grant_id_prefix)
-  let activated = @db.activate_tool(
+  let activated = @repo.activate_tool(
     home,
     id,
     grant_id,
@@ -407,7 +407,7 @@ async fn handle_tool_proposal_grant(
       return Err(api_error(500, "could not record the control event: " + error))
   }
   refresh_mcp_registry(state)
-  let updated = match @db.get_tool(home, id) {
+  let updated = match @repo.get_tool(home, id) {
     Ok(Some(value)) => value
     Ok(None) => return Err(api_error(500, "the granted tool disappeared"))
     Err(error) => return Err(api_error(500, error))
@@ -449,7 +449,7 @@ async fn handle_tool_proposal_reject(
     None => ()
   }
   let home = state.config.home
-  let tool = match @db.get_tool(home, id) {
+  let tool = match @repo.get_tool(home, id) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
@@ -470,7 +470,7 @@ async fn handle_tool_proposal_reject(
     )
   }
   let now = @launcher.now_seconds()
-  match @db.reject_tool(home, id, now) {
+  match @repo.reject_tool(home, id, now) {
     Ok(_) => ()
     Err(error) => return Err(api_error(500, error))
   }
@@ -494,7 +494,7 @@ async fn handle_tool_proposal_reject(
       return Err(api_error(500, "could not record the control event: " + error))
   }
   refresh_mcp_registry(state)
-  let updated = match @db.get_tool(home, id) {
+  let updated = match @repo.get_tool(home, id) {
     Ok(Some(value)) => value
     Ok(None) => return Err(api_error(500, "the rejected tool disappeared"))
     Err(error) => return Err(api_error(500, error))
@@ -521,7 +521,7 @@ async fn handle_tool_proposal_revoke(
     Err(error) => return Err(error)
   }
   let home = state.config.home
-  let tool = match @db.get_tool(home, id) {
+  let tool = match @repo.get_tool(home, id) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
   }
@@ -547,7 +547,7 @@ async fn handle_tool_proposal_revoke(
       return Err(api_error(500, "could not remove the active tool: " + error))
   }
   let now = @launcher.now_seconds()
-  match @db.revoke_tool(home, id, now) {
+  match @repo.revoke_tool(home, id, now) {
     Ok(_) => ()
     Err(error) => return Err(api_error(500, error))
   }
@@ -566,7 +566,7 @@ async fn handle_tool_proposal_revoke(
       return Err(api_error(500, "could not record the control event: " + error))
   }
   refresh_mcp_registry(state)
-  let updated = match @db.get_tool(home, id) {
+  let updated = match @repo.get_tool(home, id) {
     Ok(Some(value)) => value
     Ok(None) => return Err(api_error(500, "the revoked tool disappeared"))
     Err(error) => return Err(api_error(500, error))
@@ -742,7 +742,7 @@ async fn propose_and_activate(
   }
   let name = artifact.manifest.name
   // Collision and quota facts are checked before any file/DB write.
-  let live = match @db.find_live_tool_by_name(home, name) {
+  let live = match @repo.find_live_tool_by_name(home, name) {
     Ok(value) => value
     Err(error) => return deny("could not check existing tools: " + error)
   }
@@ -758,7 +758,7 @@ async fn propose_and_activate(
     None => ()
   }
   let same_version = match
-    @db.find_tool_by_name_version(home, name, artifact.manifest.version) {
+    @repo.find_tool_by_name_version(home, name, artifact.manifest.version) {
     Ok(value) => value
     Err(error) => return deny("could not check existing tools: " + error)
   }
@@ -773,7 +773,7 @@ async fn propose_and_activate(
       )
     None => ()
   }
-  let live_count = match @db.count_live_tools(home) {
+  let live_count = match @repo.count_live_tools(home) {
     Ok(value) => value
     Err(error) => return deny("could not count live tools: " + error)
   }
@@ -785,7 +785,7 @@ async fn propose_and_activate(
     )
   }
   if !artifact.permissions_empty {
-    let pending_count = match @db.count_pending_tools(home) {
+    let pending_count = match @repo.count_pending_tools(home) {
       Ok(value) => value
       Err(error) => return deny("could not count pending tools: " + error)
     }
@@ -799,7 +799,7 @@ async fn propose_and_activate(
   }
   let tool_id = @launcher.random_id(@launcher.tool_id_prefix)
   let build_id = @launcher.random_id(@launcher.tool_build_id_prefix)
-  let tool : @db.ToolRow = {
+  let tool : @repo.ToolRecord = {
     id: tool_id,
     name,
     version: artifact.manifest.version,
@@ -824,7 +824,7 @@ async fn propose_and_activate(
     "entry": @json.Json::string(artifact.manifest.entry),
     "permissions_empty": @json.Json::boolean(artifact.permissions_empty),
   })
-  let build : @db.ToolBuildRow = {
+  let build : @repo.ToolBuildRecord = {
     id: build_id,
     tool_id,
     session_id: Some(session),
@@ -840,7 +840,7 @@ async fn propose_and_activate(
     Ok(_) => ()
     Err(error) => return deny("could not store the tool candidate: " + error)
   }
-  match @db.insert_tool_proposal(home, tool, build) {
+  match @repo.insert_tool_proposal(home, tool, build) {
     Ok(_) => ()
     Err(error) => {
       let _ = @launcher.remove_tool_candidate(home, tool_id)
@@ -866,7 +866,7 @@ async fn propose_and_activate(
     ) {
     Ok(_) => ()
     Err(error) => {
-      let _ = @db.reject_tool(home, tool_id, now)
+      let _ = @repo.reject_tool(home, tool_id, now)
       let _ = @launcher.remove_tool_candidate(home, tool_id)
       return Err("could not record the proposal: " + error)
     }
@@ -884,7 +884,7 @@ async fn propose_and_activate(
       @launcher.materialize_active_tool(home, artifact.manifest.name, artifact) {
       Ok(_) => ()
       Err(error) => {
-        let _ = @db.reject_tool(home, tool_id, now)
+        let _ = @repo.reject_tool(home, tool_id, now)
         let _ = @launcher.remove_tool_candidate(home, tool_id)
         tool_record_event_best_effort(
           home,
@@ -903,7 +903,7 @@ async fn propose_and_activate(
       }
     }
     let grant_id = @launcher.random_id(@launcher.capability_grant_id_prefix)
-    let activated = @db.activate_tool(
+    let activated = @repo.activate_tool(
       home,
       tool_id,
       grant_id,
@@ -917,7 +917,7 @@ async fn propose_and_activate(
       Ok(_) => ()
       Err(error) => {
         let _ = @launcher.remove_active_tool(home, artifact.manifest.name)
-        let _ = @db.reject_tool(home, tool_id, now)
+        let _ = @repo.reject_tool(home, tool_id, now)
         let _ = @launcher.remove_tool_candidate(home, tool_id)
         tool_record_event_best_effort(
           home,

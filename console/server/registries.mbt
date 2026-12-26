@@ -5,7 +5,7 @@
 /// All endpoints live under `/api/`, use the single person bearer token (auth, 404/405 and
 /// the exact-path router live in `dispatch.mbt`/`routes.mbt`), and never render a secret
 /// value. Secret values are written only through `console/launcher/secrets.mbt`; this file
-/// computes metadata (id, kind, label, SHA-256 fingerprint) and stores it via `console/db`.
+/// computes metadata (id, kind, label, SHA-256 fingerprint) and stores it via `console/repo`.
 /// Provider/MCP credential changes are audited as part of their own create/update actions;
 /// standalone secrets are audited as `secret_set`/`secret_delete`.
 ///
@@ -338,7 +338,7 @@ fn registry_fresh_secret_id(home : String) -> Result[String, String] {
   let mut attempt = 0
   while attempt < 8 {
     let id = @launcher.random_id("sec_")
-    match @db.get_secret(home, id) {
+    match @repo.get_secret(home, id) {
       Ok(None) => return Ok(id)
       Ok(Some(_)) => ()
       Err(error) => return Err(error)
@@ -363,7 +363,7 @@ async fn registry_resolve_credential(
     CredentialInput::Keep => Ok({ ref: old_ref, created_id: None, })
     CredentialInput::Clear => Ok({ ref: None, created_id: None, })
     CredentialInput::Reference(id) =>
-      match @db.get_secret(home, id) {
+      match @repo.get_secret(home, id) {
         Ok(Some(_)) => Ok({ ref: Some(id), created_id: None, })
         Ok(None) => Err(api_error(400, "no secret with id " + rust_quote(id)))
         Err(error) =>
@@ -400,7 +400,7 @@ async fn registry_resolve_credential(
           return Err(api_error(500, "could not store the secret: " + error))
         }
       }
-      let row : @db.SecretRow = {
+      let row : @repo.SecretRecord = {
         id,
         kind,
         label,
@@ -408,7 +408,7 @@ async fn registry_resolve_credential(
         created_at: now,
         updated_at: now,
       }
-      match @db.upsert_secret(home, row) {
+      match @repo.upsert_secret(home, row) {
         Ok(_) => {
           // Inline credentials are a person write too: record secret_set so every secret
           // (standalone or created by a provider/MCP credential) has a matching audit row.
@@ -456,11 +456,11 @@ async fn registry_cleanup_created_secret(
   match created_id {
     None => ()
     Some(id) => {
-      let detail = match @db.get_secret(state.config.home, id) {
+      let detail = match @repo.get_secret(state.config.home, id) {
         Ok(Some(row)) => audit_detail_secret(row.id, row.kind, row.label)
         _ => audit_detail_secret_id(id)
       }
-      match @db.delete_secret(state.config.home, id) {
+      match @repo.delete_secret(state.config.home, id) {
         Ok(true) => {
           match @launcher.secret_delete(state.config.secrets_dir, id) {
             Ok(_) => ()
@@ -515,7 +515,7 @@ fn credential_health(secrets_dir : String, ref : String?) -> String {
 }
 
 ///|
-fn provider_json(secrets_dir : String, row : @db.ProviderRow) -> @json.Json {
+fn provider_json(secrets_dir : String, row : @repo.ProviderEntry) -> @json.Json {
   let has_credential = match row.credential_ref {
     Some(_) => true
     None => false
@@ -549,7 +549,7 @@ fn server_name_list_json(sessions : Array[String]) -> @json.Json {
 ///|
 fn mcp_server_json(
   secrets_dir : String,
-  row : @db.McpServerRow,
+  row : @repo.McpServerEntry,
   allowlist : Array[String],
 ) -> Result[@json.Json, String] {
   let tools_value = @json.parse(row.tools_json) catch {
@@ -601,7 +601,7 @@ fn mcp_server_json(
 }
 
 ///|
-fn skill_json(row : @db.SkillRow) -> @json.Json {
+fn skill_json(row : @repo.SkillRecord) -> @json.Json {
   Json::object({
     "name": Json::string(row.name),
     "description": Json::string(row.description),
@@ -617,7 +617,7 @@ fn skill_json(row : @db.SkillRow) -> @json.Json {
 }
 
 ///|
-fn secret_json(secrets_dir : String, row : @db.SecretRow) -> @json.Json {
+fn secret_json(secrets_dir : String, row : @repo.SecretRecord) -> @json.Json {
   let health = @core.secret_health(secrets_dir, row.id)
   Json::object({
     "id": Json::string(row.id),
@@ -632,7 +632,7 @@ fn secret_json(secrets_dir : String, row : @db.SecretRow) -> @json.Json {
 }
 
 ///|
-fn toolhost_json(row : @db.ToolhostRow) -> @json.Json {
+fn toolhost_json(row : @repo.ToolhostRecord) -> @json.Json {
   Json::object({
     "mode": Json::string(row.mode),
     "url": Json::string(row.url),
@@ -653,7 +653,7 @@ async fn handle_providers_list(
   who : @core.Identity,
 ) -> Result[Unit, ApiError] {
   let _ = who
-  let rows = match @db.list_providers(state.config.home) {
+  let rows = match @repo.list_providers(state.config.home) {
     Ok(value) => value
     Err(error) =>
       return Err(api_error(500, "could not read providers: " + error))
@@ -840,7 +840,7 @@ async fn handle_provider_create(
     )
   }
   let home = state.config.home
-  let existing = match @db.list_providers(home) {
+  let existing = match @repo.list_providers(home) {
     Ok(rows) => rows
     Err(error) =>
       return Err(api_error(500, "could not read providers: " + error))
@@ -903,7 +903,7 @@ async fn handle_provider_create(
     Some(tags) => server_name_list_json(tags).stringify()
     None => "[]"
   }
-  let row : @db.ProviderRow = {
+  let row : @repo.ProviderEntry = {
     name,
     base_url,
     style,
@@ -915,7 +915,7 @@ async fn handle_provider_create(
     created_at: now,
     updated_at: now,
   }
-  let saved = match @db.upsert_provider(home, row) {
+  let saved = match @repo.upsert_provider(home, row) {
     Ok(value) => value
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
@@ -930,7 +930,7 @@ async fn handle_provider_create(
       return Err(api_error(500, "could not create the provider: " + error))
     }
   }
-  match @db.ensure_default_provider(home, now) {
+  match @repo.ensure_default_provider(home, now) {
     Ok(_) => ()
     Err(error) =>
       eprintln(
@@ -938,7 +938,7 @@ async fn handle_provider_create(
         error,
       )
   }
-  let final_row = match @db.get_provider(home, name) {
+  let final_row = match @repo.get_provider(home, name) {
     Ok(Some(value)) => value
     _ => saved
   }
@@ -981,7 +981,7 @@ async fn handle_provider_update(
     )
   }
   let home = state.config.home
-  let existing = match @db.get_provider(home, name) {
+  let existing = match @repo.get_provider(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
       @core.record(
@@ -1067,7 +1067,7 @@ async fn handle_provider_update(
   } else {
     existing.anthropic_version
   }
-  let row : @db.ProviderRow = {
+  let row : @repo.ProviderEntry = {
     name,
     base_url,
     style,
@@ -1079,7 +1079,7 @@ async fn handle_provider_update(
     created_at: existing.created_at,
     updated_at: now,
   }
-  match @db.upsert_provider(home, row) {
+  match @repo.upsert_provider(home, row) {
     Ok(_) => ()
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
@@ -1098,7 +1098,7 @@ async fn handle_provider_update(
     // A disabled provider is not selectable; clear stale per-session overrides so GET and
     // the lease control agree (the session follows the default) instead of keeping a row
     // that reports a provider the gateway will ignore.
-    match @db.clear_provider_sessions_for(home, name) {
+    match @repo.clear_provider_sessions_for(home, name) {
       Ok(_) => ()
       Err(error) => {
         @core.record(
@@ -1118,7 +1118,7 @@ async fn handle_provider_update(
       }
     }
   }
-  match @db.ensure_default_provider(home, now) {
+  match @repo.ensure_default_provider(home, now) {
     Ok(_) => ()
     Err(error) =>
       eprintln(
@@ -1126,7 +1126,7 @@ async fn handle_provider_update(
         error,
       )
   }
-  let final_row = match @db.get_provider(home, name) {
+  let final_row = match @repo.get_provider(home, name) {
     Ok(Some(value)) => value
     Ok(None) =>
       return Err(
@@ -1179,7 +1179,7 @@ async fn handle_provider_delete(
   }
   let home = state.config.home
   let now = @launcher.now_seconds()
-  match @db.delete_provider(home, name, now) {
+  match @repo.delete_provider(home, name, now) {
     Ok(true) => {
       let _ = reload_provider_control(state)
       @core.record(
@@ -1228,7 +1228,7 @@ async fn handle_provider_default(
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
   let now = @launcher.now_seconds()
-  match @db.set_default_provider(home, name, now) {
+  match @repo.set_default_provider(home, name, now) {
     Ok(_) => {
       let _ = reload_provider_control(state)
       @core.record(
@@ -1280,13 +1280,13 @@ async fn handle_session_provider(
     Err(error) => return Err(api_error(400, error.message()))
   }
   if req.meth is @http.Get {
-    match @db.get_session_provider(state.config.home, session_id) {
+    match @repo.get_session_provider(state.config.home, session_id) {
       Ok(provider) => {
         // A stored override naming a disabled or vanished provider is not effective: the
         // lease control drops it and follows the default, so report that same answer.
         let effective : String? = match provider {
           Some(name) =>
-            match @db.get_provider(state.config.home, name) {
+            match @repo.get_provider(state.config.home, name) {
               Ok(Some(row)) => if row.enabled { Some(name) } else { None }
               Ok(None) => None
               Err(error) =>
@@ -1336,7 +1336,7 @@ async fn handle_session_provider(
   }
   match provider {
     Some(name) =>
-      match @db.get_provider(home, name) {
+      match @repo.get_provider(home, name) {
         Ok(Some(row)) =>
           if !row.enabled {
             @core.record(
@@ -1376,7 +1376,7 @@ async fn handle_session_provider(
       }
     None => ()
   }
-  match @db.set_session_provider(home, session_id, provider) {
+  match @repo.set_session_provider(home, session_id, provider) {
     Ok(_) => {
       let _ = reload_provider_control(state)
       @core.record(
@@ -1484,7 +1484,7 @@ fn registry_check_artifact_conflict(
         None => return Ok(())
       }
   }
-  let rows = match @db.list_mcp_servers(state.config.home) {
+  let rows = match @repo.list_mcp_servers(state.config.home) {
     Ok(value) => value
     Err(error) =>
       return Err(api_error(500, "could not read MCP servers: " + error))
@@ -1695,14 +1695,14 @@ async fn handle_mcp_servers_list(
 ) -> Result[Unit, ApiError] {
   let _ = who
   let home = state.config.home
-  let rows = match @db.list_mcp_servers(home) {
+  let rows = match @repo.list_mcp_servers(home) {
     Ok(value) => value
     Err(error) =>
       return Err(api_error(500, "could not read MCP servers: " + error))
   }
   let items : Array[@json.Json] = []
   for row in rows {
-    let allowlist = match @db.list_mcp_server_allowlist(home, row.name) {
+    let allowlist = match @repo.list_mcp_server_allowlist(home, row.name) {
       Ok(value) => value
       Err(error) =>
         return Err(
@@ -1753,7 +1753,7 @@ async fn handle_mcp_server_create(
     Err(error) => return Err(error)
   }
   let home = state.config.home
-  match @db.get_mcp_server(home, name) {
+  match @repo.get_mcp_server(home, name) {
     Ok(Some(_)) => {
       @core.record(
         home,
@@ -1811,7 +1811,7 @@ async fn handle_mcp_server_create(
       return Err(error)
     }
   }
-  let row : @db.McpServerRow = {
+  let row : @repo.McpServerEntry = {
     name,
     url,
     auth_header,
@@ -1837,7 +1837,7 @@ async fn handle_mcp_server_create(
     }
     Ok(_) => ()
   }
-  match @db.upsert_mcp_server(home, row) {
+  match @repo.upsert_mcp_server(home, row) {
     Ok(_) => ()
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
@@ -1853,10 +1853,10 @@ async fn handle_mcp_server_create(
     }
   }
   if sessions.length() > 0 {
-    match @db.set_mcp_server_allowlist(home, name, Some(sessions)) {
+    match @repo.set_mcp_server_allowlist(home, name, Some(sessions)) {
       Ok(_) => ()
       Err(error) => {
-        let _ = @db.delete_mcp_server(home, name)
+        let _ = @repo.delete_mcp_server(home, name)
         registry_cleanup_created_secret(state, resolved.created_id)
         @core.record(
           home,
@@ -1873,7 +1873,7 @@ async fn handle_mcp_server_create(
     }
   }
   refresh_mcp_registry(state)
-  let saved = match @db.get_mcp_server(home, name) {
+  let saved = match @repo.get_mcp_server(home, name) {
     Ok(Some(value)) => value
     Ok(None) =>
       return Err(
@@ -1882,7 +1882,7 @@ async fn handle_mcp_server_create(
     Err(error) =>
       return Err(api_error(500, "could not read MCP server: " + error))
   }
-  let allowlist = match @db.list_mcp_server_allowlist(home, name) {
+  let allowlist = match @repo.list_mcp_server_allowlist(home, name) {
     Ok(value) => value
     Err(error) =>
       return Err(
@@ -1914,7 +1914,7 @@ async fn handle_mcp_server_update(
   name : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  let existing = match @db.get_mcp_server(home, name) {
+  let existing = match @repo.get_mcp_server(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
       @core.record(
@@ -1934,7 +1934,7 @@ async fn handle_mcp_server_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let existing_allowlist = match @db.list_mcp_server_allowlist(home, name) {
+  let existing_allowlist = match @repo.list_mcp_server_allowlist(home, name) {
     Ok(value) => value
     Err(error) =>
       return Err(
@@ -2014,7 +2014,7 @@ async fn handle_mcp_server_update(
     Some(value) => value
     None => existing.enabled
   }
-  let row : @db.McpServerRow = {
+  let row : @repo.McpServerEntry = {
     name,
     url,
     auth_header,
@@ -2040,7 +2040,7 @@ async fn handle_mcp_server_update(
     }
     Ok(_) => ()
   }
-  match @db.upsert_mcp_server(home, row) {
+  match @repo.upsert_mcp_server(home, row) {
     Ok(_) => ()
     Err(error) => {
       registry_cleanup_created_secret(state, resolved.created_id)
@@ -2061,12 +2061,12 @@ async fn handle_mcp_server_update(
     } else {
       Some(sessions)
     }
-    match @db.set_mcp_server_allowlist(home, name, value) {
+    match @repo.set_mcp_server_allowlist(home, name, value) {
       Ok(_) => ()
       Err(error) => {
         // Keep the previous row (and credential ref) when the allowlist cannot be stored;
         // a new inline secret created for this update is removed as well.
-        let _ = @db.upsert_mcp_server(home, existing)
+        let _ = @repo.upsert_mcp_server(home, existing)
         registry_cleanup_created_secret(state, resolved.created_id)
         @core.record(
           home,
@@ -2083,7 +2083,7 @@ async fn handle_mcp_server_update(
     }
   }
   refresh_mcp_registry(state)
-  let saved = match @db.get_mcp_server(home, name) {
+  let saved = match @repo.get_mcp_server(home, name) {
     Ok(Some(value)) => value
     Ok(None) =>
       return Err(
@@ -2092,7 +2092,7 @@ async fn handle_mcp_server_update(
     Err(error) =>
       return Err(api_error(500, "could not read MCP server: " + error))
   }
-  let allowlist = match @db.list_mcp_server_allowlist(home, name) {
+  let allowlist = match @repo.list_mcp_server_allowlist(home, name) {
     Ok(value) => value
     Err(error) =>
       return Err(
@@ -2124,7 +2124,7 @@ async fn handle_mcp_server_delete(
   name : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  match @db.delete_mcp_server(home, name) {
+  match @repo.delete_mcp_server(home, name) {
     Ok(true) => {
       refresh_mcp_registry(state)
       @core.record(
@@ -2173,7 +2173,7 @@ async fn handle_secrets_list(
   who : @core.Identity,
 ) -> Result[Unit, ApiError] {
   let _ = who
-  let rows = match @db.list_secrets(state.config.home) {
+  let rows = match @repo.list_secrets(state.config.home) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, "could not read secrets: " + error))
   }
@@ -2254,7 +2254,7 @@ async fn handle_secret_create(
       return Err(api_error(500, "could not store the secret: " + error))
     }
   }
-  let row : @db.SecretRow = {
+  let row : @repo.SecretRecord = {
     id,
     kind,
     label,
@@ -2262,7 +2262,7 @@ async fn handle_secret_create(
     created_at: now,
     updated_at: now,
   }
-  match @db.upsert_secret(home, row) {
+  match @repo.upsert_secret(home, row) {
     Ok(saved) => {
       @core.record(
         home,
@@ -2322,7 +2322,7 @@ async fn handle_secret_delete(
     )
     return Err(api_error(404, "no secret with id " + rust_quote(id)))
   }
-  let existing = match @db.get_secret(home, id) {
+  let existing = match @repo.get_secret(home, id) {
     Ok(Some(row)) => row
     Ok(None) => {
       @core.record(
@@ -2348,7 +2348,7 @@ async fn handle_secret_delete(
     }
   }
   let detail = audit_detail_secret(existing.id, existing.kind, existing.label)
-  let refs = match @db.secret_references(home, id) {
+  let refs = match @repo.secret_references(home, id) {
     Ok(value) => value
     Err(error) => {
       @core.record(
@@ -2375,7 +2375,7 @@ async fn handle_secret_delete(
       ),
     )
   }
-  match @db.delete_secret(home, id) {
+  match @repo.delete_secret(home, id) {
     Ok(true) => {
       match @launcher.secret_delete(state.config.secrets_dir, id) {
         Ok(_) => ()
@@ -2437,7 +2437,7 @@ async fn handle_skills_list(
   who : @core.Identity,
 ) -> Result[Unit, ApiError] {
   let _ = who
-  let rows = match @db.list_skills(state.config.home) {
+  let rows = match @repo.list_skills(state.config.home) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, "could not read skills: " + error))
   }
@@ -2516,7 +2516,7 @@ async fn handle_skills_import(
     if commit.length() == 0 {
       commit = result.commit
     }
-    match @db.get_skill(home, result.name) {
+    match @repo.get_skill(home, result.name) {
       Ok(Some(row)) => imported_json.push(skill_json(row))
       Ok(None) =>
         return Err(
@@ -2528,7 +2528,7 @@ async fn handle_skills_import(
       Err(error) => return Err(api_error(500, "could not read skill: " + error))
     }
   }
-  let rows = match @db.list_skills(home) {
+  let rows = match @repo.list_skills(home) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, "could not read skills: " + error))
   }
@@ -2575,7 +2575,7 @@ async fn handle_skill_update(
       return Err(api_error(400, "skill update \"enabled\" is required"))
     Err(error) => return Err(registry_error_text(error))
   }
-  match @db.get_skill(home, name) {
+  match @repo.get_skill(home, name) {
     Ok(Some(_)) => ()
     Ok(None) => {
       @core.record(
@@ -2614,7 +2614,7 @@ async fn handle_skill_update(
       return Err(api_error(500, "could not update skill: " + error))
     }
   }
-  let updated = match @db.get_skill(home, name) {
+  let updated = match @repo.get_skill(home, name) {
     Ok(Some(value)) => value
     Ok(None) => {
       @core.record(
@@ -2667,7 +2667,7 @@ async fn handle_skill_delete(
   name : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  match @db.get_skill(home, name) {
+  match @repo.get_skill(home, name) {
     Ok(Some(_)) => ()
     Ok(None) => {
       @core.record(
@@ -2729,7 +2729,7 @@ fn toolhost_row_from_status(
   state : ServerState,
   status : @launcher.ToolhostStatus,
   now : Int64,
-) -> @db.ToolhostRow {
+) -> @repo.ToolhostRecord {
   let config = state.config
   let url = if status.url.trim().length() > 0 {
     status.url
@@ -2757,7 +2757,7 @@ fn toolhost_row_from_status(
 fn toolhost_external_row(
   state : ServerState,
   detail : String,
-) -> @db.ToolhostRow {
+) -> @repo.ToolhostRecord {
   let config = state.config
   let now = @launcher.now_seconds()
   {
@@ -2776,7 +2776,7 @@ fn toolhost_failed_row(
   state : ServerState,
   detail : String,
   now : Int64,
-) -> @db.ToolhostRow {
+) -> @repo.ToolhostRecord {
   let config = state.config
   {
     mode: if config.toolhost_url.trim().length() > 0 {
@@ -2793,12 +2793,12 @@ fn toolhost_failed_row(
 }
 
 ///|
-type ToolhostResult = Result[@db.ToolhostRow, String]
+type ToolhostResult = Result[@repo.ToolhostRecord, String]
 
 ///|
 fn toolhost_row_is_same(
-  left : @db.ToolhostRow,
-  right : @db.ToolhostRow,
+  left : @repo.ToolhostRecord,
+  right : @repo.ToolhostRecord,
 ) -> Bool {
   left.mode == right.mode &&
   left.url == right.url &&
@@ -2812,16 +2812,16 @@ fn toolhost_row_is_same(
 /// (with its existing `updated_at` when nothing changed).
 fn persist_toolhost_row(
   state : ServerState,
-  row : @db.ToolhostRow,
+  row : @repo.ToolhostRecord,
 ) -> ToolhostResult {
-  match @db.get_toolhost(state.config.home) {
+  match @repo.get_toolhost(state.config.home) {
     Ok(Some(existing)) =>
       if toolhost_row_is_same(existing, row) {
         Ok(existing)
       } else {
-        @db.save_toolhost(state.config.home, row)
+        @repo.save_toolhost(state.config.home, row)
       }
-    Ok(None) => @db.save_toolhost(state.config.home, row)
+    Ok(None) => @repo.save_toolhost(state.config.home, row)
     Err(error) => Err(error)
   }
 }
@@ -2831,7 +2831,7 @@ fn persist_toolhost_row(
 /// return it. A launcher error becomes a `failed` row with the detail.
 async fn toolhost_refresh(
   state : ServerState,
-) -> Result[@db.ToolhostRow, ApiError] {
+) -> Result[@repo.ToolhostRecord, ApiError] {
   let now = @launcher.now_seconds()
   let row = if state.config.toolhost_url.trim().length() > 0 {
     toolhost_external_row(
@@ -2859,7 +2859,7 @@ async fn handle_toolhost_get(
   who : @core.Identity,
 ) -> Result[Unit, ApiError] {
   let _ = who
-  let before = match @db.get_toolhost(state.config.home) {
+  let before = match @repo.get_toolhost(state.config.home) {
     Ok(value) => value
     Err(error) =>
       return Err(api_error(500, "could not read the toolhost state: " + error))

@@ -30,6 +30,7 @@ INTERFACES := \
   "console/src/pkg.generated.mbti console/server/pkg.generated.mbti " + \
   "console/core/pkg.generated.mbti console/launcher/pkg.generated.mbti " + \
   "console/session/pkg.generated.mbti console/db/pkg.generated.mbti " + \
+  "console/repo/pkg.generated.mbti console/durable/pkg.generated.mbti " + \
   "edge/src/pkg.generated.mbti " + \
   "forge/src/pkg.generated.mbti"
 DIST := BUILD + "/components"
@@ -180,25 +181,25 @@ moon-test:
 # format first-party MoonBit sources
 moon-fmt:
     {{MOON}} fmt kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db console/repo console/durable \
         edge/src forge/src
 
 # check MoonBit formatting
 moon-fmt-check:
     status=0; \
     {{MOON}} fmt --check kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db console/repo console/durable \
         edge/src forge/src || status=1; \
     exit $status
 
-# The public interface of each module as `pkg.generated.mbti`, on its own backend. The eighteen
+# The public interface of each module as `pkg.generated.mbti`, on its own backend. The twenty
 # first-party files are tracked: `moon-info-check` (in `check`) fails when the checked-in
 # interface no longer matches the sources, so an API change is reviewed instead of slipping in.
 # After an intentional API change: `just moon-info-update`, then commit the .mbti files.
 # regenerate tracked pkg.generated.mbti interfaces
 moon-info:
     {{MOON}} info kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db console/repo console/durable \
         edge/src forge/src
 
 # regenerate and stage the .mbti interfaces
