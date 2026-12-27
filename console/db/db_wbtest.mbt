@@ -5,6 +5,7 @@
 /// persistence across reopen.
 
 ///|
+#cfg(not(platform="windows"))
 async test "db: open creates nested home, 0600 file and verified WAL; external read sees commits" {
   let root = temp_root("open")
   let home = join_path(join_path(root, "nested"), "deep")
@@ -62,6 +63,7 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "db: an existing database file with broader permissions is tightened to 0600" {
   let home = make_home("mode")
   defer remove_tree(home)
@@ -1118,6 +1120,7 @@ test "db: artifacts order by created_at then id, get by session, replace and rol
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "db: one-shot helpers open and close; reads on a fresh home return empty" {
   let root = temp_root("oneshot")
   let home = join_path(root, "state")
@@ -1173,6 +1176,7 @@ async test "db: one-shot helpers open and close; reads on a fresh home return em
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "db: a filesystem that refuses WAL fails with a clear error, never a silent fallback" {
   let home = make_home("wal-refusal")
   defer remove_tree(home)

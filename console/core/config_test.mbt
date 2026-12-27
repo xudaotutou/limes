@@ -104,6 +104,7 @@ test "config: IPv6 listeners are canonicalised and loopback is IPv4 127/8 or ::1
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "config: home is LIMES_HOME else HOME/.limes, and ui_dist defaults to build/ui" {
   // No LIMES_HOME and no HOME: relative .limes (the last-resort fallback).
   let config = must_ok([(@core.TOKEN_VAR, "t")], None)

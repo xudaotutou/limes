@@ -4,6 +4,7 @@
 /// symlink/limit refusal, deterministic manifest digest, replacement, DB rows and delete.
 
 ///|
+#cfg(not(platform="windows"))
 async fn skill_repo_new(root : String, name : String) -> (String, String) {
   let dir = join_path(root, "repos")
   @fs.mkdir(dir, recursive=true, allow_existing=true) catch {
@@ -17,6 +18,7 @@ async fn skill_repo_new(root : String, name : String) -> (String, String) {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn skill_commit(work : String, message : String) -> String {
   let _ = g_must(["add", "-A"], Some(work))
   let _ = g_must(["commit", "-m", message], Some(work))
@@ -24,11 +26,13 @@ async fn skill_commit(work : String, message : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn skill_push(work : String, bare : String) -> Unit {
   let _ = g_must(["push", bare, "main:refs/heads/main"], Some(work))
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn skill_md(name : String, description : String, body : String) -> String {
   "---\nname: " +
   name +
@@ -44,6 +48,7 @@ fn skill_md(name : String, description : String, body : String) -> String {
 ///|
 /// Run SQL against the test home's console.db through python3 (used to install a blocking
 /// trigger and induce a real DB failure mid-import).
+#cfg(not(platform="windows"))
 async fn skill_db_exec(home : String, sql : String) -> Bool {
   let db_path = join_path(home, @db.control_db_file)
   let script = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(sys.argv[2]); c.commit(); c.close()"
@@ -64,6 +69,7 @@ async fn skill_db_exec(home : String, sql : String) -> Bool {
 
 ///|
 /// List a directory through python3 (the launcher's async fs has no readdir).
+#cfg(not(platform="windows"))
 async fn skill_list_dir(path : String) -> Array[String] {
   let script = "import os,sys; print('\\n'.join(sorted(os.listdir(sys.argv[1]))))"
   let out : Array[String] = []
@@ -90,6 +96,7 @@ async fn skill_list_dir(path : String) -> Array[String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn skill_write_repo(
   home : String,
   name : String,
@@ -106,6 +113,7 @@ async fn skill_write_repo(
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "skills: name validation and the manifest digest are pure and deterministic" {
   for
     good in ["a", "create-tool", "jj", "skill_1", "a" + "b".repeat(63), "0day"] {
@@ -170,6 +178,7 @@ test "skills: name validation and the manifest digest are pure and deterministic
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "skills: import discovers skills/*/, validates frontmatter, copies files and writes DB rows" {
   git_lock()
   defer git_unlock()
@@ -259,6 +268,7 @@ async test "skills: import discovers skills/*/, validates frontmatter, copies fi
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "skills: a root SKILL.md is one skill and .git is not copied; re-import replaces the same name" {
   git_lock()
   defer git_unlock()
@@ -339,6 +349,7 @@ async test "skills: a root SKILL.md is one skill and .git is not copied; re-impo
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bare_for(url : String) -> String {
   let prefix = "file://"
   if url.has_prefix(prefix) {
@@ -349,6 +360,7 @@ fn bare_for(url : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "skills: invalid repositories, frontmatter, names, duplicates, symlinks and URLs are refused cleanly" {
   git_lock()
   defer git_unlock()
@@ -471,6 +483,7 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "skills: skill_delete removes directory and row atomically and is idempotent; invalid names are refused" {
   git_lock()
   defer git_unlock()
@@ -549,6 +562,7 @@ async test "skills: skill_delete removes directory and row atomically and is ide
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "skills: enable/disable moves bytes, re-import re-enables, and failed imports roll back" {
   git_lock()
   defer git_unlock()
@@ -747,6 +761,7 @@ async test "skills: enable/disable moves bytes, re-import re-enables, and failed
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "skills: file-count, per-file and total-byte limits are enforced without partial copies" {
   git_lock()
   defer git_unlock()

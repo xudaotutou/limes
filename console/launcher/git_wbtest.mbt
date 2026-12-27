@@ -17,6 +17,7 @@ fn git_unlock() -> Unit {
 }
 
 ///|
+#cfg(not(platform="windows"))
 #derive(Eq, Debug)
 struct GitFixture {
   bare : String
@@ -27,6 +28,7 @@ struct GitFixture {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn g_env() -> Map[String, String] {
   let env = filtered_env()
   env.set("GIT_AUTHOR_NAME", "Test")
@@ -37,6 +39,7 @@ fn g_env() -> Map[String, String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn g_run(args : Array[String], cwd : String?) -> CommandOutput {
   let full : Array[String] = []
   match cwd {
@@ -56,6 +59,7 @@ async fn g_run(args : Array[String], cwd : String?) -> CommandOutput {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn g_must(args : Array[String], cwd : String?) -> CommandOutput {
   let output = g_run(args, cwd)
   if output.exit_code != 0 {
@@ -65,6 +69,7 @@ async fn g_must(args : Array[String], cwd : String?) -> CommandOutput {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn g_stdout(args : Array[String], cwd : String?) -> String {
   g_must(args, cwd).stdout.trim().to_owned()
 }
@@ -72,6 +77,7 @@ async fn g_stdout(args : Array[String], cwd : String?) -> String {
 ///|
 /// Build a local bare repository with two commits on `main`, a `feature` branch and a
 /// `v1` tag, all at commit 1.
+#cfg(not(platform="windows"))
 async fn g_fixture(home : String, name : String) -> GitFixture {
   let root = join_path(home, "git-fixtures")
   @fs.mkdir(root, recursive=true, allow_existing=true) catch {
@@ -98,6 +104,7 @@ async fn g_fixture(home : String, name : String) -> GitFixture {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn g_work_copy(home : String, session : String) -> String {
   fh_mkdir(session_dir_path(home, session))
   let seed = seed_dir(home, session)
@@ -111,6 +118,7 @@ async fn g_work_copy(home : String, session : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn g_insert_project(
   home : String,
   id : String,
@@ -141,6 +149,7 @@ fn g_insert_project(
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn g_source_rows(home : String, session : String) -> Array[@db.SourceRow] raise {
   let db = match @db.open_control_db(home) {
     Ok(value) => value
@@ -154,6 +163,7 @@ fn g_source_rows(home : String, session : String) -> Array[@db.SourceRow] raise 
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn g_facts_mode(home : String, session : String) -> String? raise {
   let db = match @db.open_control_db(home) {
     Ok(value) => value
@@ -167,6 +177,7 @@ fn g_facts_mode(home : String, session : String) -> String? raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn g_json_field(value : @json.Json, key : String) -> String? {
   match value {
     @json.Json::Object(fields) =>
@@ -420,6 +431,7 @@ async test "git: token resolution precedence, file errors and filtered child env
 // --- repository materialization -------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: clone default branch, record repo rows and read them back" {
   git_lock()
   defer git_unlock()
@@ -494,6 +506,7 @@ async test "git: clone default branch, record repo rows and read them back" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: clone a branch, a tag and a commit ref (full clone + detach)" {
   git_lock()
   defer git_unlock()
@@ -566,6 +579,7 @@ async test "git: clone a branch, a tag and a commit ref (full clone + detach)" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: clone conflicts, remote failure and oversize seed clean up after themselves" {
   git_lock()
   defer git_unlock()
@@ -650,6 +664,7 @@ async test "git: clone conflicts, remote failure and oversize seed clean up afte
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: a configured token is never stored in sources/DB/sources JSON and file:// still clones" {
   git_lock()
   defer git_unlock()
@@ -711,6 +726,7 @@ async test "git: a configured token is never stored in sources/DB/sources JSON a
 // --- projects -------------------------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: project materialization clones the repo and writes project.md on the human channel" {
   git_lock()
   defer git_unlock()
@@ -781,6 +797,7 @@ async test "git: project materialization clones the repo and writes project.md o
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: rollback removes the seed, source rows and project.md" {
   git_lock()
   defer git_unlock()
@@ -819,6 +836,7 @@ async test "git: rollback removes the seed, source rows and project.md" {
 // --- push -----------------------------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async fn g_push_setup(
   home : String,
   session : String,
@@ -833,6 +851,7 @@ async fn g_push_setup(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn g_remote_branch(bare : String, branch : String) -> String? {
   let output = g_run(
     ["rev-parse", "--verify", "refs/heads/" + branch],
@@ -846,6 +865,7 @@ async fn g_remote_branch(bare : String, branch : String) -> String? {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: push commits the work copy as Limes and pushes a default branch without force" {
   git_lock()
   defer git_unlock()
@@ -911,6 +931,7 @@ async test "git: push commits the work copy as Limes and pushes a default branch
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: push uses a custom branch, keeps agent commits and honours a custom message base" {
   git_lock()
   defer git_unlock()
@@ -951,6 +972,7 @@ async test "git: push uses a custom branch, keeps agent commits and honours a cu
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: push refuses no changes, invalid branches, running or non-repo sessions and missing workdir" {
   git_lock()
   defer git_unlock()
@@ -1029,6 +1051,7 @@ async test "git: push refuses no changes, invalid branches, running or non-repo 
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "git: push failures never force, redact the token and leave the remote alone" {
   git_lock()
   defer git_unlock()

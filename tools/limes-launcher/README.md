@@ -159,7 +159,10 @@ the host. See *State directory* below.
    host bridge-state directory. There is **no `provider.key`** (ADR 0035): after the preflight
    passes it creates the state directory, the config directory and its `0700` `secrets/` store
    (on Windows `chmod 700` in WSL; DrvFs config dirs cannot enforce POSIX modes and need
-   Windows ACLs). Nothing is created before these checks.
+   Windows ACLs). The WSL-ext4 state directory is chowned `1000:1000` so the uid-1000 console
+   can write `console.db` even when the default `<WSL home>/.limes` sits under root-owned
+   `/root`; a chown failure stops `up` before Docker or the bridge. Nothing is created before
+   these checks.
 3. Checks that the console image and the session image are present (`GET
    /images/<image>/json`, `GET /images/<sessionImage>/json`). **It never pulls**: a missing
    image is an error naming `--image` / `--session-image`. On macOS it also ensures the
@@ -257,16 +260,20 @@ receives the host-side `LIMES_HOST_BRIDGE_PICKER` and `LIMES_HOST_BRIDGE_MAX_*` 
 | `<config>/secrets` (console secret store) or named volume `limes-console-secrets` (volume fallback) | `/config/secrets` | `rw` |
 | Kiri's Docker socket (Windows; `/run/kiri/docker.sock` on 0.3.4, bound at `/var/run/docker.sock` in the console); `--daemon-socket`, default `/var/run/docker.sock` (macOS VM-side socket) | `/var/run/docker.sock` | `ro` |
 
-**Windows/Kiri:** on the direct-bind layout the image runs as uid 1000. The socket is
-`root:<gid>` mode `0660` on the WSL side and Kiri presents it as `root:root` `0660` inside the
-container, so the container gets `HostConfig.GroupAdd = [<socket gid>, "0"]` (1001 on the
-authoring machine); `up` does not change `User`. The state directory must therefore be
-writable by uid 1000. On the named-volume fallback (no roots mount and no direct bind) the
-console runs as `User: "0:0"` with `GroupAdd: ["0"]`. **macOS:** the
-console runs as `User: "0:0"` with `GroupAdd: ["0"]`; session containers still run as
-`LIMES_LAUNCHER_USER` (default `1000:1000`), and the existing console root ownership handoff
-chowns per-session dirs against the state volume. The config directory is mounted only into
-the console container, never into session containers.
+**Windows/Kiri:** on the direct-bind layout the console runs as `User: "0:0"` with
+`HostConfig.GroupAdd = ["0"]`. Running as root is required because a Windows-drive (DrvFs)
+config directory stays root-owned and rejects `chmod`/writes from uid 1000; the root console
+can enforce and write `<config>/secrets` and hands the per-session, ephemeral and audit
+directories to `LIMES_LAUNCHER_USER` (default `1000:1000`) and the image user itself, just
+like Linux `start`. The socket is `root:<gid>` mode `0660` on the WSL side; Kiri presents it
+as `root:root` `0660` inside the container, which root can open without supplementary groups.
+`up` still chowns the WSL-ext4 state directory to `1000:1000` after creating it (its contents
+are left alone) so session containers can traverse the state tree. On the named-volume
+fallback (no roots mount and no direct bind) the console is also `User: "0:0"` with
+`GroupAdd: ["0"]`. **macOS:** the console runs as `User: "0:0"` with `GroupAdd: ["0"]`;
+session containers still run as `LIMES_LAUNCHER_USER` (default `1000:1000`), and the existing
+console root ownership handoff chowns per-session dirs against the state volume. The config
+directory is mounted only into the console container, never into session containers.
 
 The console container carries exactly these ownership labels:
 
@@ -418,8 +425,8 @@ bun test tools/limes-launcher/test
 ```
 
 Windows uses Bun for JS tests (`just ui-test` also invokes `bun`; `just` resolves its Python
-helpers through `uv` on Windows and `python3` on Linux/macOS). The suite is **149 tests**:
-**136 pass + 13 platform skips** on Windows (the skips are POSIX-only: Unix sockets, `0600`
+helpers through `uv` on Windows and `python3` on Linux/macOS). The suite is **151 tests**:
+**138 pass + 13 platform skips** on Windows (the skips are POSIX-only: Unix sockets, `0600`
 mode bits, symlink/FS walker cases, SIGTERM cleanup, `/bin/sh` picker override and macOS
 path/volume flows); on POSIX those 13 run too. The suite is offline: fake Docker clients/WSL
 runners for the commands and transports, a real loopback HTTP server for the health probe,
@@ -432,7 +439,7 @@ fake pickers (injected spawn on Windows), plus a real detached `bridge` child sm
 loopback with a scripted picker (`--picker` and the env fallback). `test/entry.test.mjs`,
 `test/cli.test.mjs` and `test/args.test.mjs` cover `up` starting a detached bridge / passing
 env only when healthy / rollback on failure, `down` stopping it without a container, env
-forwarding, WSL-state defaults/DrvFs refusal/path safety, session image preflight and the
+forwarding, WSL-state defaults/chown-to-1000/DrvFs refusal/path safety, session image preflight and the
 bridge CLI/env parsing. `test/wsl.test.mjs` covers the named-pipe transport
 (`\\.\pipe\kiri`), Kiri 0.3.4 `/run/kiri/docker.sock` discovery (including the `kiri` distro
 probe), direct WSL path mapping and the retained legacy 0.3.3 roots/socket layout; the
@@ -462,7 +469,7 @@ Layout:
 | `lib/bridge-main.mjs` | P2 bridge child/lifecycle: `bridge` run, token env, state-file read/write/cleanup, detached spawn, health probe, `up`/`down` start/stop |
 | `lib/probe.mjs` | loopback `/api/health` probe |
 | `lib/errors.mjs` | error types with exit codes |
-| `test/*.test.mjs` | `bun test` suite (`bridge.test.mjs`, `entry.test.mjs`, `args.test.mjs`, ...; 149 tests, 13 POSIX-only skips on Windows) |
+| `test/*.test.mjs` | `bun test` suite (`bridge.test.mjs`, `entry.test.mjs`, `args.test.mjs`, ...; 151 tests, 13 POSIX-only skips on Windows) |
 
 ## Security notes and limits
 

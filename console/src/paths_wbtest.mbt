@@ -238,6 +238,7 @@ test "paths: Windows containment is case-insensitive" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "paths: unsafe Linux state homes are refused; normal ~/.limes is allowed" {
   let alice = env_get(env_map([("HOME", "/home/alice")]))
   let root_user = env_get(env_map([("HOME", "/root")]))

@@ -26,13 +26,17 @@ function makeFakeBridge(t, options = {}) {
 }
 
 class FakeWslHost {
-  constructor({ mkdirError = null } = {}) {
+  constructor({ mkdirError = null, kiri = null, home = "/home/tester", chownError = false } = {}) {
     this.mkdirError = mkdirError;
+    this.kiri = kiri;
+    this.home = home;
+    this.chownError = chownError;
     this.calls = [];
   }
 
   async resolveKiri({ distro, socket } = {}) {
     this.calls.push(["resolveKiri", distro ?? null, socket ?? null]);
+    if (this.kiri) return { ...this.kiri };
     return {
       distro: "Ubuntu-20.04",
       socketPath: "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock",
@@ -59,7 +63,10 @@ class FakeWslHost {
   async run(distro, argv) {
     this.calls.push(["run", distro, ...argv]);
     if (argv[0] === "sh" && argv[1] === "-c" && String(argv[2]).includes("$HOME")) {
-      return { code: 0, stdout: Buffer.from("/home/tester"), stderr: Buffer.alloc(0) };
+      return { code: 0, stdout: Buffer.from(this.home), stderr: Buffer.alloc(0) };
+    }
+    if (argv[0] === "chown" && this.chownError) {
+      return { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("chown: Operation not permitted") };
     }
     if (argv[0] === "chmod") return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
@@ -503,6 +510,17 @@ test("runCli up: default Windows state dir is <WSL home>/.limes on ext4, never t
   });
   assert.equal(code, 0, err.text());
   assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/home/tester/.limes"));
+  assert.ok(
+    wsl.calls.some(
+      (call) =>
+        call[0] === "run" &&
+        call[1] === "Ubuntu-20.04" &&
+        call[2] === "chown" &&
+        call[3] === "1000:1000" &&
+        call[4] === "/home/tester/.limes",
+    ),
+    "the WSL-ext4 state dir is owned by the console container user",
+  );
   const body = fake.calls.find((call) => call.name === "createContainer").args[1];
   assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=/mnt/wsl/kiri/roots/Ubuntu-20.04/home/tester/.limes"));
   assert.deepEqual(body.HostConfig.Binds, [
@@ -511,6 +529,77 @@ test("runCli up: default Windows state dir is <WSL home>/.limes on ext4, never t
     "/mnt/c/Users/tester/.config/limes/secrets:/config/secrets:rw",
     "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
   ]);
+});
+
+test("runCli up: native Kiri default <HOME>/.limes is chowned and the console runs as root", async (t) => {
+  const nativeKiri = {
+    distro: "kiri",
+    socketPath: "/run/kiri/docker.sock",
+    gid: 0,
+    rootsPrefix: null,
+    rootsPresent: false,
+    layout: "kiri-native",
+    pathMapping: "identity",
+    socketBindSource: "/run/kiri/docker.sock",
+    defaultDistro: "kiri",
+    socketDirs: [],
+    pipePath: "\\\\.\\pipe\\kiri",
+  };
+  const wsl = new FakeWslHost({ kiri: nativeKiri, home: "/root" });
+  const fake = new FakeDocker();
+  const bridge = makeFakeBridge(t);
+  const out = collector();
+  const err = collector();
+  const code = await runCli(["up"], {
+    env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+    wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
+    probeHealth: async () => ({ ok: true }), out, err,
+  });
+  assert.equal(code, 0, err.text());
+  assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/root/.limes"));
+  const chownIndex = wsl.calls.findIndex((call) => call[0] === "run" && call[2] === "chown");
+  assert.ok(chownIndex >= 0, "the state directory was chowned");
+  assert.deepEqual(wsl.calls[chownIndex], ["run", "kiri", "chown", "1000:1000", "/root/.limes"]);
+  const body = fake.calls.find((call) => call.name === "createContainer").args[1];
+  assert.equal(body.User, "0:0", "the direct-bind console runs as root so DrvFs config/secrets work");
+  assert.ok(body.HostConfig.GroupAdd.includes("0"));
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=/root/.limes"));
+  assert.deepEqual(body.HostConfig.Binds, [
+    "/root/.limes:/state:rw",
+    "/mnt/c/Users/tester/.config/limes:/config:ro",
+    "/mnt/c/Users/tester/.config/limes/secrets:/config/secrets:rw",
+    "/run/kiri/docker.sock:/var/run/docker.sock:ro",
+  ]);
+});
+
+test("runCli up: failed state ownership chown fails before Docker or the bridge", async (t) => {
+  const nativeKiri = {
+    distro: "kiri",
+    socketPath: "/run/kiri/docker.sock",
+    gid: 0,
+    rootsPrefix: null,
+    rootsPresent: false,
+    layout: "kiri-native",
+    pathMapping: "identity",
+    socketBindSource: "/run/kiri/docker.sock",
+    defaultDistro: "kiri",
+    socketDirs: [],
+    pipePath: "\\\\.\\pipe\\kiri",
+  };
+  const wsl = new FakeWslHost({ kiri: nativeKiri, home: "/root", chownError: true });
+  const fake = new FakeDocker();
+  const bridge = makeFakeBridge(t);
+  const err = collector();
+  const code = await runCli(["up"], {
+    env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+    wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
+    probeHealth: async () => ({ ok: true }), out: collector(), err,
+  });
+  assert.equal(code, 2);
+  assert.match(err.text(), /could not set ownership 1000:1000 on the state directory \/root\/\.limes/);
+  assert.match(err.text(), /Session containers run as 1000:1000/);
+  assert.equal(fake.calls.length, 0);
+  assert.equal(bridge.calls.length, 0);
 });
 
 test("runCli up: rejects a Windows-drive state dir (DrvFs/WAL) and unsafe WSL roots before Docker or bridge", async (t) => {

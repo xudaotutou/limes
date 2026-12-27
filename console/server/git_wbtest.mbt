@@ -6,6 +6,7 @@
 // --- git fixture + fake socket launcher helpers ---------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 #derive(Eq, Debug)
 struct GsFixture {
   bare : String
@@ -16,6 +17,7 @@ struct GsFixture {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn gs_env() -> Map[String, String] {
   let env = @launcher.filtered_env()
   env.set("GIT_AUTHOR_NAME", "Test")
@@ -26,6 +28,7 @@ fn gs_env() -> Map[String, String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_run(args : Array[String], cwd : String?) -> @launcher.CommandOutput {
   let full : Array[String] = []
   match cwd {
@@ -45,6 +48,7 @@ async fn gs_run(args : Array[String], cwd : String?) -> @launcher.CommandOutput 
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_must(
   args : Array[String],
   cwd : String?,
@@ -57,11 +61,13 @@ async fn gs_must(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_stdout(args : Array[String], cwd : String?) -> String {
   gs_must(args, cwd).stdout.trim().to_owned()
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_fixture(home : String, name : String) -> GsFixture {
   let root = @core.join_path(home, "git-fixtures")
   @fs.mkdir(root, recursive=true, allow_existing=true) catch {
@@ -86,6 +92,7 @@ async fn gs_fixture(home : String, name : String) -> GsFixture {
 ///|
 /// A fake Docker-compatible socket launcher that accepts image inspect, container create
 /// and start so session create/push flows can run without Docker.
+#cfg(not(platform="windows"))
 fn gs_launcher(home : String, config : @core.Config) -> @launcher.Launcher {
   let settings = launcher_settings_from(config)
   let exchange = async fn(
@@ -175,6 +182,7 @@ fn gs_audit_count(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_read_text(path : String) -> String {
   @fs.read_text(path) catch {
     _ => ""
@@ -182,6 +190,7 @@ async fn gs_read_text(path : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_remote_branch(bare : String, branch : String) -> String? {
   let output = gs_run(
     ["rev-parse", "--verify", "refs/heads/" + branch],
@@ -195,6 +204,7 @@ async fn gs_remote_branch(bare : String, branch : String) -> String? {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn gs_mark_done(home : String, session : String) -> Unit {
   write_at(
     @core.join_path(@core.join_path(home, "sessions"), session) + "/meta.json",
@@ -618,6 +628,7 @@ async test "projects: validation rejects bad names, URLs, refs, instructions and
 // --- create with git source / project -------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "create with a git source: clone, sources JSON, content refusal, patch export and project_id absence" {
   files_lock()
   defer files_unlock()
@@ -795,6 +806,7 @@ async test "create with a git source: clone, sources JSON, content refusal, patc
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "create with a project: project.md, project_id in list/detail, project delete keeps the session" {
   files_lock()
   defer files_unlock()
@@ -910,6 +922,7 @@ async test "create with a project: project.md, project_id in list/detail, projec
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "create source rules: mixed, unknown project, multiple/unknown kinds, tool-first, capability and URL/ref" {
   files_lock()
   defer files_unlock()
@@ -1128,6 +1141,7 @@ async test "create source rules: mixed, unknown project, multiple/unknown kinds,
 // --- push -----------------------------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "push: success (custom/default branch), repeat, audit and remote verification" {
   files_lock()
   defer files_unlock()
@@ -1261,6 +1275,7 @@ async test "push: success (custom/default branch), repeat, audit and remote veri
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "push: statuses for running, non-repo, missing workdir, no changes, bad body/branch and failure" {
   files_lock()
   defer files_unlock()

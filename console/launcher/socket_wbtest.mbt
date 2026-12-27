@@ -58,6 +58,7 @@ test "socket: host path mapping and curl response parsing" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "socket: start creates two labelled containers with key only in gateway" {
   let root = temp_root("limes-socket-start")
   let key = "sk-socket-test-secret"
@@ -389,6 +390,7 @@ async test "socket: rootful/rootless keep-id matrix for agent and gateway (non-1
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "socket: start accepts kiri, docker and podman profiles" {
   let root = temp_root("limes-socket-profiles")
   @fs.write_text(join_path(root, "provider.key"), "sk-socket-profile-secret")
@@ -699,6 +701,7 @@ async test "socket: the recursive ownership handoff never follows symlinks out o
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "socket: continuation keeps grants, model, spend ceiling and project id" {
   let root = temp_root("limes-socket-continue")
   @fs.write_text(join_path(root, "provider.key"), "sk-socket-continue-secret")

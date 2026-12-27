@@ -273,6 +273,7 @@ test "selinux: pure resolution by profile, mode, platform and host" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "argv: podman agent and gateway keep the key out of argv and mounts correct" {
   let settings = LauncherSettings::new()
   settings.backend = LauncherBackend::Local
@@ -619,6 +620,7 @@ test "argv: audit ledger mount maps default and custom host paths, gateway-only"
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "paths and ownership: audit resolution, ancestor guard and root owner specs" {
   @debug.assert_eq(
     resolve_local_audit_file("/srv/home", None),

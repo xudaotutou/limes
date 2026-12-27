@@ -215,13 +215,33 @@ export async function resolveUpDirectories({ options, kiri, wslHost, docker = nu
   await wslHost.mkdir(kiri.distro, state.distroPath);
   await wslHost.mkdir(kiri.distro, config.distroPath);
   await wslHost.mkdir(kiri.distro, secretsDistroPath);
+  // Sessions run as LIMES_LAUNCHER_USER (default 1000:1000) and need to
+  // traverse/read the state tree. A WSL home such as /root is created owned by
+  // root (0700), so hand the WSL-ext4 state directory (not its contents) to the
+  // default session user. DrvFs state was refused above, so this is ext4.
+  const chownState = await wslHost.run(kiri.distro, ["chown", "1000:1000", state.distroPath]);
+  if (chownState.code !== 0) {
+    throw new LauncherError(
+      `could not set ownership 1000:1000 on the state directory ${state.distroPath} in WSL distro "${kiri.distro}" (exit ${chownState.code}). Session containers run as 1000:1000 and need a readable /state tree; use a WSL ext4 state directory owned by that user or pass a different --state-dir.`,
+    );
+  }
   const chmod = await wslHost.run(kiri.distro, ["chmod", "700", secretsDistroPath]);
   if (chmod.code !== 0) {
     throw new LauncherError(
       `could not set 0700 on the secrets directory ${secretsDistroPath} in WSL distro "${kiri.distro}" (exit ${chmod.code}). On a Windows drive (DrvFs) POSIX modes are not enforced; keep the config directory on WSL ext4 or protect it with Windows ACLs.`,
     );
   }
-  return { state, config };
+  return {
+    state,
+    config,
+    // Run the console as root on the direct-bind layout too (matching the
+    // named-volume fallback and Linux start): a DrvFs config directory keeps
+    // root ownership and rejects chmod from uid 1000, while the root console
+    // can enforce/write the secret store and hands the session/ephemeral/audit
+    // directories to the container users itself.
+    user: "0:0",
+    groupAdd: ["0"],
+  };
 }
 
 async function wslHomeDir(wslHost, distro) {

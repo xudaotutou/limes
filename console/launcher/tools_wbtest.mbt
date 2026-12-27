@@ -363,6 +363,7 @@ test "tools: valid names and plain .wasm entries" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "tools: read_tool_proposal validates paths, symlinks, sizes and digests" {
   let home = fh_home("tools-read")
   let session = "s-proposer"

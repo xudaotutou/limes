@@ -207,6 +207,7 @@ async fn with_app(
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn with_temp_ui(f : async (String, String) -> Unit) -> Unit {
   let root = @fs.tmpdir(prefix="limes-console-ui")
   let parent = match root.rev_find("/") {
@@ -527,6 +528,7 @@ async test "405 carries the route Allow header and an empty body" {
 // --- loopback: static UI -------------------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "the built UI is served with the assets.rs headers" {
   with_temp_ui((ui, _sentinel) => {
     with_app("test-token-2f8c1d7a-but-longer", ui, port => {
@@ -563,6 +565,7 @@ async test "the built UI is served with the assets.rs headers" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "static traversal attempts are refused and never read outside the root" {
   with_temp_ui((ui, _sentinel) => {
     with_app("test-token-2f8c1d7a-but-longer", ui, port => {

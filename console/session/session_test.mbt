@@ -1126,6 +1126,7 @@ test "blackbox: source_stamp fingerprints the three timeline sources" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn test_restore_env(name : String, value : String?) -> Unit {
   match value {
     Some(saved) => @env.set_env_var(name, saved)
@@ -1134,6 +1135,7 @@ fn test_restore_env(name : String, value : String?) -> Unit {
 }
 
 ///|
+#cfg(not(platform="windows"))
 test "blackbox: default_home is LIMES_HOME else HOME/.limes else .limes" {
   let saved_limes_home = @env.get_env_var("LIMES_HOME")
   let saved_home = @env.get_env_var("HOME")

@@ -42,6 +42,7 @@ fn da_count_path(artifacts : Array[Artifact], path : String) -> Int32 {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "declared artifacts: a declaration under outputs/ replaces the convention entry" {
   let home = fh_home("da-outputs-replace")
   let session = "da-1"
@@ -87,6 +88,7 @@ async test "declared artifacts: a declaration under outputs/ replaces the conven
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "declared artifacts: a declaration outside outputs/ is an additional artifact" {
   let home = fh_home("da-outside")
   let session = "da-outside"
@@ -230,6 +232,7 @@ async test "declared artifacts: malformed manifests are ignored tolerantly" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "declared artifacts: missing, symlink, directory and outside paths are skipped" {
   let home = fh_home("da-skip-paths")
   let session = "da-skip"

@@ -154,6 +154,7 @@ fn raw_int_one(handle : @sqlite3.Connection, sql : String) -> Int64 raise {
 /// The permission bits of `path` as the octal digits `stat -c %a` prints ("600"). The
 /// community SQLite client exposes no stat/mode API, so the tests ask the system; this is
 /// test tooling only (Linux/CI), not production code.
+#cfg(not(platform="windows"))
 async fn file_mode(path : String) -> String {
   let result = @process.run(
     "stat",
@@ -175,6 +176,26 @@ async fn file_mode(path : String) -> String {
     )
   }
   @utf8.decode_lossy(result.stdout_binary()).trim().to_owned()
+}
+
+///|
+#cfg(platform="windows")
+async test "db: Windows async process runtime is available" {
+  @async.sleep(0)
+  let result = @process.run(
+    "cmd",
+    ["/c", "exit", "0"],
+    inherit_env=true,
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Collect,
+    cancel_handler=@process.hard_cancel(),
+  ) catch {
+    error => fail("could not run cmd: " + error.to_string())
+  }
+  if result.exit_code != 0 {
+    fail("cmd exited with " + result.exit_code.to_string())
+  }
 }
 
 ///|

@@ -44,8 +44,10 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
   `/mnt/<letter>` and a distro's root at `/mnt/wsl/kiri/roots/<distro>`, so `/home/you/.limes`
   maps to `/mnt/wsl/kiri/roots/<distro>/home/you/.limes`. A layout with neither a roots mount
   nor direct mapping falls back to named state/config/secrets volumes
-  (`limes-console-state`, `limes-console-config`, `limes-console-secrets`) with a root console
-  (`0:0`). The entry computes the daemon view for `LIMES_LAUNCHER_HOST_HOME` and the bind
+  (`limes-console-state`, `limes-console-config`, `limes-console-secrets`). The console runs
+  as `0:0` on both direct and fallback layouts so a DrvFs config/secrets directory stays
+  usable; sessions stay `LIMES_LAUNCHER_USER` (default `1000:1000`). The entry computes the
+  daemon view for `LIMES_LAUNCHER_HOST_HOME` and the bind
   sources ([Path mapping](#path-mapping)).
 - **The host entry starts only the console container;** session containers come from the
   console through the socket (`LIMES_LAUNCHER=socket`, `LIMES_LAUNCHER_PROFILE=kiri`).
@@ -244,17 +246,17 @@ entry sets `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, so the socket launcher m
 
 The socket is `root:docker` `0660` on the WSL side (gid 1001 here; `/run/kiri/docker.sock` on
 Kiri 0.3.4, bound into the console at `/var/run/docker.sock`). Kiri's bind mount presents it
-in the console as `root:root` `0660` even when the host gid is passed to `GroupAdd`, and
-uid 1000 is not in group 0; the entry adds the socket gid and `0` as supplementary groups
-(`HostConfig.GroupAdd: ["1001", "0"]`, deduplicated) without changing `User` (uid 1000). Linux
-`limes-console start` uses the same rule for a non-root Kiri console container:
-`--group-add <socket-gid> --group-add 0` (deduplicated); a root bootstrap gets neither group nor
-`--userns=keep-id`. The state directory must be writable by uid 1000 and on WSL ext4: `up`
+in the console as `root:root` `0660`; the entry runs the direct-bind console as `User: "0:0"`
+with `HostConfig.GroupAdd: ["0"]` (deduplicated), so root opens the socket and the console's
+root ownership handoff chowns session/ephemeral/audit directories to `LIMES_LAUNCHER_USER`
+(default `1000:1000`) and the image user. The state directory must be on WSL ext4: `up`
 defaults `--state-dir` to `<WSL home>/.limes` (on the chosen distro's ext4; the `kiri` distro on
-0.3.4) and refuses a Windows-drive (DrvFs) state dir before creating anything; `up` creates the
-config and `secrets/` dirs in WSL and `chmod 700` on `secrets` (DrvFs config dirs cannot enforce
-POSIX modes — protect them with Windows ACLs). On the named-volume fallback (no roots mount and
-no direct bind) the console runs as `0:0` with `GroupAdd: ["0"]` and the state becomes a volume.
+0.3.4), refuses a Windows-drive (DrvFs) state dir before creating anything, and chowns the
+state directory to `1000:1000` for the session user. `up` creates the config and `secrets/`
+dirs in WSL and `chmod 700` on `secrets`; a DrvFs config dir cannot enforce POSIX modes, so
+protect it with Windows ACLs and let the root console write the secret store. On the
+named-volume fallback (no roots mount and no direct bind) the console runs as `0:0` with
+`GroupAdd: ["0"]` and the state becomes a volume.
 
 `HostConfig.RestartPolicy` comes from `--restart` (default `unless-stopped`): an exited console
 is restarted with the same environment and `/state`; `down` or an explicit stop does not.
@@ -385,7 +387,7 @@ Offline tests (no Kiri, key or container needed; Windows uses Bun for JS tests):
 bun test tools/limes-launcher/test
 ```
 
-On Windows the suite runs 149 tests: **136 pass + 13 platform skips** (the skips are
+On Windows the suite runs 151 tests: **138 pass + 13 platform skips** (the skips are
 POSIX-only: Unix sockets, `0600` mode bits, symlink/FS walker cases, SIGTERM cleanup, `/bin/sh`
 picker override and macOS path/volume flows). On POSIX those 13 run as well. `just ui-test`
 also uses Bun; `just` resolves its Python helpers through `uv` on Windows and `python3` on

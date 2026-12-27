@@ -185,6 +185,7 @@ async fn read_text_or_empty(path : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn install_fake_podman(home : String) -> String {
   let root = @core.join_path(home, "fake-podman")
   let bin = root + "/bin"
@@ -759,6 +760,7 @@ async test "one token sees every session and launch-only record; owner is attrib
 // --- create / quota / delete through a local launcher ---------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "create, quota, message and delete work through a local launcher" {
   let home = new_home("limes-console-local")
   let key_file = home + "/provider.key"
@@ -1033,6 +1035,7 @@ fn config_k8s(
 // --- k8s human channel and quota failures ---------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "k8s messages follow the shared human claim rules" {
   let home = new_home("limes-console-k8s-msg")
   let key_file = home + "/provider.key"
@@ -1196,6 +1199,7 @@ async test "k8s messages follow the shared human claim rules" {
 // --- spend quota and failed starts ----------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "spend quota refuses with 403 and failed starts are audited" {
   let home = new_home("limes-console-spend")
   let key_file = home + "/provider.key"
@@ -1709,6 +1713,7 @@ async test "socket: stop soft-stops the agent through the Engine API and audits 
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "create with provider writes the override before launch and validates it" {
   let home = new_home("limes-console-create-provider")
   let key_file = home + "/provider.key"

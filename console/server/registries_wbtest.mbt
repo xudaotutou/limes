@@ -101,6 +101,7 @@ async fn reg_json(
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn reg_server_body(
   name : String,
   url : String,
@@ -122,6 +123,7 @@ fn reg_server_body(
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn reg_artifact_json(name : String, visibility : String) -> String {
   let source = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let wasm = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
@@ -137,6 +139,7 @@ fn reg_artifact_json(name : String, visibility : String) -> String {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "providers API: CRUD, default, session override, write-only credential, audit and leases" {
   let home = new_home("limes-console-reg-providers")
   let config = registry_config(home, [])
@@ -493,6 +496,7 @@ async test "providers API: CRUD, default, session override, write-only credentia
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "secrets API: metadata only, write to the secret store, 409 while referenced" {
   let home = new_home("limes-console-reg-secrets")
   let config = registry_config(home, [])
@@ -623,6 +627,7 @@ async test "secrets API: metadata only, write to the secret store, 409 while ref
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "mcp-servers API: CRUD, allowlists, tools/artifact, catalogs, leases, validation and audit" {
   let home = new_home("limes-console-reg-mcp")
   let config = registry_config(home, [])

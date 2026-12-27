@@ -16,7 +16,7 @@ just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI test + release verify)
 just moon-console-golden  # console 43-case golden contract suite (CI test + release verify)
 # Docker only (not in just check): just console-container-test  (CI packaging + release publish; tests/console_container_tests.sh)
-# Node bridge + launcher tests: bun test tools/limes-launcher/test (149 tests: 149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows; CI runs node --test on Linux)
+# Node bridge + launcher tests: bun test tools/limes-launcher/test (151 tests: 151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows; CI runs node --test on Linux)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -32,8 +32,8 @@ ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the total to 1931 shell checks; wave 4 adds no shell check or gate line),
 **265** Rust tests, **831** MoonBit tests on main (wasm 116, js **111**, native **604**; console **542**
 = src 98, server **95**, core 66, launcher 156, session 41, db **57**, repo **2**, durable 27), **111** UI js tests, **1,593**
-wire assertions, **149** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
-149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
+wire assertions, **151** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
+151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
 (CI `packaging` + release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
 `/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills, the
@@ -776,7 +776,7 @@ release `artifacts` builds + `ui-test`); MoonBit UI tests are in `just moon-test
 jobs: `test` — build (`just kernel && just host && just gateway && just gateway-musl`), `just
 bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `just check`,
 `just edge-test`, Node launcher suite (CI runs `node --test tools/limes-launcher/test/*.test.mjs` on
-Linux; locally `bun test tools/limes-launcher/test`, 149 tests: 149 pass on POSIX, 136 pass + 13 POSIX-only skips on Windows) and
+Linux; locally `bun test tools/limes-launcher/test`, 151 tests: 151 pass on POSIX, 138 pass + 13 POSIX-only skips on Windows) and
 `just check-imports`; `ui` — Bun 1.4.5 + jsdom 26.1.0 setup, `just ui-check`, `just ui` and `just ui-test`;
 `integration` — `just kernel`, `cargo test --release -p limes --test concurrency` and
 `--test provider_conformance` (rust-cache `shared-key: test`); `packaging` —
@@ -862,7 +862,7 @@ offline and without a GUI:
   `darwin.test.mjs` suite (real HTTP-over-Unix-socket transport, macOS engine detection, state
   volume/create body, root user, config/secrets modes, bridge/browser, osascript picker, plus
   Windows PowerShell/`cmd.exe` picker branches with injected spawn).
-  Counts: **149** tests (**136** pass + **13** platform skips on Windows under Bun;
+  Counts: **151** tests (**138** pass + **13** platform skips on Windows under Bun;
   `bun test tools/limes-launcher/test`, CI runs `node --test tools/limes-launcher/test/*.test.mjs`;
   the skips are POSIX-only: Unix sockets, `0600` mode bits, symlink/FS walker cases, SIGTERM
   cleanup, `/bin/sh` picker override and macOS path/volume flows; the Kiri 0.3.4 native
@@ -930,6 +930,13 @@ the current source was exercised through the real console and gateway:
 - **Windows/Kiri socket E2E.** A console container on Kiri's WSL socket, sibling session
   containers, provider call and continuation were exercised as recorded in
   [Console on Windows and Kiri](kiri-local.md#verification).
+- **Windows/Kiri default state + DrvFs config E2E (2026-12-27, Kiri 0.3.4).** `up` with no
+  flags started the root console (`User=0:0`, `GroupAdd=[0]`) with the default WSL-ext4 state
+  `<WSL home>/.limes` and default DrvFs config `%APPDATA%\limes`; `POST /api/providers`
+  returned 201 (credential stored under the DrvFs `secrets/`), `POST /api/sessions` returned
+  201, and the session finished `done` (`turns=1`, 120/30 tokens, `summary="KIRI_MOCK_OK"`)
+  with transcript, `journal.jsonl`, gateway `audit/usage.jsonl` and workspace evidence. `down`
+  and cleanup removed the containers, state and config artifacts.
 - **Containerized console on Linux + Kiri (2026-12-26, Alma9).** The Linux host entry was run
   against Kiri 0.3.3 on the Alma9 host (`/run/kiri/docker.sock`, root bootstrap): the console
   image and a fresh `limes:dev` runtime image were built from this tree on the host with
@@ -953,7 +960,7 @@ the current source was exercised through the real console and gateway:
   `POST /api/toolhost/start` running and passing the toolhost container assertions, and restart keeping it running.
 - **Not run:** a real model provider over HTTPS (no key; the provider was a local HTTP
   mock), a real Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s
-  channel, a desktop browser, Windows, and installers/signed binaries.
+  channel, a desktop browser, a Windows CI runner, and installers/signed binaries.
   [limitations](limitations.md) records these; the two-artifact gateway fix and its root cause
   are in [gateway/README.md](../gateway/README.md).
 ## What is not run locally
@@ -965,8 +972,8 @@ the current source was exercised through the real console and gateway:
   smokes (CI `packaging`; release `verify`/`publish` also build and smoke the published
   toolhost image).
   Outside `just check` but run in CI/release: `just moon-console-smoke`/`-golden`,
-  `just ui-test`, `just edge-test` and the Node launcher tests (149 via Bun: 149 pass on POSIX;
-  136 pass + 13 POSIX-only skips on Windows; CI runs `node --test`).
+  `just ui-test`, `just edge-test` and the Node launcher tests (151 via Bun: 151 pass on POSIX;
+  138 pass + 13 POSIX-only skips on Windows; CI runs `node --test`).
 - **No live recorded run from this tree:** Docker/Podman/Kubernetes console plus
   file/repo/project/DB/tool flows (and P2 host bridge); WAL on Windows/Kiri DrvFs
   (unsupported); macOS launch/volume/picker/browser; rootless vs rootful Podman; a real model

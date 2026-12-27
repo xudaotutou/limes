@@ -1740,6 +1740,7 @@ async test "files: workspace previews by allow-list and magic; downloads; stat; 
 // --- artifacts ------------------------------------------------------------------------
 
 ///|
+#cfg(not(platform="windows"))
 async test "files: snapshot_outputs snapshots lazily, keeps history and replaces changed files" {
   let home = fh_home("files-artifacts-out")
   let limits = FileLimits::default()
@@ -2054,6 +2055,7 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "files: pin_artifact snapshots, replaces, enforces limits; artifact previews and errors" {
   let home = fh_home("files-artifacts-pin")
   let limits = FileLimits::default()

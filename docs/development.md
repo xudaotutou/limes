@@ -249,7 +249,7 @@ neither token reaches the other side. Flow and limits:
 ```bash
 just bridge-test                 # built Linux bridge binary + scripted LIMES_HOST_BRIDGE_PICKER
 moon test console/src            # bridge protocol/lifecycle/picker/CLI unit + loopback tests
-bun test tools/limes-launcher/test   # Node bridge + launcher lifecycle tests (149: 149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows)
+bun test tools/limes-launcher/test   # Node bridge + launcher lifecycle tests (151: 151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows)
 just ui-test                     # jsdom wire test with a fake bridge server
 ```
 

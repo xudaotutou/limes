@@ -233,6 +233,7 @@ fn tw_tool_count(home : String) -> Int32 {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn tw_event_total(home : String) -> Int32 {
   match @db.list_control_events(home) {
     Ok(items) => items.length()
@@ -987,6 +988,7 @@ async test "p1 tools: shared auto-global, pending grant/reject/revoke lifecycle,
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "p1 tools: /mcp error paths, operator auth/405/404, proposals disabled, not-served and catalog on create" {
   // --- app A: proposals on, toolhost + self URL configured -------------------------------
   let home = new_home("limes-console-p1-tools-errors")

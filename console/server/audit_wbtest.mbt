@@ -43,6 +43,7 @@ fn audit_detail_of(event : Map[String, @json.Json]) -> Map[String, @json.Json] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn audit_event_named(
   events : Array[Map[String, @json.Json]],
   action : String,
@@ -61,6 +62,7 @@ fn audit_event_named(
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn audit_event_action(
   events : Array[Map[String, @json.Json]],
   action : String,
@@ -74,6 +76,7 @@ fn audit_event_action(
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn audit_event_secret(
   events : Array[Map[String, @json.Json]],
   action : String,
@@ -337,6 +340,7 @@ async test "audit API: limit above 500 clamps to 500 and next_before continues" 
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "audit API: registry actions record target detail and never secret values" {
   let home = new_home("limes-console-audit-registry-detail")
   let config = registry_config(home, [

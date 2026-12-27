@@ -1141,6 +1141,7 @@ async test "file sources are refused on a console without shared session storage
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "create with sources materializes the seed, requires shell, and replays" {
   files_lock()
   defer files_unlock()
@@ -1782,6 +1783,7 @@ async fn files_write_bytes(home : String, rel : String, bytes : Bytes) -> Unit {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "workspace tree, safe previews, downloads and diff" {
   files_lock()
   defer files_unlock()

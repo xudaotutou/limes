@@ -51,12 +51,14 @@ fn bridge_args_after(args : Array[String], flag : String) -> String? {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_sh_quote(text : String) -> String {
   "'" + text.replace_all(old="'", new="'\\''") + "'"
 }
 
 ///|
 /// Write an executable picker script that runs `body` under `/bin/sh`.
+#cfg(not(platform="windows"))
 async fn bridge_write_picker(
   root : String,
   name : String,
@@ -75,6 +77,7 @@ async fn bridge_write_picker(
 ///|
 /// A picker script that returns `snapshot_dir` for purpose=snapshot and `save_dir`
 /// for purpose=save; `cancelled` makes it exit non-zero.
+#cfg(not(platform="windows"))
 async fn bridge_picker_for(
   root : String,
   name : String,
@@ -145,6 +148,7 @@ fn bridge_json_error(response : BridgeRawResponse) -> String raise {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_json_strings(value : @json.Json, key : String) -> Array[String] {
   match value {
     @json.Json::Object(map) =>
@@ -166,6 +170,7 @@ fn bridge_json_strings(value : @json.Json, key : String) -> Array[String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_json_bool(value : @json.Json, key : String) -> Bool {
   match value {
     @json.Json::Object(map) =>
@@ -178,6 +183,7 @@ fn bridge_json_bool(value : @json.Json, key : String) -> Bool {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_json_int(value : @json.Json, key : String) -> Int32? {
   match value {
     @json.Json::Object(map) =>
@@ -885,6 +891,7 @@ async test "bridge: picker output, purpose env and auto-detect fallbacks" {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "bridge: deterministic walk sorts byte-wise, hashes, skips and never follows symlinks" {
   let root = @fs.tmpdir(prefix="limes-bridge-walk-")
   let outside = @fs.tmpdir(prefix="limes-bridge-outside-")
@@ -1190,6 +1197,7 @@ test "bridge: grant table evicts oldest at 64 and baselines pick the newest snap
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "bridge: state file is atomic, 0600, token-free and parses strictly" {
   let root = @fs.tmpdir(prefix="limes-bridge-state-")
   let path = @core.join_path(root, "host-bridge.json")
@@ -1973,6 +1981,7 @@ fn bridge_bytes(text : String) -> Bytes {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn bridge_fixture(path : String, content : String) -> Unit {
   match path.rev_split_once("/") {
     Some((dir, _)) =>
@@ -1987,6 +1996,7 @@ async fn bridge_fixture(path : String, content : String) -> Unit {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async fn bridge_mkdirp(path : String) -> Unit {
   @fs.mkdir(path, recursive=true, allow_existing=true) catch {
     _ => ()
@@ -1995,6 +2005,7 @@ async fn bridge_mkdirp(path : String) -> Unit {
 
 ///|
 /// Collect file paths under `dir` whose basename starts with `.limes-bridge-tmp-`.
+#cfg(not(platform="windows"))
 async fn bridge_find_temp_files(dir : String) -> Array[String] {
   let found : Array[String] = []
   let stack : Array[String] = [dir]
@@ -2016,11 +2027,13 @@ async fn bridge_find_temp_files(dir : String) -> Array[String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_json_body(purpose : String) -> Bytes {
   bridge_bytes("{\"purpose\":\"" + purpose + "\"}")
 }
 
 ///|
+#cfg(not(platform="windows"))
 fn bridge_plan_body(paths : Array[String]) -> Bytes {
   let builder = StringBuilder()
   builder.write_string("{\"paths\":[")
@@ -2287,6 +2300,7 @@ async test "bridge protocol: health, CORS preflight, origin/host/token gates and
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "bridge protocol: picker, snapshot grant, manifest, verified reads and changed files" {
   let root = @fs.tmpdir(prefix="limes-bridge-snapshot-")
   let snap = @core.join_path(root, "snap")
@@ -2743,6 +2757,7 @@ async test "bridge protocol: picker, snapshot grant, manifest, verified reads an
 
 ///|
 /// Extract the manifest's `files[].path` list from a `GET /grants/{id}` response.
+#cfg(not(platform="windows"))
 fn emitted_manifest_paths(meta : @json.Json) -> Array[String] {
   match meta {
     @json.Json::Object(map) =>
@@ -2768,6 +2783,7 @@ fn emitted_manifest_paths(meta : @json.Json) -> Array[String] {
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "bridge protocol: export plan, overwrite/changed confirmation, atomic writes and traversal refusal" {
   let root = @fs.tmpdir(prefix="limes-bridge-export-")
   let save = @core.join_path(root, "save")
@@ -3332,6 +3348,7 @@ async test "bridge protocol: export plan, overwrite/changed confirmation, atomic
 }
 
 ///|
+#cfg(not(platform="windows"))
 async test "bridge protocol: snapshot limits, raw upload limit, no picker and single picker" {
   // 1. Snapshot limits: max 1 file / 100 bytes / 5 bytes per file.
   let root = @fs.tmpdir(prefix="limes-bridge-limits-")
