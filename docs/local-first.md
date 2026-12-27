@@ -1120,7 +1120,7 @@ store](operations.md#console-state-store-sqlite-wal).
 
 ### Storage layers and ownership (ADR 0037)
 
-[ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the layering and the one-writer-per-fact rule behind these stores:
+[ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the **target** layering and the one-writer-per-fact rule behind these stores (today only the audit sink is a core-held port; `console/server` calls `console/repo`/`console/durable` and `console/launcher` calls `console/repo` directly):
 interfaces → core/ports → durable adapter (`console/durable`), repository layer (`console/repo`), SQLite adapter (`console/db`), runtime
 adapter (`console/launcher`); the host, gateway and toolhost own their durable facts (`journal.jsonl`/`checkpoints/`, `audit/usage.jsonl`,
 the managed toolhost's `tools/state/idempotency.json`).
@@ -1135,9 +1135,9 @@ the managed toolhost's `tools/state/idempotency.json`).
   `console/launcher` have **0** direct `@db` references (was 131/28), and `@db` appears only in `console/db` and `console/repo`;
   `scripts/check-console-layers.sh` (in `just check`, 6 `ok` lines) gates this with 0/0 ceilings and keeps core/durable off both.
 - **Still debt:** there is no outbox table (schema v7) or reconciler, so a crash between a DB row and a derived file (for example a
-  catalog) can leave the projection missing/stale until the next explicit boundary; core's remaining filesystem reads and the Postgres
-  seam remain Phase 3/ADR 0032. Durable-first (write the owning fact, then the derived projection) is the rule; outbox/reconcile is
-  Phase 4. A journal/checkpoint is reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never auto-repaired,
+  catalog) can leave the projection missing/stale until the next explicit boundary; core's remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and the Postgres
+  seam remain Phase 3/ADR 0032. The target rule is durable-first (write the owning fact, then the derived projection); outbox/reconcile is
+  Phase 4, so today the explicit write order/rollback is what holds. A journal/checkpoint is reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never auto-repaired,
   auto-resumed or retried.
 
 Ownership matrix, phases and Freehand guardrails: [ADR 0037](adr/0037-durable-and-sqlite-layers.md#freehand-check); compact summary:
@@ -1151,7 +1151,7 @@ Ownership matrix, phases and Freehand guardrails: [ADR 0037](adr/0037-durable-an
   plus `<config>/secrets` and `git.token` to back up. **One console replica** (one
   writer; multi-node/HA is Phase 3 Postgres). **Kubernetes:** the DB lives on the console's own `/state` PVC (`limes-console-state`), single-node in
   Phase 1. **Windows/Kiri:** state root on a WSL ext4/Kiri volume, not DrvFs. **Ownership:** host-owned, outside the agent's write reach; the console is
-  the only DB writer; the toolhost reads only `<home>/tools/active` and writes only its own state under `<home>/tools/state`; session records remain model-writable files; human-file bytes sit on the read-only
+  the only DB writer; the toolhost reads `<home>/tools/active` and its own state under `<home>/tools/state/idempotency.json`, and writes only that state; session records remain model-writable files; human-file bytes sit on the read-only
   `/human` channel. Detail: [architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files).
 
 ### Legacy files: imported once, then `.imported`
@@ -1367,7 +1367,7 @@ limes-mcp call limes_tools hello_tool '{"text":"x"}'
 The call appears in the gateway ledger as `mcp:<server>/<tool>`; the result is ordinary untrusted tool output. Arbitrary commands are refused by the
 tool-first policy, and a call is one shell + CLI round trip (no typed `tools` import: ADR 0029).
 
-**Limits and safety.** The toolhost reads only `<home>/tools/active`, writes only `<home>/tools/state/idempotency.json`, never `console.db`, and
+**Limits and safety.** The toolhost reads `<home>/tools/active` and its own `<home>/tools/state/idempotency.json`, writes only that state, never `console.db`, and
 holds no DB/compiler/provider/MCP key. The active directory is mounted read-only and the state directory read-write; the toolhost stays on the
 private console network and is never published publicly (it executes artifacts).
 `limes:code-moonbit` is the only builder image. Quotas, size limits and digest validation reject clearly and never truncate. The **Proposals** view

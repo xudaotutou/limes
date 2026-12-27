@@ -14,8 +14,9 @@ MoonBack 0.9.0: its inner loop is the MoonBit toolchain (`just moon-check`, `moo
 Every entry point is a `just` recipe ([ADR 0022](adr/0022-moonbit-first-language-policy.md) §4): run
 `just <recipe>`, never `sh path/to/script.sh`; `scripts/` and `tests/` are what a recipe calls, and `just --list`
 is the surface. The one requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a gate
-*inside* an image has no `just` and calls its script directly. JS tests run under Bun (`just ui-test` and
-`bun test tools/limes-launcher/test`); the jsdom wire test uses **jsdom 26.1.0** (`npm install --prefix
+*inside* an image has no `just` and calls its script directly. JS tests run locally under Bun (`just ui-test` and
+`bun test tools/limes-launcher/test`); CI runs the launcher suite under `node --test` and the
+jsdom wire test under Bun. The wire test uses **jsdom 26.1.0** (`npm install --prefix
 /tmp/domtest jsdom@26.1.0`; jsdom 31's undici interceptors are not available under Bun yet). On Windows `just`
 also resolves its Python helper scripts through `uv` (the default `PYTHON` is `uv run --no-project --python
 3.12 python`, while Linux/macOS use `python3`).
@@ -218,7 +219,7 @@ neither token reaches the other side. Flow and limits:
 ```bash
 just bridge-test                 # built Linux bridge binary + scripted LIMES_HOST_BRIDGE_PICKER
 moon test console/src            # bridge protocol/lifecycle/picker/CLI unit + loopback tests
-bun test tools/limes-launcher/test   # Node bridge + launcher lifecycle tests (149: 136 pass + 13 Windows skips)
+bun test tools/limes-launcher/test   # Node bridge + launcher lifecycle tests (149: 149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows)
 just ui-test                     # jsdom wire test with a fake bridge server
 ```
 
@@ -384,7 +385,7 @@ until release `verify`, `artifacts` and `integration` have all passed.
 | job | what it runs |
 |---|---|
 | `test` | build (`just kernel && just host && just gateway && just gateway-musl`), `just bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `just check`, optional edge suite, Node launcher suite, `just check-imports` |
-| `ui` | `just ui-check`, `just ui`, jsdom setup and `just ui-test` (the bundle + wire test) |
+| `ui` | `just ui-check`, `just ui`, Bun 1.4.5 + jsdom 26.1.0 setup and `just ui-test` (the bundle + wire test) |
 | `integration` | `just kernel`, `cargo test --release -p limes --test concurrency`, `--test provider_conformance` (shares the `test` rust-cache via `shared-key: test`) |
 | `packaging` | dev images (`limes-toolhost:dev`, `limes:code-moonbit`) + smokes; `limes:dev` and both console variants once (`just console-images`); local-slim/K8s-full assertions; `just console-container-test` with `REQUIRE=1` |
 
@@ -393,7 +394,7 @@ until release `verify`, `artifacts` and `integration` have all passed.
 | job | what it runs |
 |---|---|
 | `verify` | full offline suite (`just check`, with bubblewrap installed so the local-sandbox checks run), console smoke + golden, toolhost image build + `tool-hello` fixture smoke |
-| `artifacts` | Rust musl binaries in parallel with the MoonBit chain (`kernel`, `gateway-musl`, `ui`, `console-musl`, `toolhost-musl`), artifact checks, `just ui-test`; uploads `image-artifacts` |
+| `artifacts` | Rust musl binaries in parallel with the MoonBit chain (`kernel`, `gateway-musl`, `ui`, `console-musl`, `toolhost-musl`), artifact checks, Bun + jsdom 26.1.0 setup and `just ui-test`; uploads `image-artifacts` |
 | `integration` | Rust `concurrency` + `provider_conformance`, `just edge-test`, Node launcher suite |
 | `publish` | `needs: [artifacts, verify, integration]`; installs `just`, downloads artifacts and restores exec bits, rebuilds the `:release` runtime/console/toolhost images from the GHA cache, runs the baseline image smokes plus `just console-container-test` against `:release`, then logs in, pushes, attests and writes the summary |
 
@@ -462,7 +463,7 @@ console/src/                       executable + Linux host setup/start/down boot
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies,
                                    session-file handlers (`files.mbt`: upload streaming, workspace,
                                    sources, diff, artifacts, P1a `/human-files`, `/api/host`; reads
-                                   from launcher/db), P1b `/api/projects`, `/export/patch`, `/push`,
+                                   from launcher/repo/durable/session), P1b `/api/projects`, `/export/patch`, `/push`,
                                    the model-facing `/mcp` control endpoint and `/api/tool-proposals`
                                    (Phase 1 tool sedimentation), ADR 0035 person APIs
                                    (`registries.mbt`: providers, MCP servers, secrets, skills,
@@ -478,7 +479,9 @@ console/core/                      config (incl. person label, secret store and 
                                    import), quota, retention, core `ProviderRecord`/`McpServerRecord`/
                                    `ActiveToolRecord` + MCP control/effective catalog helpers
                                    (`limes_control`, per-session catalogs), and LLM provider
-                                   registry/lease over core records + the secret store
+                                   registry/lease over core records + the secret store; core's remaining
+                                   filesystem reads/writes (quota, retention, secret-store reads, MCP
+                                   catalog writes) stay here until Phase 3 moves them behind ports
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
                                    person-triggered continuation (`continue_session` → `--resume`),
                                    legacy host-CLI profiles, K8s Pods, launch records (via `console/repo`,
@@ -504,17 +507,19 @@ console/db/                        SQLite adapter: SQLite through
                                    `chmod`/`rename` externs only; no C files or hand-written SQLite
                                    bindings); only package that calls SQLite; statically linked;
                                    ADR 0032/ADR 0033/ADR 0035
-console/repo/                      ADR 0037 Phase 3 repository layer (`records.mbt`, `repo.mbt`
-                                   + `files`/`human_files`/`git`/`projects`/`audit`/`registry`/
-                                   `skills`/`tools`/`discovery`/`loaders`): domain records (`SourceRecord`,
-                                   `ArtifactRecord`, `HumanFileRecord`, `ProjectRecord`,
-                                   `AuditEventRecord`/`AuditPageRecord`, `ProviderEntry`,
-                                   `McpServerEntry`, `SecretRecord`, `ToolhostRecord`, `SkillRecord`,
-                                   `ToolRecord`/`ToolBuildRecord`/`GrantRecord`/
-                                   `ControlEventRecord`, …) and domain-oriented persistence
-                                   functions over `console/db`; `audit_sink()` backs core's audit
-                                   port; row mapping and use-case transactions here; no policy, no
-                                   filesystem writes/spawn/network/secrets
+console/repo/                      ADR 0037 Phase 3 repository layer: `files.mbt`
+                                   (`SourceRecord`/`ArtifactRecord`), `human_files.mbt`
+                                   (`HumanFileRecord`), `git.mbt`, `projects.mbt` (`ProjectRecord`),
+                                   `records.mbt` (launch JSON), `audit.mbt`
+                                   (`AuditEventRecord`/`AuditPageRecord`, `audit_sink()`),
+                                   `registry.mbt` (`ProviderEntry`/`McpServerEntry`/`SecretRecord`/
+                                   `ToolhostRecord`), `skills.mbt` (`SkillRecord`), `tools.mbt`
+                                   (`ToolRecord`/`ToolBuildRecord`/`GrantRecord`/
+                                   `ControlEventRecord`), `discovery.mbt`, `loaders.mbt`, marker
+                                   `repo.mbt`; domain-oriented persistence functions over
+                                   `console/db`; `audit_sink()` backs core's audit port; row mapping
+                                   and use-case transactions here; no task policy, no filesystem
+                                   writes/spawn/network/secrets (only persistence guards)
 console/durable/                   ADR 0037 Phase 2 read model (`sha256.mbt`, `journal.mbt`, 13
                                    tests): read-only host facts over
                                    `<home>/sessions/<id>/{journal.jsonl,checkpoints/latest.json,

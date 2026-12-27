@@ -547,7 +547,7 @@ through `console/repo` → `console/db`, with artifact files written by `console
 `console/launcher/{secrets,skills}.mbt`, and the managed toolhost container by `console/launcher/toolhost.mbt`. `console/core` production code
 imports no `console/db`: it owns domain records (`ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`) and an audit sink port installed by the
 server (`repo.audit_sink()`), so the same append-only `console_audit` rows (detail included) are still written through `console/db`. The
-toolhost reads only `<home>/tools/active`, writes only its own state under `<home>/tools/state`, and never reads or writes `console.db`. The DB
+toolhost reads `<home>/tools/active` and its own state under `<home>/tools/state/idempotency.json`, writes only that state, and never reads or writes `console.db`. The DB
 is host-owned and outside the agent's write reach (local `/state` read-only; on K8s on the console's own PVC); it is not encrypted and has no per-user
 ACLs — the token holder can read every row, and backups must be protected like session records and the audit ledger. `DELETE`/stop/rollback errors and
 warnings name `<home>/console.db` where they used to name `launches.jsonl`.
@@ -561,16 +561,18 @@ stays verified with `events_after_checkpoint`), `stale` (digest mismatch or `jou
 route writes nothing, repairs nothing, records no audit row and returns no token; `unknown` starts and stale checkpoints are facts, never
 advice or a retry signal. There is no browser view for the facts yet.
 
-**Storage layers and remaining debt (ADR 0037).** [ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the layering
+**Storage layers and remaining debt (ADR 0037).** [ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the **target** layering
 (interfaces → core/ports → durable adapter `console/durable`, repository layer `console/repo`, SQLite adapter `console/db`, runtime adapter
-`console/launcher`) and one writer per fact; the compact diagrams/matrix are in
+`console/launcher`) and one writer per fact; today only the audit sink is a core-held port, while `console/server` calls `console/repo`/`console/durable` and `console/launcher` calls `console/repo`
+directly (target vs implemented diagram in [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane)). The matrix is in
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane). Implemented: Phase 1 (core off `@db` with domain
 records + audit sink port; console continuation via host `--resume`; managed toolhost `tools/state` mount); Phase 2 read model
 (`console/durable` + read-only `GET /api/sessions/{id}/journal`, described above); Phase 3 repository layer (`console/repo`; server/launcher
 direct `@db` **0/0**, `@db` only in `console/db` and `console/repo`, 6 `ok` gate lines). Not implemented / debt: the file store still lives
-in `console/launcher` and there is no journal UI (Phase 2 remainder); core's remaining filesystem reads (quota/retention/catalog) and the
-Postgres seam remain Phase 3/ADR 0032; no schema-v7 outbox or reconciler (Phase 4) — durable-first is the rule, but a crash between a DB row
-and a derived file can leave the projection missing/stale until the next explicit boundary. Console continuation is person-triggered only;
+in `console/launcher` and there is no journal UI (Phase 2 remainder); core's remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and
+the Postgres seam remain Phase 3/ADR 0032; no schema-v7 outbox or reconciler (Phase 4) — durable-first is the target rule, and today's
+explicit ordering/rollback is what holds while a crash between a DB row and a derived file can still leave the projection missing/stale
+until the next explicit boundary. Console continuation is person-triggered only;
 no auto-resume/retry/replay; a missing-journal legacy session runs the new task and states that no journal exists; empty `--resume` with no
 journal still errors. `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate.
 

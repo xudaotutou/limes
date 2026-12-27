@@ -176,7 +176,7 @@ pub(all) struct Task {
   variable is unset or empty. `default_home_base()` is the `~/.limes` half without
   consulting `LIMES_HOME` (the fallback the console and host share). Empty variables count
   as unset; values are otherwise used verbatim (the console config layer trims its own
-  variables, matching `crates/console`).
+  variables, matching the historical Rust console (`crates/console`, since removed)).
 - **Reading never fails.** A torn, missing, unreadable or mistyped file is an absence, not an
   error. Only `open` (not a directory), `send_human`/`request_stop` (writes/signals) and
   their helpers return `Err`.

@@ -27,9 +27,10 @@ reads or writes `console.db`; the server never runs tools;
 the console's person-triggered continuation calls the socket launcher's `continue_session`
 (`--resume`).
 
-The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
-`auth.rs`). The rules below were checked against a real `target/debug/limes-console` over
-loopback, and the golden contract harness in `console/tests/` is the ongoing parity gate.
+The HTTP contract is the historical Rust console's (`crates/console/src/lib.rs`, `api.rs`,
+`assets.rs`, `auth.rs`; the Rust console was removed with the MoonBit port). The rules below were
+checked against a real `target/debug/limes-console` over loopback at the time of the port, and the
+golden contract harness in `console/tests/` is the ongoing parity gate.
 
 ## Public API
 

@@ -6,8 +6,8 @@ Engine API (Kiri, Docker and Podman profiles), the legacy host-CLI local contain
 `<home>/console.db`, the per-session owner file, the human channel (messages, P1a human files
 and P1b `project.md`), the session file store (including the model-declared artifact manifest),
 P1b Git repository sources/Projects/push, runtime probes, and failure diagnostics.
-The Rust sources under `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs` are
-the behavior oracle; this package ports that behavior and adds the runtime-profile
+The removed Rust console's `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs`
+were the historical behavior oracle; this package ports that behavior and adds the runtime-profile
 requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
 local gateway's usage-ledger mount and root-console directory ownership).
 
@@ -698,8 +698,8 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   (`files`/`human_files`/`artifact_manifest`/`git`/`tools`/`secrets`/`skills`/`toolhost`) — moving
   it to `console/durable` is the remaining Phase 2 work; the read-only journal/checkpoint/transcript
   model is in `console/durable`. `console/launcher` production code has **0** direct `@db`
-  references (it calls `console/repo`); moving core's remaining filesystem reads and the Postgres
-  seam remain Phase 3, and the schema-v7 outbox/reconciler remain Phase 4. Continuation stays
+  references (it calls `console/repo`); moving core's remaining filesystem reads/writes (quota,
+  retention, secret-store reads, MCP catalog writes) and the Postgres seam remain Phase 3, and the schema-v7 outbox/reconciler remain Phase 4. Continuation stays
   person-triggered only (no auto-resume/retry/replay).
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
@@ -727,10 +727,10 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   `LIMES_AUDIT_FILE=/audit/usage.jsonl`.
 - **Windows `.cmd` execution** is implemented as `cmd.exe /C` in `program_for_command` and
   covered by a pure test, but was not executed on a Windows host here.
-- **Id validation** is duplicated from `crates/console/src/ids.rs` inside this package
-  (`validate_session_id`) so the launcher does not depend on `console/core`. The rules
-  match Rust; when core exports its own validator, dedupe (the launcher accepts any
-  validator with the same contract).
+- **Id validation** is duplicated from the removed Rust console's `crates/console/src/ids.rs`
+  inside this package (`validate_session_id`) so the launcher does not depend on `console/core`.
+  The rules match that historical implementation; when core exports its own validator, dedupe
+  (the launcher accepts any validator with the same contract).
 - **Stop inspects by name to obtain the ID and labels, then deletes by ID** (the handle
   is rebuilt from the session id and carries names, not IDs). External same-name
   containers are still never removed; this is the closest faithful reading of "validate

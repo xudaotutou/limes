@@ -6,21 +6,26 @@ Domain-oriented persistence functions for the console control plane (Phase 3 of
 adapter (schema, migrations, row types). Row mapping and transactions that belong to one
 control-plane use case live here.
 
-Modules (`records.mbt`, `repo.mbt` + `files`/`human_files`/`git`/`projects`/`audit`/`registry`/
-`skills`/`tools`/`discovery`/`loaders`):
+Modules and the records they own:
 
-- `records.mbt` — repository/domain records (`SourceRecord`, `ArtifactRecord`,
-  `HumanFileRecord`, `ProjectRecord`, `AuditEventRecord`/`AuditPageRecord`, `ProviderEntry`,
-  `McpServerEntry`, `SecretRecord`, `ToolhostRecord`/`ToolhostStateRecord`, `SkillRecord`,
-  `ToolRecord`/`ToolBuildRecord`/`GrantRecord`/`ControlEventRecord`, …);
-- `audit.mbt` — audit append/read use cases; `audit_sink()` returns the `@core.ConsoleAuditSink`
-  the server installs at composition;
-- `loaders.mbt` / `registry.mbt` — provider/MCP/active-tool record loads (mapped by the server
-  to core records) and person-registry CRUD;
-- `files.mbt`, `human_files.mbt`, `git.mbt`, `projects.mbt` — file-fact, human-file, Git-source
-  and Project rows;
-- `skills.mbt`, `tools.mbt`, `discovery.mbt` — skill, tool/build/grant/control-event and MCP
-  discovery persistence.
+- `files.mbt` — `SourceRecord`, `ArtifactRecord`, file-fact reads/writes and `file_facts_mode`;
+- `human_files.mbt` — `HumanFileRecord` reads/insert;
+- `git.mbt` — Git repository-source guards and rollback over the file-fact rows;
+- `projects.mbt` — `ProjectRecord` CRUD;
+- `records.mbt` — launch-record JSON accessors (append/current/find by request id); no record
+  types;
+- `audit.mbt` — `AuditEventRecord`, `AuditPageRecord`, audit append/read use cases and
+  `audit_sink()`, which returns the `@core.ConsoleAuditSink` installed by the server at
+  composition;
+- `registry.mbt` — `ProviderEntry`, `McpServerEntry`, `SecretRecord`, `ToolhostRecord` and
+  provider/MCP/secret/toolhost CRUD plus the reusable provider/MCP loaders;
+- `skills.mbt` — `SkillRecord` and skill CRUD;
+- `tools.mbt` — `ToolRecord`, `ToolBuildRecord`, `GrantRecord`, `ControlEventRecord` and
+  tool/build/grant/control-event persistence;
+- `discovery.mbt` — `McpDiscoveryTarget`/`McpDiscoverySave` and the guarded save of discovered
+  MCP tools (re-reads the server and refuses a concurrent transport/credential change);
+- `loaders.mbt` — `ToolhostStateRecord`, active-tool loaders and the narrow toolhost-state read;
+- `repo.mbt` — package marker only.
 
 Status: **implemented**. `console/server` and `console/launcher` production code has **0**
 direct `@db` references (was 131/28); `@db`/`limes/console/db` appear only in `console/db` and
@@ -34,8 +39,10 @@ Rules:
 - only `console/db` imports `moonbit-community/sqlite3`; `@db` references live in `console/db`
   and `console/repo`;
 - no filesystem writes, no process spawn, no network, no key/secret values;
-- no policy: validation stays in core; this layer maps rows, returns records and performs
-  persistence use cases;
+- no task/model policy or HTTP/domain validation (those stay in core/server/launcher); only
+  persistence mapping and consistency guards (for example the guarded MCP-discovery save);
+- Freehand: persistence and consistency guards only — no advice, ranking, retry/replay/resume
+  or auto-adopt/repair decision is made here; the repository never invents task facts;
 - return domain/repo records, not `@db.*Row` values;
 - a use case that touches both SQLite and durable files is coordinated by composition/core (the
-  repository does the DB half; durable-first/outbox is ADR 0037 Phase 4).
+  repository does the DB half; durable-first/outbox is ADR 0037 Phase 4, not implemented).

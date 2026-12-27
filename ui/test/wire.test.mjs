@@ -5,15 +5,17 @@
 // paste a token, connect, pick a session, type a message, ask for a stop, and finally
 // find out what a 401 does. Run it after the UI is built:
 //
-//   just ui
-//   node ui/test/wire.test.mjs        # from the repository root
+//   just ui-test                     # build + run; uses Bun (jsdom@26.1.0)
+//   bun ui/test/wire.test.mjs       # or directly from the repository root
 //
 // `just ui` is the one build the page and the console image use: it writes
 // `build/ui/app.js` + `build/ui/index.html`, and this test reads that directory. There is no
 // second staging copy to keep in sync. A checkout that already has `ui/dist` (the older
 // manual workflow) still works: `dist/` is tried first, then `build/ui`.
 //
-// If `jsdom` is not installed next to this repository, a copy in /tmp/domtest is used.
+// jsdom resolution tries `/tmp/domtest/node_modules`, `ui/node_modules` and
+// `ui/test/node_modules` before a bare require; use jsdom@26.1.0 under Bun (jsdom 31's
+// undici interceptors are unavailable there).
 
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";

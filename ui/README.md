@@ -689,7 +689,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,593** assertions against jsdom with a stubbed `fetch`
+`bun ui/test/wire.test.mjs` (or `just ui-test`) runs **1,593** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion
@@ -755,15 +755,19 @@ container has no `libglib`/`nss`, so it cannot run a browser locally).
 
 ```sh
 # from the repository root, after building build/ui
-node ui/test/wire.test.mjs
+bun ui/test/wire.test.mjs
 ```
 
-jsdom is not a package dependency of this repository. The test looks for it next to the
-repository first and then in `/tmp/domtest/node_modules`; if neither has it:
+jsdom is not a package dependency of this repository. The test tries
+`/tmp/domtest/node_modules`, `ui/node_modules` and `ui/test/node_modules` before a bare
+resolution; if none has it:
 
 ```sh
 npm install --prefix /tmp/domtest jsdom@26.1.0
 ```
+
+Use **jsdom 26.1.0** under Bun: jsdom 31's undici interceptors are not available in Bun 1.4.5
+(and Bun's bare-require auto-install would otherwise pull that latest version).
 
 ## Implementation notes
 

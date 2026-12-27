@@ -692,13 +692,14 @@ picker path is unproven live. Limits and boundaries:
     `verified`/`stale`/`missing`/`invalid`, warnings) behind `GET /api/sessions/{id}/journal`; it does not
     write or repair the journal/checkpoint, project the gateway usage ledger or toolhost idempotency state, and has no
     browser UI (API-only). The **file store still lives in `console/launcher`**; moving it to `console/durable`
-    is the remaining Phase 2 work. `console/core`'s remaining filesystem reads (quota/retention/catalog) and
+    is the remaining Phase 2 work. `console/core`'s remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and
     the Postgres seam remain Phase 3/ADR 0032. Console continuation passes `--resume` and the host builds the
     factual briefing; K8s/local legacy continuation is unsupported. There is **no schema-v7 outbox and no
-    reconciler** (Phase 4): durable-first is the rule, but a crash between a DB row and a derived file (for
-    example an MCP catalog) can leave the projection missing/stale until the next explicit boundary; nothing
+    reconciler** (Phase 4): the target rule is durable-first, but a crash between a DB row and a derived file (for
+    example an MCP catalog) can leave the projection missing/stale until the next explicit boundary; today nothing
     auto-adopts, auto-repairs, auto-resumes or auto-retries a projection, task, tool or LLM call, and
-    `unknown` stays unknown. A stale checkpoint or unknown start is reported as a fact, never a retry signal.
+    `unknown` stays unknown (a future outbox would retry only idempotent host-owned storage writes, never
+    task/tool/LLM calls). A stale checkpoint or unknown start is reported as a fact, never a retry signal.
     `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate. A backup set adds
     `<home>/tools/state/` with `tools/`; the read model adds no backup item (journal/checkpoint/transcript are
     the existing `sessions/<id>/` files); restore is a person action and never auto-runs reconcile, adopt or

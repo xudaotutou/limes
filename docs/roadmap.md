@@ -57,7 +57,7 @@ same-day wave-2 closure adds the read-only `console/durable` model + `GET /api/s
 (facts only, no UI, no decisions) and the `console/repo` repository layer, driving
 server/launcher direct `@db` to **0/0** (was 131/28; `@db` only in `console/db` and `console/repo`).
 Remaining: file-store split out of `console/launcher`, a journal UI, core's remaining
-filesystem reads + the Postgres seam, and the schema-v7 outbox/reconciler (Phase 4). **K8s toolhost
+filesystem reads/writes + the Postgres seam, and the schema-v7 outbox/reconciler (Phase 4). **K8s toolhost
 lifecycle and skill delivery remain the platform follow-up**; a browser Audit view and narrow
 concurrency/real-runtime coverage are still open.
 
@@ -1035,11 +1035,12 @@ import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt
   (audit actions/detail, read API, projects, file facts, skills rollback, tool proposals,
   MCP discovery, provider/MCP/active-tool loading, toolhost status).
 - **Not implemented, stated honestly:** file/blob-store extraction out of `console/launcher`
-  (Phase 2); a journal UI; core's remaining filesystem reads (quota/retention/catalog) and the
+  (Phase 2); a journal UI; core's remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and the
   Postgres seam (Phase 3); the schema-v7 outbox and reconciler (Phase 4); K8s toolhost
-  lifecycle/skill delivery (parked). Durable-first is the rule, but a crash between a DB row and
+  lifecycle/skill delivery (parked). The target rule is durable-first, but a crash between a DB row and
   a derived file can leave the projection missing/stale until the next explicit boundary;
-  nothing auto-adopts/repairs/retries/resumes. `session.db`/`usage.db` and Postgres remain
+  today nothing auto-adopts/repairs/retries/resumes (a future outbox would retry only idempotent
+  host-owned storage writes, never task/tool/LLM calls). `session.db`/`usage.db` and Postgres remain
   ADR 0032 Phase 2/3.
 - **Verification:** durable read-model tests (hash vectors, chain, checkpoint states, bound,
   read-only, no policy words, traversal-safe ids) and route tests (405/401/400/404/200, no

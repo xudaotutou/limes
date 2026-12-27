@@ -11,12 +11,12 @@ just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just tool-loop-test  # closed loop: build -> person MCP server/secret -> serve -> hot add -> tool-first call
 just bridge-test  # P2: built Linux host bridge E2E with a scripted picker (in just check)
-just ui-test   # build the browser bundle and run its jsdom wire test (CI ui + release artifacts; needs bun + jsdom)
+just ui-test   # build the browser bundle and run its jsdom wire test (CI ui + release artifacts; needs Bun + jsdom@26.1.0)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI test + release verify)
 just moon-console-golden  # console 43-case golden contract suite (CI test + release verify)
 # Docker only (not in just check): just console-container-test  (CI packaging + release publish; tests/console_container_tests.sh)
-# Node bridge + launcher tests: bun test tools/limes-launcher/test (149 tests: 136 pass + 13 Windows platform skips; CI runs node --test on Linux)
+# Node bridge + launcher tests: bun test tools/limes-launcher/test (149 tests: 149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows; CI runs node --test on Linux)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -33,7 +33,7 @@ ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 **265** Rust tests, **806** MoonBit tests on main (wasm 116, js **111**, native **579**; console **517**
 = src 98, server 88, core 73, launcher 156, session 41, db 48, repo 0, durable 13), **111** UI js tests, **1,593**
 wire assertions, **149** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
-136 pass + 13 Windows platform skips under Bun, CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
+149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
 (CI `packaging` + release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
 `/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills, the
@@ -596,7 +596,7 @@ before explicit start) and were not run in the local loop.
   `--oracle-bin`/`--oracle-only`/`--write-golden` remain for intentional changes;
   runtime-protocol diffs are advisory unless `--strict-runtime-protocol`; Unix-only cases skip
   on non-POSIX (harness exercised on Linux only).
-- **The UI wire test** (`just ui-test`: `just ui` then `bun ui/test/wire.test.mjs`, jsdom): the
+- **The UI wire test** (`just ui-test`: `just ui` then `bun ui/test/wire.test.mjs` with jsdom 26.1.0): the
   token form, the `Authorization` header, `sessionStorage` instead of the URL, the incremental
   `?since=` poll, a 401 returning to the token form, and the read-only **Tool artifacts**
   panel — the toggle, one authenticated `GET /api/tools`, the artifact cards (name, version,
@@ -680,16 +680,16 @@ target (`host --lib`, `session`, `mcp`, `audit`), and the MoonBit tests via `jus
 (before the shell suites), so a break fails the loop. `scripts/check-console-security.sh` is
 inside `just check`. Outside it by design: `just moon-console-smoke` and
 `just moon-console-golden` / `console/tests/run.sh` (CI `test` + release `verify`), and
-`just ui-test` (needs bun/jsdom; CI `ui` runs `ui-check`/`ui`/`ui-test`, release `artifacts`
-builds + `ui-test`); MoonBit UI tests are in `just moon-test` (inside `just check`).
+`just ui-test` (needs Bun + jsdom@26.1.0; CI `ui` installs Bun/jsdom and runs `ui-check`/`ui`/`ui-test`,
+release `artifacts` builds + `ui-test`); MoonBit UI tests are in `just moon-test` (inside `just check`).
 ## CI and release jobs
 **v0.21.0 map (the v0.19.3 CI/release split carries forward). Tags run only `release.yml`.**
 `ci.yml` triggers on `main` pushes, pull requests and manual dispatches, with four parallel
 jobs: `test` — build (`just kernel && just host && just gateway && just gateway-musl`), `just
 bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `just check`,
 `just edge-test`, Node launcher suite (CI runs `node --test tools/limes-launcher/test/*.test.mjs` on
-Linux; locally `bun test tools/limes-launcher/test`, 149 tests with 13 Windows platform skips) and
-`just check-imports`; `ui` — `just ui-check`, `just ui`, jsdom setup and `just ui-test`;
+Linux; locally `bun test tools/limes-launcher/test`, 149 tests: 149 pass on POSIX, 136 pass + 13 POSIX-only skips on Windows) and
+`just check-imports`; `ui` — Bun 1.4.5 + jsdom 26.1.0 setup, `just ui-check`, `just ui` and `just ui-test`;
 `integration` — `just kernel`, `cargo test --release -p limes --test concurrency` and
 `--test provider_conformance` (rust-cache `shared-key: test`); `packaging` —
 `limes-toolhost:dev` and `limes:code-moonbit` builds + smokes; `limes:dev`; both console
@@ -700,7 +700,7 @@ it, both `--help` on Alpine); `just console-container-test` with
 `release.yml` (main, `v*` tags, dispatch) has four jobs: `verify` (full `just check` with
 bubblewrap installed, console smoke + golden, toolhost image build + `tool-hello` fixture
 smoke), `artifacts` (Rust musl chain incl. `limes-toolhost-musl` in parallel with the MoonBit
-chain incl. static console + UI; `just ui-test`; uploads `image-artifacts`), `integration`
+chain incl. static console + UI; Bun 1.4.5 + jsdom 26.1.0 setup and `just ui-test`; uploads `image-artifacts`), `integration`
 (Rust integration + edge + launcher), and `publish` (`needs` all three; rebuilds the
 `:release` runtime, console and toolhost images, runs baseline image smokes plus
 `just console-container-test` against `:release`, then logs in, pushes, attests and writes the
@@ -877,8 +877,8 @@ the current source was exercised through the real console and gateway:
   smokes (CI `packaging`; release `verify`/`publish` also build and smoke the published
   toolhost image).
   Outside `just check` but run in CI/release: `just moon-console-smoke`/`-golden`,
-  `just ui-test`, `just edge-test` and the Node launcher tests (Bun; 13 POSIX-only skips on
-  Windows).
+  `just ui-test`, `just edge-test` and the Node launcher tests (149 via Bun: 149 pass on POSIX;
+  136 pass + 13 POSIX-only skips on Windows; CI runs `node --test`).
 - **No live recorded run from this tree:** Docker/Podman/Kubernetes console plus
   file/repo/project/DB/tool flows (and P2 host bridge); WAL on Windows/Kiri DrvFs
   (unsupported); macOS launch/volume/picker/browser; rootless vs rootful Podman; a real model
