@@ -151,7 +151,12 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     64 pending; manifest ≤ 256 KiB, Wasm 1 B–32 MiB; reject/revoke keep DB rows and candidate artifacts as
     facts; revoke removes the active directory. No pruning of tool rows, candidate artifacts or
     `control_events`. `GET /api/tools` stays the artifact view over DB `mcp_servers` rows with `artifact`
-    metadata; DB tools are only via `/api/tool-proposals`.
+    metadata; DB tools are only via `/api/tool-proposals`. **Store ownership (ADR 0037 wave 5):**
+    manifest validation and the candidates/active store now live in `console/durable/tools.mbt`
+    (moved from `console/launcher`); the toolhost remains runtime and reads `<home>/tools/active`
+    read-only, and the active directories are still explicit-boundary files — **not outbox-backed**
+    yet. Manifest validation living with the durable store rather than core is target-placement
+    debt; capability policy/grants stay in server/core.
   - **Serving, config and call path limits.** Locally the console's socket launcher runs one managed
     `limes-toolhost` container from `LIMES_TOOLHOST_IMAGE` (default `limes-toolhost:dev`; released as
     `ghcr.io/xudaotutou/limes-toolhost`), active dir `<host_home>/tools/active` mounted read-only at `/tools`,
@@ -208,7 +213,14 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     credential change. The **Secrets** view lists metadata, creates write-only values and deletes unreferenced
     ones (a referenced secret refuses deletion with 409); provider/MCP forms use the shared credential modes
     `keep`/`new`/`existing`/`clear`, so rotation can store a new value or point at an existing secret, but there
-    is still no reveal or history. The DB and secret store must be backed up and protected together: a DB restored without the store leaves providers/MCP
+    is still no reveal or history. `console/durable/secrets.mbt` is the **sole production secret-value
+    reader/writer** (ADR 0037 wave 5): writes/deletes happen only from the person-authenticated registry
+    API (explicit person action), reads only through core's `SecretReadPort` for gateway leases and the
+    person-triggered MCP discovery; the model cannot call it, there is no new route, and values never
+    enter the DB, audit, logs, argv, catalogs or error sentences. Missing/invalid-id/symlink/
+    non-regular/no-dir errors never include the secret-file path (and idempotent missing delete returns
+    `Ok`), but some underlying `x/fs` errors on read/write/chmod/rename/delete may include the
+    operation path, and secret-directory setup errors quote `<secrets_dir>`. The DB and secret store must be backed up and protected together: a DB restored without the store leaves providers/MCP
     servers without credentials (lease failures are clear, not silent). There is no encryption at rest beyond
     file permissions (`0600` files, `0700` dir) and the console token is still the only gate.
   - **MCP discovery is explicit, not automatic.** Adding/editing a server stores URL/auth/tools (tools may be
@@ -644,7 +656,11 @@ picker path is unproven live. Limits and boundaries:
   - **Catalogs, secret values, config, keys, Git token and byte stores stay files.** `config.json`, the
     console **secret store** (`<secrets_dir>/<sec_…>`; local `/config/secrets`), `git.token`/
     `LIMES_GIT_TOKEN[_FILE]`, derived MCP catalogs, `<home>/tools/` bytes and imported `<home>/skills/` bytes
-    are not DB rows; registry metadata and secret metadata (fingerprint only) are (v7). No secret value,
+    are not DB rows; registry metadata and secret metadata (fingerprint only) are (v7). The secret store is
+    owned solely by `console/durable/secrets.mbt` (wave 5: sole production reader/writer; writes only from
+    the person-authenticated registry API, reads via core's `SecretReadPort`/discovery), and tool
+    candidate/active bytes by `console/durable/tools.mbt` (explicit validated boundaries only; the toolhost
+    reads `active/` read-only; not outbox-backed). No secret value,
     provider key or Git token enters `console.db`; the Git token never enters sources, launch records, logs,
     argv or session env. The DB and secret store must be backed up and protected together: a DB restored
     without the store leaves providers/MCP servers without credentials, which the APIs/UI now report
@@ -687,27 +703,38 @@ picker path is unproven live. Limits and boundaries:
     [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md); the static musl link was 8,702,400 bytes at v0.20.0
     (`not a dynamic executable`). `just moon-console-musl` and console images must keep building; future
     migrations are forward-only.
-  - **Storage layers: Phase 1 + Phase 2 read model + Phase 3 repository layer and core filesystem closure,
-    with explicit remaining debt ([ADR 0037](adr/0037-durable-and-sqlite-layers.md)).** `console/core`
+  - **Storage layers: Phase 1 + Phase 2 read model/Phase 2a file-store slice + Phase 3 repository layer
+    and core filesystem closure, with explicit remaining debt ([ADR 0037](adr/0037-durable-and-sqlite-layers.md)).**
+    `console/core`
     production code imports no `console/db` and does no filesystem I/O (`@fs` is test-only in core); core keeps
     policy/validation/records and three composition-installed ports (`ConsoleAuditSink`, `McpCatalogSink`,
     `SecretReadPort`). `console/repo` owns control-plane persistence and domain records, so
     `console/server`/`console/launcher` have **0** direct `@db` references (was 131/28) and `@db` appears only in
-    `console/db` and `console/repo`. The layer gate `scripts/check-console-layers.sh` (7 `ok` lines, 95
-    production files / 8 manifests) enforces this with 0/0 ceilings, keeps core and durable off both, and adds
-    core's no-`@fs` rule; the security gate allows durable writes only for `retention.mbt` and `mcp_catalog.mbt`.
-    **`console/durable` owns the file adapters and read model but not the main file store:** it projects the
-    host journal/checkpoint/transcript (hash chain, summary, unknown starts, waits, checkpoint
+    `console/db` and `console/repo`. The layer gate `scripts/check-console-layers.sh` (7 `ok` lines, **94**
+    production files / 8 manifests; wave 5 net −1: launcher loses `secrets.mbt`/`tools.mbt`, durable gains
+    `tools.mbt`) enforces this with 0/0 ceilings, keeps core and durable off both, and adds core's no-`@fs`
+    rule; the security gate scans both `@fs.` and `@afs.` writes and allows durable writes only in
+    `console/durable/{retention,mcp_catalog,secrets,tools}.mbt`.
+    **`console/durable` owns the file adapters and read model but not all of the main file store:** it projects
+    the host journal/checkpoint/transcript (hash chain, summary, unknown starts, waits, checkpoint
     `verified`/`stale`/`missing`/`invalid`, warnings) behind `GET /api/sessions/{id}/journal`; it runs the
     moved retention sweep (`ephemeral/` only), the usage-ledger read (core keeps the pure sum), the derived
-    MCP catalog writes (behind core's port, `<home>/mcp` only) and the secret read/health side (behind core's
-    port; write/delete stays in `console/launcher`). It does not write or repair the journal/checkpoint, project
+    MCP catalog writes (behind core's port, `<home>/mcp` only), the **full console secret store**
+    (`secrets.mbt`: read/health plus wave-5 write/delete; `console/launcher/secrets.mbt` is deleted; durable
+    is the sole production secret-value reader/writer — writes only from the person-authenticated registry
+    API, reads only through core's `SecretReadPort`/discovery; no value in DB/audit/logs/argv/catalog/errors)
+    and the **tool artifact store** (`tools.mbt`: manifest validation + candidates/active, moved from
+    `console/launcher/tools.mbt`; host-owned derived files written only at explicit validated
+    proposal/activation/revoke boundaries; the model cannot write the store; the toolhost reads `active/`
+    read-only; active dirs are **not outbox-backed**; manifest validation living with the durable store
+    rather than core is target-placement debt). It does not write or repair the journal/checkpoint, project
     the gateway usage ledger or toolhost idempotency state into the read model, and has no browser UI
-    (API-only). The **main file/blob store (uploads, sources, workspaces, snapshots, Git, tools, skills, human
-    files and secret writes) still lives in `console/launcher`**; moving it out is the remaining Phase 2 work.
-    The target repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
-    are retained Phase 3 debt/ADR 0032. Console continuation
-    passes `--resume` and the host builds the
+    (API-only). **Remaining main file store — Phase 2 is not complete:** uploads, sources, workspaces,
+    snapshot blobs, the declared `outputs/artifacts.json` manifest reader (`files.mbt`/`artifact_manifest.mbt`),
+    human files (`human_files.mbt`), Git seeds/projects/push (`git.mbt`) and skill bytes (`skills.mbt`) still
+    live in `console/launcher`, as does runtime/toolhost lifecycle. The target repository/runtime/durable
+    ports for the remaining file/store operations and the Postgres seam are retained Phase 3 debt/ADR 0032.
+    Console continuation passes `--resume` and the host builds the
     factual briefing; K8s/local legacy continuation is unsupported. **Phase 4 first vertical slice
     (2026-12-27, wave 4):** schema **v7** adds the transactional `outbox` table and an explicit,
     person-triggered reconciler for **derived MCP catalog projections only**. One `refresh_mcp_catalogs` row
@@ -730,8 +757,8 @@ picker path is unproven live. Limits and boundaries:
     and may resolve open refresh rows (a failed row becomes failed; a later startup with the blocker gone
     marks it done), then warns when pending+failed > 0; there is no background loop, no automatic reconciler
     and no UI panel. **Only MCP catalog projections are outbox-backed:** other cross-store writes (file
-    seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills staging/index, tool
-    artifact/candidate/active directories) still use explicit-boundary materialization + rollback-on-known-
+    seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills staging/index, and the
+    durable-owned tool artifact/candidate/active directories) still use explicit-boundary materialization + rollback-on-known-
     error without outbox rows, so a crash between such a DB row and a derived file can still leave it
     missing/stale until the next explicit boundary; pre-existing cross-store rollback gaps outside the
     catalog projection (e.g. tool revoke removes the active directory before the DB revoke; toolhost
@@ -771,6 +798,22 @@ picker path is unproven live. Limits and boundaries:
   *Honest gaps:* only MCP catalog projections are outbox-backed; other cross-store writes, pre-existing
   rollback gaps outside the catalog projection, outbox pruning/retention, a UI and a background/automatic
   reconciler remain debt (above).
+- **Secret-store and tool-artifact Freehand check (ADR 0037 wave 5 / Phase 2a).** *Model/person:* the person
+  creates/rotates/deletes credentials in **Secrets** or the provider/MCP forms (explicit person action); the
+  model can propose a tool only through `limes_control`/`tool.propose`, and capability grants stay with the
+  person. *Environment:* `console/durable/secrets.mbt` is the only production secret-value reader/writer
+  (person-authenticated registry writes; core `SecretReadPort` reads for gateway leases and person-triggered
+  discovery) and `console/durable/tools.mbt` writes tool candidates/active only at explicit validated
+  proposal/activation/revoke boundaries; no auto-capture, no auto-grant/activation change and no new model
+  route, prompt or capability. *Facts vs policy:* validation/digest/size/symlink checks and secret-file
+  health are facts; capability policy and grants stay in server/core; manifest/digest errors are factual.
+  *What the model can see:* no secret value in errors/logs/DB/audit/catalogs; the stable missing/
+  invalid-id/symlink/non-regular/no-dir errors omit the secret-file path (some underlying `x/fs`
+  errors may include the operation path and directory-setup errors quote `<secrets_dir>`), no
+  candidate/active store write path, no new mount; the toolhost reads `active/` read-only and never the DB; the local
+  `<home>` read-only `/state` caveat for `console.db` is unchanged. *Honest gaps:* the remaining main file
+  store is still in `console/launcher` (Phase 2 not complete); tool manifest validation sits in durable
+  rather than core; tool active dirs are not outbox-backed; no auto-repair/retry/adopt.
 - **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a runtime with
   root-level host authority, so a Kiri "container" is not a strong security boundary: its agents are
   downweighted, not trusted. Kiri 0.3.3 on AlmaLinux 9.9 was exercised with `kiri version`,

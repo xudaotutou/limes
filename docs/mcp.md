@@ -181,7 +181,13 @@ Phase 1 tool sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentatio
 ### Validation, limits and host-owned layout
 
 The console reads only the session's host-owned work copy, validates, and copies the artifact
-to host-owned `<home>/tools/`; nothing is read from the agent-writable session record.
+to host-owned `<home>/tools/`; nothing is read from the agent-writable session record. Since
+ADR 0037 wave 5 the validation and the candidate/active store live in
+`console/durable/tools.mbt` (moved from `console/launcher/tools.mbt`; imports no core/repo, no
+DB and spawns nothing; only `async/process` is test-only for mode checks). The server's
+`tool_control.mbt` calls `@durable` for the store/types/constants and `mcp_registry.mbt` calls
+`@durable.tools_active_nonempty`; capability policy, grants, enable/disable and active
+selection stay in server/core facts.
 
 ```
 <home>/tools/candidates/<tool_id>/tool.manifest.json + <entry>.wasm   # proposal record
@@ -191,6 +197,16 @@ to host-owned `<home>/tools/`; nothing is read from the agent-writable session r
 `tool_id` is `tl_<24 lowercase hex>`; the active directory is named exactly the tool name
 (`[a-z0-9_.-]`). Dirs are `0755`, files `0644` so the toolhost (a different uid) can read
 them; the agent cannot write `<home>/tools/`. Manifests and artifacts carry no secrets.
+**Store ownership and Freehand (ADR 0037 wave 5):** `console/durable/tools.mbt` is the only
+production writer of candidates/active, and only at explicit validated boundaries (proposal
+store, auto/person activation, revoke); the model cannot write the store directly (it only
+gets its ephemeral work copy and the proposal/control route). The toolhost stays runtime and
+reads `<home>/tools/active` read-only; the launcher no longer owns tool artifacts. Manifest/
+digest/size/symlink validation is environment fact-checking; no auto-capture, auto-grant or
+auto-activation behavior changes and no new model route, prompt or capability is added by the
+move. **Debt:** active dirs are still explicit-boundary files and are **not outbox-backed**,
+and manifest validation now lives with the durable store rather than core (core
+policy/validation placement target).
 
 Validation rejects with a clear fact and never truncates:
 
@@ -281,14 +297,15 @@ Environment and config:
 
 ### Security, Freehand and Phase 1 non-goals
 
-The credential boundary: provider/MCP credential values live in the console secret store and reach only the gateway through an internal lease; the console holds the internal MCP token; the toolhost has no DB, compiler or key; manifests/artifacts/DB carry no secrets; `x-limes-session-id` only reaches the console's control server; the toolhost stays on the private network because it executes artifacts. The console remains the only writer of `console.db`; the toolhost reads only the materialized active directory.
+The credential boundary: provider/MCP credential values live in the console secret store and reach only the gateway through an internal lease (and the console's own bounded `tools/list` discovery). `console/durable/secrets.mbt` is the sole production secret-value reader/writer (ADR 0037 wave 5): writes/deletes happen only from the person-authenticated registry API; reads only through core's `SecretReadPort` for leases and person-triggered discovery; values never enter `console.db`, audit, logs, argv, catalogs or error sentences; the stable missing/invalid-id/symlink/non-regular/no-dir errors omit the secret-file path, while some underlying `x/fs` errors may include the operation path and secret-directory setup errors quote `<secrets_dir>`; there is no new route, tool or model capability and the model cannot call it. The console holds the internal MCP token; the toolhost has no DB, compiler or key; manifests/artifacts/DB carry no secrets; `x-limes-session-id` only reaches the console's control server; the toolhost stays on the private network because it executes artifacts. The console remains the only writer of `console.db`; the toolhost reads only the materialized active directory.
 
 **Freehand check** ([ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check)):
 
 - **Model decides strategy:** whether an implementation is worth keeping, what to propose, which tools to call and whether to retry after rejection; no capability-gap counter, automatic capture of successful shell commands, `reusable` flag on ordinary calls, planner/compactor/scheduler or host-side auto-proposal.
 - **Environment supplies facts and bounds:** validation results, capability denials, quotas, pending/granted states and "not served" are facts, not hidden prompt policy; no per-command/per-file approval; the host never rewrites the model's source or artifact.
 - **Capability authority stays with the person/environment:** the person grants/denies/revokes capabilities; the model cannot self-grant, widen scope or edit grants; pure compute is pre-authorised only by explicit policy (`LIMES_TOOL_AUTO_GLOBAL`, default off); the person's action is never a judgment that the abstraction is worth keeping.
-- **Host records are host-owned facts:** tools/builds/grants/control events and artifacts sit under the console's DB/state root, outside agent-writable paths; no secrets; no sixth import.
+- **Host records are host-owned facts:** tools/builds/grants/control events and artifacts sit under the console's DB/state root, outside agent-writable paths; no secrets; no sixth import. Since wave 5, candidate/active files are written only by `console/durable/tools.mbt` at explicit validated boundaries; the toolhost reads `active/` read-only; active dirs are not outbox-backed yet (debt), and manifest validation sits in durable rather than core (placement debt).
+- **Secret store (wave 5):** `console/durable/secrets.mbt` is the only production value reader/writer; the person writes/deletes through the authenticated registry API; reads happen only through core's `SecretReadPort` for leases and person-triggered discovery; no model route/tool/capability, no new mount; values never in DB/audit/logs/argv/catalog/errors; the stable missing/invalid-id/symlink/non-regular/no-dir errors omit the secret-file path (some underlying `x/fs` errors may include the operation path and directory-setup errors quote `<secrets_dir>`).
 - **Model-facing visibility:** the catalog is read-only discovery; per-session catalogs show only allowed tools; no hidden executor substitution or automatic escalation.
 - **Evidence and limits:** all control transitions are audited; limits reject clearly and never truncate; artifacts stay digest-bound; rejected/revoked tools remain facts.
 
@@ -395,7 +412,7 @@ built target/x86_64-unknown-linux-musl/release/limes-mcp (844496 bytes, static)
 
 ## Tests
 
-Console-managed MCP (ADR 0035), model-proposed tools (ADR 0033 Phase 1) and the outbox/reconciler first slice (ADR 0037 Phase 4) are covered at each boundary: `console/db` registry + `console/launcher/{secrets,skills,toolhost}` + `console/server/registries` (providers, MCP servers, write-only secrets, skill import, toolhost status), console `/mcp` and tenant/person API, gateway `session_header`, `limes-toolhost` directory mode. The outbox/reconciler is covered by `console/db/outbox_wbtest.mbt` (fresh v7, v6→v7 migration, six enqueue sites, rollback both ways, filters/counts/mark/limits), `console/repo/outbox_wbtest.mbt` (constants, mapping/filtering/counts, mark-by-id) and `console/server/outbox_wbtest.mbt` (routes/Allow/auth, GET validation, explicit-boundary marking and deleted-catalog repair, failed-write fact + reconcile repair, bounded/idempotent batches, unchanged MCP/tool/audit/toolhost facts). `tests/mcp_console_tests.sh` starts a real console, a mock MCP server, a keyless gateway and `limes-mcp` and checks leases, catalogs, reserved names, **person-triggered discovery** (`initialize` → `notifications/initialized` → `tools/list`, auth/session/protocol headers, pagination, SSE, JSON-RPC/401/no-credential/404 failures, disabled-server discovery, catalog refresh, audit) and fail-closed behaviour after the console is killed; `console/server/mcp_discovery_wbtest.mbt` pins the pure response/error/page parsing; `tests/tool_loop_tests.sh` runs the end-to-end person-configured MCP server + model-proposed loop; `tests/mcp_tests.sh` (`just mcp-test`) covers the gateway + mock server on loopback (catalog, JSON-RPC, credentials, ledger, failures/timeouts, with `crates/mcp/` unit tests). Other gates unchanged; totals: [README](../README.md), [verification](verification.md).
+Console-managed MCP (ADR 0035), model-proposed tools (ADR 0033 Phase 1), the outbox/reconciler first slice (ADR 0037 Phase 4) and the wave-5 durable secret/tool stores are covered at each boundary: `console/db` registry + `console/durable/{secrets,tools}` + `console/launcher/{skills,toolhost}` + `console/server/registries` (providers, MCP servers, write-only secrets, skill import, toolhost status), console `/mcp` and tenant/person API, gateway `session_header`, `limes-toolhost` directory mode, and `console/durable/secrets_wbtest.mbt`/`tools_wbtest.mbt` (6 + 6 tests). The outbox/reconciler is covered by `console/db/outbox_wbtest.mbt` (fresh v7, v6→v7 migration, six enqueue sites, rollback both ways, filters/counts/mark/limits), `console/repo/outbox_wbtest.mbt` (constants, mapping/filtering/counts, mark-by-id) and `console/server/outbox_wbtest.mbt` (routes/Allow/auth, GET validation, explicit-boundary marking and deleted-catalog repair, failed-write fact + reconcile repair, bounded/idempotent batches, unchanged MCP/tool/audit/toolhost facts). `tests/mcp_console_tests.sh` starts a real console, a mock MCP server, a keyless gateway and `limes-mcp` and checks leases, catalogs, reserved names, **person-triggered discovery** (`initialize` → `notifications/initialized` → `tools/list`, auth/session/protocol headers, pagination, SSE, JSON-RPC/401/no-credential/404 failures, disabled-server discovery, catalog refresh, audit) and fail-closed behaviour after the console is killed; `console/server/mcp_discovery_wbtest.mbt` pins the pure response/error/page parsing; `tests/tool_loop_tests.sh` runs the end-to-end person-configured MCP server + model-proposed loop; `tests/mcp_tests.sh` (`just mcp-test`) covers the gateway + mock server on loopback (catalog, JSON-RPC, credentials, ledger, failures/timeouts, with `crates/mcp/` unit tests). Other gates unchanged; totals: [README](../README.md), [verification](verification.md).
 
 ## Phase 2 (what is deliberately missing)
 

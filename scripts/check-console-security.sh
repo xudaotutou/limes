@@ -36,13 +36,14 @@ else
   ok "source walk found $count production files"
 fi
 
-# 1. Provider-key/secret names belong to the launcher (legacy gateway env and the
-#    console-owned secret store), the executable (the legacy setup key path), the provider/MCP
-#    control plane (DB registries, secret-file custody and gateway leases), the internal
-#    lease handler that returns the one provider a gateway may use, and the person-facing
-#    registry/secret endpoints (request/response field names only; they never read secret
-#    files). The read/health side of the secret store lives in `console/durable/secrets.mbt`
-#    (ADR 0037 Phase 3) and never names a provider-key field; only the launcher writes values. No other module may name one. The console itself no longer requires a
+# 1. Provider-key/secret names belong to the launcher (legacy gateway env and `git.token`),
+#    the executable (the legacy setup key path), the provider/MCP control plane (DB
+#    registries, secret-file custody and gateway leases), the internal lease handler that
+#    returns the one provider a gateway may use, and the person-facing registry/secret
+#    endpoints (request/response field names only; they never read secret files). The
+#    secret store itself lives in `console/durable/secrets.mbt` (ADR 0037 Phase 3
+#    read/health, wave 5 write/delete) and never names a provider-key field; the durable
+#    adapter is the only value reader/writer. No other module may name one. The console itself no longer requires a
 #    provider.key (ADR 0035): the legacy env/key-file path remains only for console-less
 #    Compose and manual gateway deployments.
 section
@@ -76,18 +77,22 @@ section_ok "only launcher/setup spawn processes"
 
 # 3. Writes are allow-listed by owner: the launcher's own records/workspace dirs, the
 #    console-owned secret store (<config>/secrets), imported skills (<home>/skills), tool
-#    artifacts and the console records, the session crate's human inbox, the console
+#    artifacts, the console records, the session crate's human inbox, the console
 #    audit/retention, the shared write helpers, and the entry's setup config/secret dirs.
-#    The HTTP server and the rest of core must stay read-only.
+#    The HTTP server and the rest of core must stay read-only. Since ADR 0037 wave 5 the
+#    durable adapter owns the console secret store and the tool artifact store (using the
+#    async fs as the `@afs` alias), so the write scan covers both `@fs.` and `@afs.` writes.
 section
-grep -InE '@fs\.(open|create|write|write_text|write_binary|remove|remove_file|remove_dir|rename|mkdir|create_dir|chmod|symlink|copy)' $(cat "$tmp/sources") 2>/dev/null \
+grep -InE '@(fs|afs)\.(open|create|write|write_text|write_binary|remove|remove_file|remove_dir|rename|mkdir|create_dir|chmod|symlink|copy)' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
       case "$file" in
         console/launcher/*|console/session/*|console/src/*) ;;
-        # The durable adapter owns the retention sweep and the derived MCP catalogs
-        # (ADR 0037 Phase 3): retention only removes ephemeral/, catalogs live under
-        # <home>/mcp. Core keeps the policy/port and writes no files.
-        console/durable/retention.mbt|console/durable/mcp_catalog.mbt) ;;
+        # The durable adapter owns the retention sweep, the derived MCP catalogs, the
+        # console secret store and the tool artifact store (ADR 0037 Phase 2/3): retention
+        # only removes ephemeral/, catalogs live under <home>/mcp, secrets under
+        # <secrets_dir>, and tool candidates/active under <home>/tools. Core keeps the
+        # policy/port and writes no files.
+        console/durable/retention.mbt|console/durable/mcp_catalog.mbt|console/durable/secrets.mbt|console/durable/tools.mbt) ;;
         # The control-plane DB package creates the state root and drives SQLite through the
         # community SQLite client (`moonbit-community/sqlite3`); its only `@fs` mutations are
         # creating the state root and preparing the database file, while its other filesystem

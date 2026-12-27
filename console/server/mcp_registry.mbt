@@ -391,7 +391,7 @@ async fn initialize_registries(state : ServerState) -> Unit {
         )
     }
   } else if config.launcher.backend is @core.LauncherBackend::Socket {
-    if @launcher.tools_active_nonempty(config.home) {
+    if @durable.tools_active_nonempty(config.home) {
       start_managed_toolhost(state, true)
     } else {
       // No active Wasm tools: do not start a container. Refresh the stored state so a

@@ -77,13 +77,15 @@ pending.
   ports; aligning the adapter seam with
   [ADR 0032](0032-sqlite-wal-control-plane-store.md) Phase 3 (Postgres).
 
-**Still not implemented (stated honestly, after wave 3; wave 4 below ships the MCP-catalog
-outbox/reconciler first slice and leaves the rest of Phase 4 pending):** main file/blob-store
-extraction out of `console/launcher` (Phase 2); a journal/checkpoint UI (API only); the target
-repository/runtime ports for the remaining file/store operations and the Postgres seam
-(Phase 3); the remainder of Phase 4 (outbox rows for other cross-store writes, outbox pruning,
-UI, automatic retry); `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (ADR 0032
-Phase 3); K8s toolhost lifecycle/skill delivery (parked, below).
+**Still not implemented (stated honestly, after wave 5; wave 4 ships the MCP-catalog
+outbox/reconciler first slice and wave 5 moves the secret store and tool artifact store to
+durable, leaving the rest of Phase 2/4 pending):** extraction of the remaining main file/blob
+store out of `console/launcher` (uploads, sources, workspaces, snapshots, declared-artifact
+manifest, human files, Git seeds, skill bytes — Phase 2); a journal/checkpoint UI (API only);
+the target repository/runtime ports for the remaining file/store operations and the Postgres
+seam (Phase 3); the remainder of Phase 4 (outbox rows for other cross-store writes, outbox
+pruning, UI, automatic retry); `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres
+(ADR 0032 Phase 3); K8s toolhost lifecycle/skill delivery (parked, below).
 
 **Freehand for the new code.** The journal endpoint is read-only facts for the token holder: it
 adds no model route, prompt, policy, advice, ranking, retry/replay/resume, auto-adopt or
@@ -270,6 +272,97 @@ in the consequences.
   lifecycle/skill delivery (parked). Only MCP catalog projections are outbox-backed; nothing
   else claims durable-first/outbox coverage yet.
 
+## Update — 2026-12-28 (wave 5): Phase 2a — secret store and tool artifact store move to durable
+
+Status stays **accepted**; no schema, migration, API, route, audit-action, WIT or secret-boundary
+change. This is the first file-store slice of Phase 2: **the console secret store (write/delete
+plus existing read/health) and the model-proposed tool artifact store (manifest validation,
+candidates and active dirs) moved from `console/launcher` to `console/durable`**. The launcher is
+still the runtime adapter and still owns the remaining main file store (uploads, sources,
+workspaces, snapshots, declared-artifact manifest, human files, Git seeds/projects/push, skill
+bytes/Git import); see the pending list at the end.
+
+- **Secret store — `console/durable/secrets.mbt` is now the sole owner.** It keeps the existing
+  synchronous `secret_health`/`secret_read_sync` (mapped onto core's `SecretReadPort` by the
+  server) and now also owns the moved `pub let secret_id_prefix`/`secret_id_length`,
+  `pub fn is_secret_id`, `pub async fn secret_write` and `pub async fn secret_delete`. Async
+  calls use the `@afs` alias (`moonbitlang/core/async/fs`); the sync read/health stays on
+  `x/fs`. Behavior and error sentences are unchanged: exact value bytes (no trailing newline),
+  private `.tmp` file `0600` + chmod + atomic `rename(replace=true)` with cleanup on failure,
+  directory `0700` (created/tightened; symlink/non-directory refused), invalid ids refused
+  before any path is formed, and delete idempotent and unlinking a symlink without following
+  it. Error sentences never expose the value, and missing/invalid/symlink/non-regular/delete
+  errors never name the secret-file path; some underlying `x/fs` read/write/chmod/rename
+  errors may include the operation path, and secret-directory setup errors quote
+  `<secrets_dir>` (never the value) — the existing tests pin that no value leaks. `console/launcher/secrets.mbt` and its tests
+  are removed; the launcher's unused async `secret_read` was dropped (no second read path).
+  Server `registries.mbt` calls `@durable.is_secret_id`/`secret_write`/`secret_delete`; core's
+  `SecretReadPort` and pure `secret_id_is_valid` are unchanged. Durable imports no core, no
+  repo, no DB and spawns nothing.
+- **Freehand (secret store):** durable is the only production secret-value reader/writer.
+  Writes happen only from the person-authenticated registry API (explicit person action);
+  reads only through core's `SecretReadPort` for gateway leases and the person-triggered MCP
+  discovery. Values never enter `console.db`, audit, logs, argv, catalogs or error sentences;
+  there is no new route, tool, model capability or automatic action. The existing caveat that
+  the local agent gets `<home>` read-only at `/state` (so `console.db` readability follows
+  uid/permissions, ADR 0032) is unchanged; the secret store lives outside home.
+- **Tool artifact store — `console/durable/tools.mbt` owns validation + candidates/active.**
+  `console/launcher/tools.mbt` (1,032 lines) and its 6 tests moved/adapted to
+  `console/durable/tools.mbt` (~1,286 lines with private copies of the pure launcher helpers
+  it used) and `console/durable/tools_wbtest.mbt` (~726 lines). The public API/type/constant
+  names are preserved: `tool_id_prefix`, `tool_build_id_prefix`, `capability_grant_id_prefix`,
+  `ToolManifest`, `ToolProposalArtifact`, `valid_tool_name`, `valid_tool_entry`,
+  `canonical_tool_json`, `permissions_empty`, `parse_tool_manifest`, `tool_candidate_dir`,
+  `tool_active_dir`, `tools_active_nonempty`, `tool_candidate_relative_dir`,
+  `read_tool_proposal`, `store_tool_candidate`, `remove_tool_candidate`,
+  `materialize_active_tool`, `remove_active_tool`. Async fs uses `@afs`; behavior, error text,
+  modes (0755 dirs / 0644 files so the toolhost can read the active set), candidate/active
+  layout under `<home>/tools/`, proposal read from `<home>/ephemeral/<session>/work`, symlink/
+  path/digest/size checks, `.tmp`/`.old` atomic active replacement and hidden-staging exclusion
+  in `tools_active_nonempty` are unchanged. Production durable imports no core, repo, DB or
+  spawn (the only `async/process` import is `for "wbtest"`, for `stat -c %a` mode assertions).
+  Server `tool_control.mbt` calls `@durable` for the moved symbols/types/constants (keeping
+  `@launcher.now_seconds`/`random_id`/`sha256_hex`), and `mcp_registry.mbt` calls
+  `@durable.tools_active_nonempty`; `console/launcher/toolhost_wbtest.mbt` uses
+  `@durable.tools_active_nonempty` via a test-only durable import. The launcher no longer owns
+  tool artifacts; the toolhost remains runtime and reads `<home>/tools/active` read-only.
+  Tool active dirs are still materialized at explicit proposal/activation/revoke boundaries
+  and are **not outbox-backed** yet; manifest validation now lives with the durable store rather
+  than core (core policy/validation target debt, noted below).
+- **Freehand (tool artifacts):** candidates/active are host-owned derived files written only at
+  explicit validated boundaries (proposal store, auto/person activation, revoke) by durable;
+  the model cannot write the store directly (it only gets its ephemeral work copy and the
+  proposal/control route), the toolhost only reads `active/`, and no auto-capture, auto-grant
+  or auto-activation behavior changes. Manifest/digest/size/symlink validation is environment
+  fact-checking; capability policy, grants, enable/disable and active selection stay in
+  server/core facts. No new model route, prompt or capability; no spawn in production durable.
+- **Gates and counts:** `scripts/check-console-security.sh` now scans both `@fs.` and `@afs.`
+  writes and allows durable writes only in `console/durable/{retention,mcp_catalog,secrets,tools}.mbt`
+  (beyond launcher/session/src/db); its key/comment text records that the durable secret store
+  is the only value reader/writer. The production file walk is **94** (was 95: launcher lost
+  two files, durable gained only `tools.mbt` because `secrets.mbt` already existed — net −1);
+  layer gate still 7 `ok` lines, 94 production files / 8 manifests, server/launcher `@db` 0/0,
+  core still filesystem-free. `console/durable/moon.pkg` imports async/fs as `@afs` and
+  `x/crypto`, with `async/process` test-only; `console/launcher/moon.pkg` imports durable
+  test-only. MoonBit tests total **831** (unchanged): wasm 116, js 111, native 604; console
+  **542** = src 98, server **95**, core 66, launcher **146** (was 156), session 41, db **57**,
+  repo **2**, durable **37** (was 27); gateway 54; forge 8. Shell checks **1931**; 37 ADRs; 25
+  audit actions; 20 interfaces; 43 golden. Wave 5 moves 10 tests with no net count change:
+  launcher −6 tools −4 secrets; durable +6 tools +4 secret write/delete (durable secrets total
+  6 including the 2 read/health tests); tools tests adapted to durable fixtures/`@afs` and GNU
+  `stat` mode checks (Linux-only gating as before). `durable 37 + launcher 146 + server 95 =
+  278` passed.
+- **Still pending, stated honestly:** the **remaining main file store stays in
+  `console/launcher`** — `files.mbt` (uploads, sources, workspaces, snapshots, declared
+  `outputs/artifacts.json` manifest), `human_files.mbt`, `git.mbt` (repo seeds/clone/push/
+  projects), `skills.mbt` (Git clone + skill bytes/enable/disable/delete) — so Phase 2 is still
+  partial and the launcher is not yet runtime-only; tool manifest validation moved to durable
+  instead of core; tool active dirs have no outbox rows; Phase 3's remaining repository/runtime
+  ports and Postgres seam, the rest of Phase 4 (other cross-store projections, outbox pruning,
+  UI, background/automatic reconciler retry), a journal UI, `session.db`/`usage.db` and K8s
+  toolhost lifecycle/skill delivery remain open as listed in ADR 0037 and
+  [limitations](../limitations.md).
+
 ## Context
 
 ### Durable facts and the SQLite control plane exist — and their boundaries leak
@@ -376,10 +469,10 @@ flowchart LR
   subgraph LAYERS["Console layers (ADR 0037)"]
     IF["interfaces<br/>WIT · JSON schemas · HTTP wire<br/>core domain records + port shapes"]
     CORE["core / ports<br/>policy · validation · audit/catalog/secret-read ports<br/>no @db · no @fs · no adapter imports"]
-    DUR["durable adapter<br/>console/durable (Phase 2)<br/>read model + catalog/retention/usage/secret adapters<br/>catalog store outbox-backed (wave 4); main file-store home pending"]
+    DUR["durable adapter<br/>console/durable (Phase 2)<br/>read model + catalog/retention/usage/secret/tool-artifact adapters<br/>catalog store outbox-backed (wave 4); secret store + tool artifacts (wave 5); main file-store home pending"]
     REPO["repository layer<br/>console/repo (Phase 3)<br/>domain records · persistence use cases · outbox read/mark"]
     SQL["SQLite adapter<br/>console/db<br/>only SQLite caller · schema v1–v7/migrations · outbox table"]
-    RUNTIME["runtime adapter<br/>console/launcher<br/>runtime-only target; file store today"]
+    RUNTIME["runtime adapter<br/>console/launcher<br/>runtime-only target; remaining main file store today"]
     READ["read model<br/>console/session<br/>session directory"]
     COMP["composition + transport + reconciler<br/>console/server · console/src"]
   end
@@ -411,10 +504,10 @@ where `console/server` calls `console/repo`/`console/durable` and `console/launc
 |---|---|---|---|
 | **interfaces** | `kernel/wit-agent`, `schemas/`, HTTP/JSON wire records, core domain records and port shapes | nothing application-specific | cross-boundary contracts; domain record shapes (`ProviderRecord`, `McpServerRecord`, audit record) that core and adapters share without importing each other's internals |
 | **core / ports** | `console/core` | interfaces only | domain policy, validation, audit decisions, derived-catalog/rules, pure sums; calls ports/callbacks installed at composition (audit sink, MCP catalog sink, secret-read port); **no** `@db`, no `console/db`, no `console/launcher`, no `@fs`, no SQLite, no process spawn |
-| **durable adapter** (Phase 2; read model + first file adapters implemented) | `console/durable` | interfaces, core ports | read-only durable-fact read model over host-owned journal/checkpoint/transcript; durable retention sweep (`ephemeral/` only), derived MCP catalog store (outbox-backed from wave 4), usage-ledger read and secret read/health; target home for the main file stores moved out of the runtime adapter (**main file-store half still pending**); **no** SQLite, no spawn |
+| **durable adapter** (Phase 2; read model + file adapters implemented in slices) | `console/durable` | interfaces, core ports | read-only durable-fact read model over host-owned journal/checkpoint/transcript; durable retention sweep (`ephemeral/` only), derived MCP catalog store (outbox-backed from wave 4), usage-ledger read; **the console secret store (read/health + write/delete, wave 5)** and **the tool artifact store (manifest validation + candidates/active, wave 5)**; target home for the remaining main file stores moved out of the runtime adapter (**uploads/sources/workspaces/snapshots/artifact manifest/human files/Git seeds/skills bytes still pending**); **no** SQLite, no core/repo imports, no production spawn |
 | **repository layer** (Phase 3) | `console/repo` (created) | `console/db`, `console/core` records | domain records and persistence use cases over `console/db`; DB row mapping, transactions that belong to one control-plane use case, outbox read/mark use cases, and the repo-backed audit sink; no task/model policy (only persistence guards), no filesystem/spawn/network/secret work |
 | **SQLite adapter** | `console/db` | interfaces, core records | `console.db` schema v1–v7, migrations, transactions, queries and append-only/trigger rules; the **only** package that calls `moonbit-community/sqlite3`; writes the schema-v7 outbox row inside the same transaction as the fact (`refresh_mcp_catalogs` for the six MCP/tool/toolhost mutations); no policy, no process spawn |
-| **runtime adapter** | `console/launcher` | interfaces, core ports, the runtime Engine API/K8s, `console/repo` | container/Pod/process lifecycle, mounts, bootstrap, soft stop; **target runtime-only**; today it still owns the main file store and secret writes (Phase 2 debt) and calls `console/repo` (no direct `@db` since Phase 3) |
+| **runtime adapter** | `console/launcher` | interfaces, core ports, the runtime Engine API/K8s, `console/repo` | container/Pod/process lifecycle, mounts, bootstrap, soft stop; **target runtime-only**; today it still owns the remaining main file store (uploads/sources/workspaces/snapshots/artifact manifest/human files/Git seeds/skills bytes; Phase 2 debt) and calls `console/repo` (no direct `@db` since Phase 3); secret store and tool artifacts moved to durable in wave 5 |
 | **read model** | `console/session` | session directory layout only | display read model for `sessions/<id>/`; the host is the writer |
 | **composition + transport** | `console/server`, `console/src`, tests | all adapters + core | MoonBack HTTP routing, auth, adapter wiring, audit/catalog/secret-read port installation, outbox facts API + explicit-boundary catalog materialization + person-triggered reconciler + startup report, host entry/bootstrap, retention task, test helpers |
 | **durable writers** (outside the console) | `crates/host`, `gateway/`, `crates/toolhost` | their own crates | their facts only: journal/checkpoint/session record; usage ledger; toolhost idempotency state. No console package writes these, and no writer imports another's store |
@@ -425,18 +518,23 @@ on each other except through core records/ports and the composition-owned seams 
 `console/db`; `console/launcher` → `console/repo`). **Implemented today:** the audit sink, MCP catalog sink and
 secret-read port are core-held ports (composed by `console/server` over `console/repo` /
 `console/durable`); server/launcher still call `console/repo`/`console/durable` directly, and
-`console/launcher` still owns the main file store. Wave 4 adds the schema-v7 outbox and an
-explicit person-triggered reconciler for the MCP catalog projection: the DB enqueues in the
-mutation's transaction, `console/repo` exposes read/mark use cases, and `console/server` owns
-the facts API, startup report and explicit-boundary materialization. **Gated today:** `scripts/check-console-layers.sh` enforces only `console/db` imports SQLite,
+`console/launcher` still owns the remaining main file store. Wave 4 adds the schema-v7 outbox
+and an explicit person-triggered reconciler for the MCP catalog projection: the DB enqueues in
+the mutation's transaction, `console/repo` exposes read/mark use cases, and `console/server`
+owns the facts API, startup report and explicit-boundary materialization. Wave 5 moves the
+console secret store (read/write/delete/health) and the tool artifact store (manifest
+validation + candidates/active) into `console/durable`; `console/server` calls `@durable` for
+those (secret write/delete, tool store and `tools_active_nonempty`), and `console/durable`
+imports no core/repo, does no DB work and spawns nothing in production. **Gated today:** `scripts/check-console-layers.sh` enforces only `console/db` imports SQLite,
 `@db`/`limes/console/db` are confined to `console/db` and `console/repo`, `console/server` and
 `console/launcher` production files reference no `@db` (0/0; their manifests keep `console/db`
 only in `for "wbtest"` blocks), `console/core` production files import no `console/db`, mention
 no `@db` and perform no filesystem I/O (`@fs` is test-only in core). `scripts/check-console-security.sh`
 separately gates process spawn (only `console/launcher`/`console/src`), key naming and the
-file-write allow-list (now launcher/session/src plus durable's retention and MCP catalog
-stores). Exclusivity of host journal/checkpoint reading by `console/durable` is a code/test
-convention (no dedicated source gate yet). Extracting the repository/runtime ports for the
+file-write allow-list (now launcher/session/src plus durable's retention, MCP catalog, secret
+and tool-artifact stores; it scans both `@fs.` and `@afs.` writes). Exclusivity of host
+journal/checkpoint reading by `console/durable` is a code/test convention (no dedicated source
+gate yet). Extracting the repository/runtime ports for the
 remaining file/store operations into core, plus the Postgres seam, is the remaining Phase 3
 work.
 
@@ -447,9 +545,9 @@ work.
 | `console/core` | policy, validation, audit decisions, catalog content, pure spend sum, session-id/secret-id validation; **filesystem-free** | ports + domain records; adapter-free | Phase 1: off `@db` (domain records + audit sink port). Phase 3 (wave 3): off `@fs`; owns `McpCatalogSink` and `SecretReadPort`; retention/usage-ledger file work moved to `console/durable` |
 | `console/db` | SQLite adapter (only caller), schema v1–v7, migrations, legacy importer, outbox table + same-transaction enqueue | same; schema-v7 outbox for more projections in Phase 4 | schema-v7 outbox first slice implemented (`outbox.mbt`); remains the only `console.db` writer and only SQLite importer |
 | `console/repo` | repository layer over `console/db` (created in Phase 3) | repository layer over `console/db`: domain records + persistence use cases | implemented: server/launcher call it; `repo.audit_sink()` backs the core audit port; row mapping private to repo/db; wave 4 adds `outbox.mbt` read/mark/count use cases (2 tests; repo now has its own tests) |
-| `console/launcher` | container/Pod lifecycle **and** the main file store (`files`, `human_files`, `artifact_manifest`, `git`, `tools`, `secrets` write/delete, `skills`, `toolhost`) | runtime adapter only | main file store still lives here (**Phase 2 debt**); retention sweep, MCP catalogs, usage-ledger and secret **reads** are now in `console/durable`; direct `@db` is **0** since Phase 3 (calls `console/repo`) |
-| `console/durable` | read model + retention/catalog/usage-ledger/secret-read adapters | durable-fact read model + durable file-store home | **Phase 2 read model:** journal/checkpoint/transcript + `GET /api/sessions/{id}/journal`; **Phase 3 wave 3:** `retention.mbt` (ephemeral sweep), `mcp_catalog.mbt` (derived catalogs behind core port), `usage_ledger.mbt` (read), `secrets.mbt` (read/health behind core port); wave 4 makes the derived catalog store outbox-backed; main file store and file-store home still pending |
-| `console/server` | MoonBack HTTP, auth, composition, DB writes through `console/repo`, port installation (`build_state`), outbox facts API + reconciler | composition/transport; HTTP → core ports/adapters | direct `@db` is **0** since Phase 3 (calls `console/repo`); keeps its DB writes (project, tool/control-event, registry rows) through `console/repo`; installs audit, MCP-catalog and secret-read ports; wave 4 adds `GET,HEAD /api/outbox`, `POST /api/outbox/reconcile`, explicit-boundary materialization/marking and the startup report (no auto retry) |
+| `console/launcher` | container/Pod lifecycle **and** the remaining main file store (`files`, `human_files`, `artifact_manifest`, `git`, `skills`, `toolhost`) | runtime adapter only | remaining main file store still lives here (**Phase 2 debt**: uploads/sources/workspaces/snapshots/artifact manifest/human files/Git seeds/skills bytes); secret store and tool artifacts moved to `console/durable` in wave 5; direct `@db` is **0** since Phase 3 (calls `console/repo`) |
+| `console/durable` | read model + retention/catalog/usage-ledger/secret-store/tool-store adapters | durable-fact read model + durable file-store home | **Phase 2 read model:** journal/checkpoint/transcript + `GET /api/sessions/{id}/journal`; **Phase 3 wave 3:** `retention.mbt`, `mcp_catalog.mbt`, `usage_ledger.mbt`, secret read/health; **wave 4:** derived catalog store outbox-backed; **wave 5:** `secrets.mbt` full read/write/delete/health and `tools.mbt` tool artifact validation/store; remaining main file store and file-store home still pending (launcher) |
+| `console/server` | MoonBack HTTP, auth, composition, DB writes through `console/repo`, port installation (`build_state`), outbox facts API + reconciler | composition/transport; HTTP → core ports/adapters | direct `@db` is **0** since Phase 3 (calls `console/repo`); keeps its DB writes (project, tool/control-event, registry rows) through `console/repo`; installs audit, MCP-catalog and secret-read ports; wave 4 adds `GET,HEAD /api/outbox`, `POST /api/outbox/reconcile`, explicit-boundary materialization/marking and the startup report (no auto retry); wave 5 calls `@durable` for secret write/delete/is_secret_id and the tool artifact store/`tools_active_nonempty` |
 | `console/src` | host entry (`setup`/`start`/`down`/`bridge`/`serve`), retention background task | host entry/composition | host bootstrap; calls `console/durable` for the periodic retention sweep; no durable-fact ownership |
 | `console/session` | session-directory read model | unchanged | not a writer; the host owns the record |
 | `crates/host`, `gateway/`, `crates/toolhost` | durable writers | unchanged | own journal/checkpoint/session record, usage ledger and toolhost idempotency state |
@@ -460,10 +558,12 @@ are confined to `console/db` and `console/repo` (with `console/server`/`console/
 keeping `console/db` only in their `for "wbtest"` blocks); `console/core` production files must
 not import `console/db`, mention `@db` or call `@fs`; and the direct `@db` counts in
 `console/server` and `console/launcher` must stay **0**. The ceilings are fixed at 0/0; any
-regression fails; wave 4 walks **95 production files / 8 manifests**, still 7 `ok` lines. The
-security gate additionally allows file writes beyond launcher/session/src only in
-`console/durable/retention.mbt` (ephemeral only) and `console/durable/mcp_catalog.mbt` (derived
-catalogs); the outbox tables live in `console.db`, so no file-write allow-list entry is added.
+regression fails; wave 5 walks **94 production files / 8 manifests**, still 7 `ok` lines. The
+security gate scans both `@fs.` and `@afs.` writes and additionally allows file writes beyond
+launcher/session/src only in `console/durable/retention.mbt` (ephemeral only),
+`console/durable/mcp_catalog.mbt` (derived catalogs), `console/durable/secrets.mbt` (console
+secret store, wave 5) and `console/durable/tools.mbt` (tool candidates/active, wave 5); the
+outbox tables live in `console.db`, so no file-write allow-list entry is added for them.
 
 ### 3. Ownership matrix: one owner per fact
 
@@ -476,9 +576,10 @@ catalogs); the outbox tables live in `console.db`, so no file-write allow-list e
 | outbox rows (derived-projection work: `fact_kind`/`fact_id`, `action`, `target`, `attempts`, `status`, bounded `last_error`, fixed `detail_json`; never a secret/credential/value/argv) | `console/db` inside the fact's own SQLite transaction (`refresh_mcp_catalogs` rows for six MCP/tool/toolhost mutations); transitions (done/failed/attempts) only through `console/repo` outbox use cases | `<home>/console.db` `outbox` table (schema v7, `(status,id)` index; rows are not pruned yet) | `console/repo` read/mark use cases; `console/server` explicit-boundary materialization, `GET,HEAD /api/outbox`, `POST /api/outbox/reconcile`, startup warning; never the model, toolhost or session container |
 | gateway usage ledger | gateway | `<home>/audit/usage.jsonl` (hash-chained) | `limes-audit`, console quotas via `console/durable/usage_ledger.mbt`; read-only to others |
 | toolhost idempotency state | toolhost | managed container: `<home>/tools/state/idempotency.json` mounted at `/state/idempotency.json` | toolhost only; the console never interprets it, and it is not in `console.db` |
-| file bytes: snapshots, uploads, seeds, repo seeds (`.git`), `workspace.diff`, tool artifacts (`tools/candidates/`, `tools/active/`), skill bytes (`skills/`), human files and `project.md` | console stores (`console/launcher` main store today; `console/durable` target) or the host for workspace/diff | `<home>/files/`, `uploads/`, `workspaces/`, `tools/`, `skills/`, `human/` | console API/UI, host/agent per mount, toolhost (`tools/active` read-only) |
+| file bytes: snapshots, uploads, seeds, repo seeds (`.git`), `workspace.diff`, skill bytes (`skills/`), human files and `project.md` | console stores (`console/launcher` remaining main store today; `console/durable` target) or the host for workspace/diff | `<home>/files/`, `uploads/`, `workspaces/`, `skills/`, `human/` | console API/UI, host/agent per mount |
+| tool artifacts (`tools/candidates/<tool_id>/`, `tools/active/<name>/`) | `console/durable/tools.mbt` (wave 5; manifest validation + candidate/active materialization/removal at explicit proposal/activation/revoke boundaries), called by `console/server/tool_control.mbt`; the toolhost only reads `active/` read-only | `<home>/tools/` | console API (`/api/tool-proposals`, `/api/tools`), toolhost (`tools/active` read-only); derived, never authority; not outbox-backed yet |
 | ephemeral work copies (`ephemeral/<session>/…`) | removed by `console/durable/retention.mbt` (age sweep only; never `sessions/`) | `<home>/ephemeral/` | console retention API/UI; backup skips |
-| secret values (provider/MCP credentials, `git.token`) | console secret store (`<secrets_dir>/<sec_…>`, `0600`; local `/config/secrets`); written/deleted by `console/launcher/secrets.mbt`; read/health by `console/durable/secrets.mbt` through core's `SecretReadPort` | files outside `<home>`; **never** in `console.db` or any durable JSON | console `core`/`server`/`launcher` only; never the DB, audit, logs, agent, catalog, argv or toolhost |
+| secret values (provider/MCP credentials, `git.token`) | console secret store (`<secrets_dir>/<sec_…>`, `0600`; local `/config/secrets`); **sole owner since wave 5: `console/durable/secrets.mbt`** (write/delete/read/health); writes only from the person-authenticated registry API, reads via `secret_read_sync`/`secret_health` behind core's `SecretReadPort`; `git.token` is the separate launcher-owned Git credential | files outside `<home>`; **never** in `console.db` or any durable JSON | `console/durable` is the sole secret-value reader/writer; `console/core`/`console/server` read via the port/discovery; `console/launcher` only for the separate `git.token`; never the DB, audit, logs, agent, catalog, argv or toolhost |
 | derived MCP catalogs | `console/durable/mcp_catalog.mbt` through core's `McpCatalogSink` (content built by core from DB rows), at explicit boundaries (startup, MCP/tool/toolhost mutations) and via the person-triggered reconciler; triggered when the effective control signature changes or an open `refresh_mcp_catalogs` outbox row exists (`mcp/catalog.json`, `mcp/catalogs/<session>.json`) | files | agent (read-only), console; the gateway lease/policy is authoritative; derived, never authority; outbox rows/API are facts, not advice |
 | host-bridge grants | host bridge (memory; `host-bridge.json` is host-side state) | bridge memory + `<home>/host-bridge.json` (`0600`) | host entry only; **not** a durable fact, not in `console.db`/audit/backups |
 
@@ -499,11 +600,13 @@ SQLite transaction; existing explicit boundaries and the person-triggered reconc
 the catalogs and mark the row `done` or `failed`; the startup explicit boundary also materializes
 and can resolve open refresh rows, then reports any rows still unresolved (no background retry
 loop). For the other cross-store writes (file seeds/uploads/workspaces, snapshot blobs, human
-files, Git seeds, skills staging/index, tool artifacts/candidates/active dirs), materialize-
+files, Git seeds, skills staging/index, tool candidates/active dirs), materialize-
 before-launch and rollback on known errors ([ADR 0031](0031-session-file-io-sources-workspace-artifacts.md))
 stay as they are and there is no outbox row yet; a crash between DB and file steps can still
 leave those projections missing/stale until the next explicit boundary. That is debt, not
-claimed closed.
+claimed closed. Wave 5 moves the secret store and the tool artifact store to
+`console/durable`, but tool candidates/active dirs are still explicit-boundary materialized and
+are not outbox-backed (the secret store has no DB/derived projection and needs no outbox row).
 
 **Outbox (schema v7; first vertical slice implemented).** The `outbox` table is defined in the
 wave-4 update above: `id`/`created_at`/`fact_kind`/`fact_id`/`action`/`target`/`attempts`/
@@ -648,15 +751,27 @@ only surfaces. A fresh home has one `toolhost` outbox row at startup, materializ
    changes facts/policy/grants/enablement/sessions/toolhost, retries tasks/tools/LLM or reads
    journal/checkpoint. Other cross-store writes are not outbox-backed yet; there is no outbox
    pruning and no UI. Details, tests and counts are in the wave-4 update above.
-6. **Honest gaps, not silently claimed (after the wave 4 update):** the main file/blob store
-   still lives in `console/launcher` (uploads, sources, workspaces, snapshots, Git seeds,
-   tools, skills, human files, secret writes); `console/durable` is still API/read-model only
-   (no journal UI yet); Phase 4's remainder — outbox rows for the other cross-store writes,
-   outbox retention/pruning, a UI and any background/automatic reconciler retry — is pending; the
-  Postgres seam and the
-   target repository/runtime ports for the remaining file/store operations remain Phase 3;
-   `session.db`/`usage.db` and Postgres remain
-   [ADR 0032](0032-sqlite-wal-control-plane-store.md) Phase 2/3. Phase 1's own gaps —
+6. **Phase 2 file-store extraction, first slice (wave 5):** the console secret store
+   (read/health + write/delete in `console/durable/secrets.mbt`, read via core's
+   `SecretReadPort`, write/delete from the person registry API) and the tool artifact store
+   (`console/durable/tools.mbt`: manifest validation + candidate/active materialization and
+   removal, called by `console/server/tool_control.mbt`; `mcp_registry.mbt` reads
+   `tools_active_nonempty`) move out of `console/launcher`. The public tool-store API and the
+   secret-store behavior/error sentences are preserved; tests move with the modules. The
+   security gate scans `@fs.` and `@afs.` writes and allows durable writes only in
+   `console/durable/{retention,mcp_catalog,secrets,tools}.mbt`; production durable still imports
+   no core/repo, uses no SQLite and spawns nothing. No schema/API/route/audit/WIT change.
+   Details, Freehand notes and counts are in the wave-5 update above.
+7. **Honest gaps, not silently claimed (after the wave 5 update):** the remaining main
+   file/blob store still lives in `console/launcher` (uploads, sources, workspaces, snapshots,
+   declared-artifact manifest, human files, Git seeds/projects/push, skill bytes/Git import);
+   `console/durable` is not yet the complete file-store home and there is no journal UI yet;
+   tool manifest validation now lives in durable rather than core (policy/validation target
+   debt); tool candidates/active dirs have no outbox rows; Phase 4's remainder — outbox rows
+   for other cross-store writes, outbox retention/pruning, a UI and any background/automatic
+   reconciler retry — is pending; the Postgres seam and the target repository/runtime ports
+   for the remaining file/store operations remain Phase 3; `session.db`/`usage.db` and Postgres
+   remain [ADR 0032](0032-sqlite-wal-control-plane-store.md) Phase 2/3. Phase 1's own gaps —
    `console/durable` absent, server/launcher calling `@db` within the baseline, no
    journal/checkpoint read model — were closed by the updates above.
 
@@ -665,7 +780,7 @@ only surfaces. A fresh home has one `toolhost` outbox row at startup, materializ
 | phase | scope | status |
 |---|---|---|
 | **Phase 1 — this change** | slices in §5: console continuation via host `--resume`; managed toolhost durable state; core off `@db` + audit sink port + domain records; layer gate; this ADR + ownership matrix | implemented |
-| **Phase 2 — durable adapter** | create `console/durable` in MoonBit: read-only durable-fact read model over host-owned journal/checkpoint/transcript (summary, verification, facts) for console API/UI; move file-store ownership out of `console/launcher` so the launcher is runtime-only; keep secret values in the console secret store (launcher writes; durable may read behind a port); no auto-resume; a toolhost-state projection is not part of this phase | **partial** — read model + `GET /api/sessions/{id}/journal` (2026-12-27); wave 3 adds durable catalog/retention/usage-ledger/secret-read adapters; the main file/blob store (uploads/sources/workspaces/snapshots/Git/tools/skills/human files and secret writes) still lives in `console/launcher`; no UI |
+| **Phase 2 — durable adapter** | create `console/durable` in MoonBit: read-only durable-fact read model over host-owned journal/checkpoint/transcript (summary, verification, facts) for console API/UI; move file-store ownership out of `console/launcher` so the launcher is runtime-only; keep secret values in the console secret store (durable owns read/health and, from wave 5, write/delete; launcher has no secret writes); no auto-resume; a toolhost-state projection is not part of this phase | **partial** — read model + `GET /api/sessions/{id}/journal` (2026-12-27); wave 3 adds durable catalog/retention/usage-ledger/secret-read adapters; **wave 5 moves the console secret store (read/write/delete/health) and the tool artifact store (manifest validation + candidates/active) into `console/durable`**; the remaining main file/blob store (uploads/sources/workspaces/snapshots/declared-artifact manifest/human files/Git seeds/skills bytes) still lives in `console/launcher`; no UI |
 | **Phase 3 — ports everywhere** | burn down the server/launcher `@db` baselines to zero behind adapter APIs, and extract the repository/durable/runtime ports into core; composition-only DB wiring; move core's filesystem access behind ports; align the adapter seam with [ADR 0032](0032-sqlite-wal-control-plane-store.md) Phase 3 (Postgres) | **partial** — `@db` burn-down via `console/repo` (0/0); **core filesystem access closed** (audit/catalog/secret-read ports + durable retention/usage/catalog/secret adapters; core `@fs`-free gate); target repository/runtime ports for the remaining file/store operations and the Postgres seam stay pending |
 | **Phase 4 — outbox + reconciler** | durable-first protocol; `console.db` schema **v7** outbox table; reconciler that reports pending/failed and retries only host-owned storage writes; visible pending/failed state; no policy/task/tool/LLM actions | **partial — first vertical slice** (2026-12-27, wave 4): schema v7 `outbox`, same-transaction enqueue for the six MCP/tool/toolhost facts, explicit-boundary materialization + marking, person-triggered `POST /api/outbox/reconcile`, `GET,HEAD /api/outbox` facts, startup explicit-boundary materialization + report (no background/automatic reconciler); **remaining:** outbox rows for other cross-store writes, outbox pruning, UI, background/automatic reconciler retry; no auto-adopt/auto-resume/replay |
 
@@ -681,15 +796,19 @@ remain their writers and the console reaches them only through read models/ports
   instruction.
 - **What the environment enforces.** One owner per fact, single console writer, the layer gate
   (SQLite/`@db`, core filesystem-free, server/launcher 0/0), DB/durable mounts and
-  permissions, secrets outside the DB/durable stores (values read only by the durable
-  secret-read adapter for core/server leases and the person-triggered discovery probe), the
-  toolhost's no-DB/no-key boundary, and the durable-state mount survive the toolhost
-  container. The wave-4 outbox/reconciler is explicit-boundary/person-triggered storage
-  maintenance for the derived MCP catalogs only: the DB records the pending fact in the same
-  transaction; the startup explicit boundary may materialize catalogs and resolve open refresh
-  rows, then reports any rows still unresolved; the person calls the reconcile API; there is
-  no background loop or automatic reconciler. The environment records and displays facts; it
-  does not choose the next action.
+  permissions, secrets outside the DB/durable stores (from wave 5 the durable secret store is
+  their sole owner: writes/deletes come only from the person-authenticated registry API;
+  reads go only through core's `SecretReadPort` onto durable's sync read/health for
+  core/server leases and the person-triggered discovery probe), the toolhost's no-DB/no-key
+  boundary, the durable-state mount survives the toolhost container, and tool
+  candidates/active are host-owned derived files written only at explicit validated
+  proposal/activation/revoke boundaries by `console/durable/tools.mbt` (the toolhost reads
+  `active/` read-only; the model cannot write the store). The wave-4 outbox/reconciler is
+  explicit-boundary/person-triggered storage maintenance for the derived MCP catalogs only:
+  the DB records the pending fact in the same transaction; the startup explicit boundary may
+  materialize catalogs and resolve open refresh rows, then reports any rows still unresolved;
+  the person calls the reconcile API; there is no background loop or automatic reconciler.
+  The environment records and displays facts; it does not choose the next action.
 - **Facts versus policy.** Recorded facts are observations: started/finished/unknown, resume
   count, pending calls, waiting tasks, human messages delivered, checkpoint verified/stale,
   toolhost call outcomes, launch/audit rows, and outbox row status (`pending`/`failed`/`done`),
@@ -702,12 +821,15 @@ remain their writers and the console reaches them only through read models/ports
   through a model route, prompt, tool, capability or catalog: the outbox API is person-token
   only and adds no new mount. Locally the agent gets `<home>` read-only at `/state`;
   `console.db` is `0600` there, so its readability follows the existing uid/permissions and
-  mount boundary (ADR 0032), not an outbox-specific gate. The agent never gets secret values,
-  audit internals, outbox/reconciler internals or host paths from the outbox; `last_error` may
-  name the failed catalog path and is visible only to the person-token API/console log. The
-  HTTP journal route (`GET /api/sessions/{id}/journal`) and the outbox API are token-holder
-  APIs, **not model routes or prompts**: they add no model-visible instruction and no
-  tool-plane capability.
+  mount boundary (ADR 0032), not an outbox-specific gate; the secret store is outside `<home>`
+  and is never mounted into the agent. The agent never gets secret values, audit internals,
+  outbox/reconciler internals or host paths from the outbox; `last_error` may name the failed
+  catalog path and is visible only to the person-token API/console log. The wave-5 tool store
+  is host-owned: the model's only input is its ephemeral work copy and the existing proposal/
+  control route; it cannot write `tools/candidates` or `tools/active` and gets no new route,
+  prompt or capability. The HTTP journal route (`GET /api/sessions/{id}/journal`) and the
+  outbox API are token-holder APIs, **not model routes or prompts**: they add no
+  model-visible instruction and no tool-plane capability.
 - **Explicit guardrails (rejections).**
   - The reconciler never auto-adopts, rewrites or invents facts, never auto-retries a
     task/tool/LLM call, never auto-resumes, and never changes policy, enablement, grants or
@@ -769,9 +891,11 @@ remain their writers and the console reaches them only through read models/ports
 - K8s toolhost lifecycle/skill delivery (ADR 0035 follow-up) and any K8s-specific
   outbox/reconciler resource (the generic outbox/API works wherever the console runs).
 - Creating `console/durable` in Phase 1 (it was created later the same day as a read-only read
-  model — see the Update above; the file-store half is still pending), outbox rows for
-  cross-store writes beyond MCP catalog projections, outbox pruning, automatic retries, or a
-  browser durable/outbox view (API + startup warning only in wave 4).
+  model; wave 5 moves two file-store domains into it — the remaining main file store is still
+  pending), moving the whole remaining main file store at once or claiming Phase 2 complete,
+  outbox rows for cross-store writes beyond MCP catalog projections (including tool
+  candidates/active dirs), outbox pruning, automatic retries, or a browser durable/outbox view
+  (API + startup warning only in wave 4).
 - Changing the WIT contract/five imports; moving recall or policy into the kernel.
 
 ## Backup and restore
@@ -788,6 +912,12 @@ The durable layering changes the backup set by one item and keeps the rest of
   no backup item — the facts are the existing `sessions/<id>/` journal, checkpoint and
   transcript; a restored session missing its journal reads as `available:false` with a
   warning, never invented or repaired.
+- **Secret store and tool artifacts (wave 5):** the backup set is unchanged — the console
+  secret store (`<secrets_dir>/<sec_…>`, outside `<home>`, on the `limes-console-secrets` PVC
+  on K8s) and `<home>/tools/` (candidates + active, on the console state PVC on K8s) were
+  already listed; `console/durable/secrets.mbt` and `console/durable/tools.mbt` are now their
+  writers, so restore the same paths together with `console.db` as before. No new file, PVC,
+  env or manifest is added.
 - **Unchanged set:** `console.db` (+ `-wal`/`-shm`; `.backup`/`VACUUM INTO` or stop-and-copy),
   the console secret store, snapshots `files/`, uploads staging, `workspaces/` seeds (incl.
   `.git`), `tools/`, `skills/`, the human channel, `sessions/<id>/` (journal, checkpoint,
@@ -821,6 +951,10 @@ The durable layering changes the backup set by one item and keeps the rest of
   **local socket only**; the K8s toolhost stays the separately applied
   `deploy/toolhost-k8s.example.yaml` Deployment/Service and its state path/env is the
   deployer's choice. No new K8s manifest/PVC is added for durable state in this change.
+- **Secret store and tool artifacts on K8s (wave 5).** No K8s manifest, PVC or env changes:
+  the secret store stays on `limes-console-secrets` at `/config/secrets` and
+  `<home>/tools/` stays on the console's own `/state` PVC; only the writer package moved to
+  `console/durable`, so the same mounts/permissions apply.
 - **Outbox on K8s (wave 4).** No K8s manifest, PVC or env is added: outbox rows live in
   `console.db` on the console's own `/state` PVC; the MCP catalog projection and the
   person-token outbox API/reconciler work wherever the console runs (same single replica). A
@@ -877,8 +1011,11 @@ The durable layering changes the backup set by one item and keeps the rest of
   `console/server`/`console/launcher` are **0** since `console/repo` (Phase 3), and
   `@db`/`limes/console/db` appear only in `console/db` and `console/repo` (plus test-only
   manifest blocks). Retention, MCP catalogs, usage-ledger read and secret read/health now go
-  through `console/durable` (behind core ports where core needs them); the main file store
-  and secret writes still live in `console/launcher` until the remaining Phase 2 work.
+  through `console/durable` (behind core ports where core needs them); wave 5 also moves secret
+  write/delete and the tool artifact store to `console/durable`, so launcher no longer owns
+  secret values or tool candidates/active. The remaining main file store (uploads, sources,
+  workspaces, snapshots, declared-artifact manifest, human files, Git seeds, skill bytes)
+  still lives in `console/launcher` until the rest of Phase 2.
 - Host journal/checkpoint facts are now readable by the token holder through
   `GET /api/sessions/{id}/journal` (read-only, API-only; no UI, no decisions, no audit row).
   A `stale` checkpoint or an `unknown` start is displayed as a fact and never acted on.
@@ -890,33 +1027,51 @@ The durable layering changes the backup set by one item and keeps the rest of
   projection; a failed write is visible with its last error and is retried only on an explicit
   boundary (including startup) or person action. No background loop or automatic reconciler
   exists. The other projections (skill index, workspace diff, snapshots,
-  seeds, human files, tool artifacts) still have no outbox row, so a crash between DB and file
-  steps can still leave them missing/stale; the gap is stated in
+  seeds, human files, tool candidates/active dirs) still have no outbox row, so a crash between
+  DB and file steps can still leave them missing/stale; the gap is stated in
   [limitations](../limitations.md) rather than claimed closed. Outbox rows are not pruned yet
   and there is no outbox UI or background/automatic reconciler retry. Pre-existing cross-store
   rollback gaps outside the catalog projection (for example tool revoke removes the active dir
   before the DB revoke, and toolhost start/stop acts before persisting the row) remain; the
-  outbox does not cover them.
-- Remaining follow-up phases with named debt: main file-store extraction out of
-  `console/launcher` and a journal UI (Phase 2); target repository/runtime ports for the
-  remaining file/store operations and the Postgres seam (Phase 3); the rest of Phase 4
-  (outbox rows for other cross-store writes, outbox pruning, UI, background/automatic reconciler
-  retry); pre-existing cross-store rollback gaps outside the MCP catalog projection remain.
+  outbox does not cover them. Wave 5 changes the tool-store owner (durable) but not those
+  boundaries.
+- **Wave 5 (Phase 2a):** the console secret store (read/write/delete/health) and the tool
+  artifact store (manifest validation + candidates/active) are now owned by
+  `console/durable`; server registries/tool control/mcp registry call durable. Launcher no
+  longer writes secret values or tool artifacts; the durable adapter remains free of core/repo
+  imports, SQLite and production spawn. The security gate scans `@fs.`/`@afs.` writes and
+  allows durable writes in `{retention,mcp_catalog,secrets,tools}.mbt`; production files are
+  **94** (net −1), layer gate 7 `ok`, 94 files / 8 manifests. Tests move with the modules
+  (launcher **146**, durable **37**, server **95**; total **831** unchanged; 278 in the three
+  packages). Secret/tool behavior and tool public API are preserved; no schema/API/route/audit/
+  WIT change. Freehand: the durable secret store is the sole value owner (person-action writes,
+  core-port reads, no value in DB/audit/logs/argv/catalog/errors), and tool candidates/active
+  remain host-owned derived files the model cannot write directly; the toolhost still reads
+  only `active/`. Debt: remaining main file store still in launcher; tool manifest validation
+  now lives in durable instead of core; tool active dirs still not outbox-backed.
+- Remaining follow-up phases with named debt: remaining main file-store extraction out of
+  `console/launcher` and a journal UI (Phase 2); tool manifest validation policy placement and
+  the target repository/runtime ports for the remaining file/store operations plus the Postgres
+  seam (Phase 3); the rest of Phase 4 (outbox rows for other cross-store writes including tool
+  active dirs, outbox pruning, UI, background/automatic reconciler retry); pre-existing
+  cross-store rollback gaps outside the MCP catalog projection remain.
 - No new process, no new DB, no new WIT import, no change to secret boundaries, and the DB moves
   to schema v7 (outbox table/index only; older consoles refuse it). The cost is two new MoonBit
   packages (`console/repo`, `console/durable`), the layer/security gates, durable file adapters
   and core ports, the outbox/reconciler code/API/tests, new docs/ownership rules and tests for
   the implemented slices. MoonBit tests total **831** (console **542**: src 98, server **95**,
-  core 66, launcher 156, session 41, db **57**, repo **2**, durable 27; wasm 116, js 111,
-  native **604**); shell checks **1931**; layer gate 7 `ok` lines, **95 production files / 8
-  manifests**.
+  core 66, launcher **146**, session 41, db **57**, repo **2**, durable **37**; wasm 116, js
+  111, native **604**); shell checks **1931**; layer gate 7 `ok` lines, **94 production files /
+  8 manifests**.
 
 ## Open questions
 
 - **Phase 2 remainder (partially resolved):** the read model now exposes journal/checkpoint/
-  transcript facts and a `GET`-only API; still open are whether/how to project toolhost state
-  or the usage ledger, a UI for the facts, and how the file store is split from the runtime
-  adapter without changing the audited write allow-list silently.
+  transcript facts and a `GET`-only API; wave 5 moves the secret store and tool artifact store
+  to durable. Still open: the order for the remaining launcher-owned file store (uploads,
+  sources, workspaces, snapshots, declared-artifact manifest, human files, Git seeds, skills
+  bytes), whether/how to project toolhost state or the usage ledger, a UI for the facts, and
+  how each store moves without changing the audited write allow-list silently.
 - **Phase 4 outbox contract (partially resolved in wave 4):** the schema-v7 table shape, the
   first action (`refresh_mcp_catalogs`) and its six enqueue sites, the explicit-boundary +
   person-triggered reconcile flow, the facts API and the startup report are implemented. Still
@@ -927,8 +1082,10 @@ The durable layering changes the backup set by one item and keeps the rest of
   is person-triggered); unknown or unexpected-target actions are failed facts, not silently
   handled.
 - **Phase 3 remainder:** the order to move the remaining file/store operations behind core
-  ports (main file store still in `console/launcher`) and how the Postgres adapter (ADR 0032
-  Phase 3) fits the same ports without a second source of truth. The server/launcher `@db`
-  burn-down and core's filesystem access are done.
+  ports (the remaining main file store still in `console/launcher`), whether tool manifest
+  validation (moved to durable with the store in wave 5) should be split back into core as a
+  pure policy/validation module, and how the Postgres adapter (ADR 0032 Phase 3) fits the same
+  ports without a second source of truth. The server/launcher `@db` burn-down and core's
+  filesystem access are done.
 - **Backup tooling:** whether a first-party `limes-console db` inspect/backup command (ADR 0032
   open question) should also cover `tools/state` and Phase 4 outbox rows.

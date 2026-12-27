@@ -1,11 +1,11 @@
 // The console secret store's read side (ADR 0037 Phase 3).
 //
 // `console/core` keeps the pure secret-id shape and the composition-installed
-// `SecretReadPort`; the actual read/health file I/O lives in
-// `console/durable/secrets.mbt`, which does not import core. The write/delete side lives in
-// `console/launcher/secrets.mbt` (only the launcher writes); the durable read validates the
-// id, refuses symlinks and non-regular files, and reads the value without ever exposing it
-// in an error sentence.
+// `SecretReadPort`; the actual read/health and write/delete file I/O lives in
+// `console/durable/secrets.mbt`, which does not import core and is the sole owner of the
+// value files (Phase 2 wave 5 moved the write/delete side out of the launcher). The durable
+// read validates the id, refuses symlinks and non-regular files, and reads the value without
+// ever exposing it in an error sentence.
 //
 // `secret_health` is the read-only check used by the person APIs to show whether a DB
 // `credential_ref` still has a usable value file (a DB-only restore leaves metadata with a
@@ -14,9 +14,9 @@
 
 ///|
 /// True when `id` is exactly `sec_` followed by 24 lower-case hexadecimal characters. Kept
-/// identical to `console/launcher/secrets.mbt::is_secret_id` and
-/// `console/durable/secrets.mbt::secret_store_id_is_valid` so a value read through either
-/// path is subject to the same path-safety rule.
+/// identical to `console/durable/secrets.mbt::secret_store_id_is_valid` and the durable
+/// `is_secret_id` so a value read or written through either path is subject to the same
+/// path-safety rule.
 pub fn secret_id_is_valid(id : String) -> Bool {
   if id.length() != 28 || !id.has_prefix("sec_") {
     return false

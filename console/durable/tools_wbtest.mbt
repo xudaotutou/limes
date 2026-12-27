@@ -1,7 +1,69 @@
 ///|
-/// Whitebox tests for `tools.mbt` (ADR 0033 Phase 1): manifest validation, permission
-/// emptiness (including the full forge-style empty grammar), path/symlink/digest/size
-/// checks, candidate/active materialization and modes.
+/// Whitebox tests for `tools.mbt` (ADR 0033 Phase 1; durable owner from ADR 0037
+/// Phase 2): manifest validation, permission emptiness (including the full forge-style
+/// empty grammar), path/symlink/digest/size checks, candidate/active materialization and
+/// modes.
+
+///|
+fn tw_check(cond : Bool, message : String) -> Unit raise {
+  if !cond {
+    fail(message)
+  }
+}
+
+///|
+/// The permission bits of `path` as `stat -c %a` prints them ("644"). The durable
+/// filesystem packages expose no mode getter, so the tests ask the system; test tooling
+/// only (Linux/CI), never production code.
+#cfg(not(platform="windows"))
+async fn tw_file_mode(path : String) -> String {
+  let result = @process.run(
+    "stat",
+    ["-c", "%a", path],
+    inherit_env=true,
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Collect,
+    cancel_handler=@process.hard_cancel(),
+  ) catch {
+    error => fail("could not stat " + path + ": " + error.to_string())
+  }
+  if result.exit_code != 0 {
+    fail(
+      "stat failed for " +
+      path +
+      ": " +
+      @utf8.decode_lossy(result.stderr_binary()),
+    )
+  }
+  @utf8.decode_lossy(result.stdout_binary()).trim().to_owned()
+}
+
+///|
+#cfg(platform="windows")
+async fn tw_assert_mode(_path : String, _expected : String) -> Unit {
+
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn tw_assert_mode(path : String, expected : String) -> Unit {
+  assert_eq(tw_file_mode(path), expected)
+}
+
+///|
+async fn tw_exists(path : String) -> Bool {
+  @afs.exists(path) catch {
+    _ => false
+  }
+}
+
+///|
+async fn tw_mkdir(path : String) -> Unit {
+  @afs.mkdir(path, recursive=true) catch {
+    error => fail("could not create " + path + ": " + error.to_string())
+  }
+}
 
 ///|
 fn tw_empty_forge_permissions() -> @json.Json {
@@ -91,35 +153,17 @@ fn tw_map_without(base : Map[String, @json.Json], key : String) -> @json.Json {
 }
 
 ///|
-async fn tw_write_bytes(path : String, bytes : Bytes) -> Unit {
-  let parent = match path_parent(path, host_platform()) {
-    Some(value) => value
-    None => ""
-  }
-  if parent.length() > 0 {
-    fh_mkdir(parent)
-  }
-  @fs.write_binary(path, bytes, create_mode=CreateOrTruncate, permission=0o644) catch {
-    error => fail("could not write " + path + ": " + error.to_string())
-  }
-}
-
-///|
 /// Put a manifest and its wasm in the session's ephemeral work copy under `dist/`.
-async fn tw_stage(
+fn tw_stage(
   home : String,
   session : String,
   manifest_text : String,
   wasm : Bytes,
   entry : String,
 ) -> Unit {
-  let dist = join_path(
-    join_path(join_path(join_path(home, "ephemeral"), session), "work"),
-    "dist",
-  )
-  fh_mkdir(dist)
-  fh_write_text_file(join_path(dist, "tool.manifest.json"), manifest_text)
-  tw_write_bytes(join_path(dist, entry), wasm)
+  let dist = "ephemeral/" + session + "/work/dist/"
+  write_fixture(home, dist + "tool.manifest.json", manifest_text)
+  write_fixture_bytes(home, dist + entry, wasm)
 }
 
 ///|
@@ -130,7 +174,7 @@ test "tools: permissions_empty accepts the full forge empty grammar and rejects 
     tw_empty_forge_permissions(),
   ]
   for permissions in empty {
-    check(
+    tw_check(
       permissions_empty(permissions),
       "empty permissions: " + permissions.stringify(),
     )
@@ -216,7 +260,7 @@ test "tools: permissions_empty accepts the full forge empty grammar and rejects 
     }),
   ]
   for permissions in non_empty {
-    check(
+    tw_check(
       !permissions_empty(permissions),
       "non-empty permissions: " + permissions.stringify(),
     )
@@ -235,11 +279,11 @@ test "tools: canonical JSON and manifest schema validation" {
     }),
     "env": @json.Json::object({ "read": @json.Json::array([]) }),
   })
-  @debug.assert_eq(
+  assert_eq(
     canonical_tool_json(permissions),
     "{\"env\":{\"read\":[]},\"fs\":{\"read\":[],\"write\":[]},\"net\":{\"connect\":[]},\"process\":{\"spawn\":false}}",
   )
-  @debug.assert_eq(canonical_tool_json(@json.Json::object(Map([]))), "{}")
+  assert_eq(canonical_tool_json(@json.Json::object(Map([]))), "{}")
   let valid = tw_manifest_text(
     "demo",
     "1.0.0",
@@ -250,13 +294,13 @@ test "tools: canonical JSON and manifest schema validation" {
     Ok(value) => value
     Err(error) => fail("valid manifest rejected: " + error)
   }
-  @debug.assert_eq(parsed.name, "demo")
-  @debug.assert_eq(parsed.version, "1.0.0")
-  @debug.assert_eq(parsed.entry, "tool.wasm")
-  @debug.assert_eq(parsed.runtime, "moonrun-v1")
-  @debug.assert_eq(parsed.wasm_sha256, sha256_hex(wasm))
+  assert_eq(parsed.name, "demo")
+  assert_eq(parsed.version, "1.0.0")
+  assert_eq(parsed.entry, "tool.wasm")
+  assert_eq(parsed.runtime, "moonrun-v1")
+  assert_eq(parsed.wasm_sha256, sha256_hex(wasm))
   // The full forge empty permission grammar parses and is empty.
-  check(permissions_empty(parsed.permissions), "forge empty permissions")
+  tw_check(permissions_empty(parsed.permissions), "forge empty permissions")
 
   let base_map = match
     tw_manifest_value("demo", "1.0.0", tw_empty_forge_permissions(), wasm) {
@@ -321,12 +365,12 @@ test "tools: canonical JSON and manifest schema validation" {
         fail(
           "manifest should be rejected (" + label + "): " + value.stringify(),
         )
-      Err(error) => check(error.length() > 0, "error for " + label)
+      Err(error) => tw_check(error.length() > 0, "error for " + label)
     }
   }
-  check(parse_tool_manifest("not json") is Err(_), "malformed JSON rejected")
-  check(parse_tool_manifest("[]") is Err(_), "non-object manifest rejected")
-  check(
+  tw_check(parse_tool_manifest("not json") is Err(_), "malformed JSON rejected")
+  tw_check(parse_tool_manifest("[]") is Err(_), "non-object manifest rejected")
+  tw_check(
     parse_tool_manifest("{\"a\":\"" + "x".repeat(262200) + "\"}") is Err(_),
     "oversize manifest rejected by the pure parser",
   )
@@ -337,7 +381,7 @@ test "tools: canonical JSON and manifest schema validation" {
     tw_empty_forge_permissions(),
     wasm,
   )
-  check(
+  tw_check(
     parse_tool_manifest(forge_manifest) is Ok(_),
     "forge empty manifest accepted",
   )
@@ -346,26 +390,26 @@ test "tools: canonical JSON and manifest schema validation" {
 ///|
 test "tools: valid names and plain .wasm entries" {
   for name in ["a", "demo", "my_tool-1.0", "a".repeat(64)] {
-    check(valid_tool_name(name), "valid name " + name)
+    tw_check(valid_tool_name(name), "valid name " + name)
   }
   for name in ["", "Demo", "1demo", "_demo", "a/b", "a b", "a".repeat(65)] {
-    check(!valid_tool_name(name), "invalid name " + debug_quote(name))
+    tw_check(!valid_tool_name(name), "invalid name " + debug_quote(name))
   }
   for entry in ["tool.wasm", "a.b.wasm", "x.wasm"] {
-    check(valid_tool_entry(entry), "valid entry " + entry)
+    tw_check(valid_tool_entry(entry), "valid entry " + entry)
   }
   for
     entry in [
       "tool", ".wasm", "a/b.wasm", "..\\a.wasm", "tool.wasm/", "a..wasm", "tool.WASM",
     ] {
-    check(!valid_tool_entry(entry), "invalid entry " + debug_quote(entry))
+    tw_check(!valid_tool_entry(entry), "invalid entry " + debug_quote(entry))
   }
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "tools: read_tool_proposal validates paths, symlinks, sizes and digests" {
-  let home = fh_home("tools-read")
+  let home = fixture_root("tools-read")
+  defer cleanup_tree(home)
   let session = "s-proposer"
   let wasm = tw_wasm_v1()
   let permissions = tw_empty_forge_permissions()
@@ -376,14 +420,14 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     Ok(value) => value
     Err(error) => fail("valid proposal rejected: " + error)
   }
-  @debug.assert_eq(artifact.manifest.name, "demo")
-  @debug.assert_eq(artifact.wasm_sha256, sha256_hex(wasm))
-  @debug.assert_eq(
-    artifact.manifest_sha256,
-    sha256_hex(@utf8.encode(manifest_text)),
+  assert_eq(artifact.manifest.name, "demo")
+  assert_eq(artifact.wasm_sha256, sha256_hex(wasm))
+  assert_eq(artifact.manifest_sha256, sha256_hex(@utf8.encode(manifest_text)))
+  tw_check(
+    artifact.permissions_empty,
+    "forge empty permissions are pure compute",
   )
-  check(artifact.permissions_empty, "forge empty permissions are pure compute")
-  @debug.assert_eq(
+  assert_eq(
     artifact.requested_permissions_json,
     canonical_tool_json(permissions),
   )
@@ -394,12 +438,15 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     Ok(_) => fail("missing workdir must fail")
     Err(error) => error
   }
-  check(no_work.contains("working copy"), "missing workdir error: " + no_work)
+  tw_check(
+    no_work.contains("working copy"),
+    "missing workdir error: " + no_work,
+  )
   let no_file = match read_tool_proposal(home, session, "dist/nope.json") {
     Ok(_) => fail("missing manifest must fail")
     Err(error) => error
   }
-  check(
+  tw_check(
     no_file.contains("does not exist"),
     "missing manifest error: " + no_file,
   )
@@ -412,24 +459,27 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
       Ok(_) => fail("bad path accepted: " + debug_quote(path))
       Err(error) => error
     }
-    check(error.contains("invalid manifest path"), "bad path error: " + error)
+    tw_check(
+      error.contains("invalid manifest path"),
+      "bad path error: " + error,
+    )
   }
   // Manifest symlink and symlinked directory component are refused.
   let work = join_path(join_path(join_path(home, "ephemeral"), session), "work")
   let link = join_path(work, "dist/link.json")
-  @fs.symlink(target=join_path(work, "dist/tool.manifest.json"), link) catch {
+  @afs.symlink(target=join_path(work, "dist/tool.manifest.json"), link) catch {
     _ => ()
   }
   let link_error = match read_tool_proposal(home, session, "dist/link.json") {
     Ok(_) => fail("manifest symlink must be refused")
     Err(error) => error
   }
-  check(
+  tw_check(
     link_error.contains("regular file") || link_error.contains("symlink"),
     "symlink manifest error: " + link_error,
   )
   let dir_link = join_path(work, "linked")
-  @fs.symlink(target=join_path(work, "dist"), dir_link) catch {
+  @afs.symlink(target=join_path(work, "dist"), dir_link) catch {
     _ => ()
   }
   let dir_error = match
@@ -437,7 +487,7 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     Ok(_) => fail("symlinked directory must be refused")
     Err(error) => error
   }
-  check(
+  tw_check(
     dir_error.contains("real directory"),
     "symlinked dir error: " + dir_error,
   )
@@ -452,8 +502,9 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     "wasmSha256",
     @json.Json::string("0".repeat(64)),
   )
-  fh_write_text_file(
-    join_path(work, "dist/badsha.manifest.json"),
+  write_fixture(
+    home,
+    "ephemeral/" + session + "/work/dist/badsha.manifest.json",
     mutated.stringify(),
   )
   let sha_error = match
@@ -461,7 +512,7 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     Ok(_) => fail("digest mismatch must fail")
     Err(error) => error
   }
-  check(
+  tw_check(
     sha_error.contains("does not match wasmSha256"),
     "digest error: " + sha_error,
   )
@@ -472,8 +523,9 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     "entry",
     @json.Json::string("missing.wasm"),
   )
-  fh_write_text_file(
-    join_path(work, "dist/noentry.manifest.json"),
+  write_fixture(
+    home,
+    "ephemeral/" + session + "/work/dist/noentry.manifest.json",
     missing_entry_manifest.stringify(),
   )
   let entry_error = match
@@ -481,53 +533,74 @@ async test "tools: read_tool_proposal validates paths, symlinks, sizes and diges
     Ok(_) => fail("missing entry must fail")
     Err(error) => error
   }
-  check(
+  tw_check(
     entry_error.contains("does not exist"),
     "missing entry error: " + entry_error,
   )
-  fh_write_text_file(
-    join_path(work, "dist/empty.manifest.json"),
+  write_fixture(
+    home,
+    "ephemeral/" + session + "/work/dist/empty.manifest.json",
     tw_manifest_text("demo", "2.0.0", permissions, b""),
   )
-  tw_write_bytes(join_path(work, "dist/tool.wasm"), b"")
+  write_fixture_bytes(
+    home,
+    "ephemeral/" + session + "/work/dist/tool.wasm",
+    b"",
+  )
   let empty_error = match
     read_tool_proposal(home, session, "dist/empty.manifest.json") {
     Ok(_) => fail("empty wasm must fail")
     Err(error) => error
   }
-  check(empty_error.contains("is empty"), "empty wasm error: " + empty_error)
-  tw_write_bytes(join_path(work, "dist/tool.wasm"), wasm)
+  tw_check(empty_error.contains("is empty"), "empty wasm error: " + empty_error)
+  write_fixture_bytes(
+    home,
+    "ephemeral/" + session + "/work/dist/tool.wasm",
+    wasm,
+  )
 
   // Oversize manifest (262145+ bytes) and oversize wasm (32 MiB + 1).
   let big_manifest = "{\"a\":\"" + "x".repeat(262200) + "\"}"
-  fh_write_text_file(join_path(work, "dist/big.manifest.json"), big_manifest)
+  write_fixture(
+    home,
+    "ephemeral/" + session + "/work/dist/big.manifest.json",
+    big_manifest,
+  )
   let big_error = match
     read_tool_proposal(home, session, "dist/big.manifest.json") {
     Ok(_) => fail("oversize manifest must fail")
     Err(error) => error
   }
-  check(
+  tw_check(
     big_error.contains("too large"),
     "oversize manifest error: " + big_error,
   )
   let huge_wasm = @utf8.encode("z".repeat(33554433))
-  fh_write_text_file(
-    join_path(work, "dist/huge.manifest.json"),
+  write_fixture(
+    home,
+    "ephemeral/" + session + "/work/dist/huge.manifest.json",
     tw_manifest_text("demo", "2.0.0", permissions, wasm),
   )
-  tw_write_bytes(join_path(work, "dist/tool.wasm"), huge_wasm)
+  write_fixture_bytes(
+    home,
+    "ephemeral/" + session + "/work/dist/tool.wasm",
+    huge_wasm,
+  )
   let huge_error = match
     read_tool_proposal(home, session, "dist/huge.manifest.json") {
     Ok(_) => fail("oversize wasm must fail")
     Err(error) => error
   }
-  check(huge_error.contains("too large"), "oversize wasm error: " + huge_error)
-  cleanup(join_path(home, ".."))
+  tw_check(
+    huge_error.contains("too large"),
+    "oversize wasm error: " + huge_error,
+  )
 }
 
 ///|
 async test "tools: candidate store and atomic active materialization use 0755/0644" {
-  let home = fh_home("tools-store")
+  let home = fixture_root("tools-store")
+  defer cleanup_tree(home)
   let session = "s-store"
   let wasm = tw_wasm_v1()
   let permissions = tw_empty_forge_permissions()
@@ -544,16 +617,16 @@ async test "tools: candidate store and atomic active materialization use 0755/06
     Err(error) => fail("store candidate failed: " + error)
   }
   let candidate = tool_candidate_dir(home, tool_id)
-  check(
-    fh_exists(join_path(candidate, "tool.manifest.json")),
+  tw_check(
+    tw_exists(join_path(candidate, "tool.manifest.json")),
     "candidate manifest",
   )
-  check(fh_exists(join_path(candidate, "tool.wasm")), "candidate wasm")
-  assert_stat_mode(candidate, "755")
-  assert_stat_mode(join_path(candidate, "tool.manifest.json"), "644")
-  assert_stat_mode(join_path(candidate, "tool.wasm"), "644")
-  @debug.assert_eq(
-    @fs.read_text(join_path(candidate, "tool.manifest.json")) catch {
+  tw_check(tw_exists(join_path(candidate, "tool.wasm")), "candidate wasm")
+  tw_assert_mode(candidate, "755")
+  tw_assert_mode(join_path(candidate, "tool.manifest.json"), "644")
+  tw_assert_mode(join_path(candidate, "tool.wasm"), "644")
+  assert_eq(
+    @afs.read_text(join_path(candidate, "tool.manifest.json")) catch {
       _ => ""
     },
     manifest_text,
@@ -562,33 +635,43 @@ async test "tools: candidate store and atomic active materialization use 0755/06
     Ok(_) => fail("duplicate candidate must fail")
     Err(error) => error
   }
-  check(conflict.contains("already exists"), "candidate conflict: " + conflict)
+  tw_check(
+    conflict.contains("already exists"),
+    "candidate conflict: " + conflict,
+  )
   let bad_id = match store_tool_candidate(home, "nope", artifact) {
     Ok(_) => fail("bad id must fail")
     Err(error) => error
   }
-  check(bad_id.contains("invalid tool id"), "bad id error: " + bad_id)
+  tw_check(bad_id.contains("invalid tool id"), "bad id error: " + bad_id)
 
   match materialize_active_tool(home, "storetool", artifact) {
     Ok(_) => ()
     Err(error) => fail("materialize failed: " + error)
   }
   let active = tool_active_dir(home, "storetool")
-  check(fh_exists(join_path(active, "tool.manifest.json")), "active manifest")
-  check(fh_exists(join_path(active, "tool.wasm")), "active wasm")
-  assert_stat_mode(active, "755")
-  assert_stat_mode(join_path(active, "tool.manifest.json"), "644")
-  assert_stat_mode(join_path(active, "tool.wasm"), "644")
+  tw_check(
+    tw_exists(join_path(active, "tool.manifest.json")),
+    "active manifest",
+  )
+  tw_check(tw_exists(join_path(active, "tool.wasm")), "active wasm")
+  tw_assert_mode(active, "755")
+  tw_assert_mode(join_path(active, "tool.manifest.json"), "644")
+  tw_assert_mode(join_path(active, "tool.wasm"), "644")
 
   // Replace with a new artifact: content changes; no temp/old dirs remain.
   let wasm2 = tw_wasm_v2()
   let manifest2 = tw_manifest_text("storetool", "0.2.0", permissions, wasm2)
-  let dist = join_path(
-    join_path(join_path(home, "ephemeral"), session),
-    "work/dist",
+  write_fixture(
+    home,
+    "ephemeral/" + session + "/work/dist/tool.manifest.json",
+    manifest2,
   )
-  fh_write_text_file(join_path(dist, "tool.manifest.json"), manifest2)
-  tw_write_bytes(join_path(dist, "tool.wasm"), wasm2)
+  write_fixture_bytes(
+    home,
+    "ephemeral/" + session + "/work/dist/tool.wasm",
+    wasm2,
+  )
   let artifact2 = match
     read_tool_proposal(home, session, "dist/tool.manifest.json") {
     Ok(value) => value
@@ -598,26 +681,26 @@ async test "tools: candidate store and atomic active materialization use 0755/06
     Ok(_) => ()
     Err(error) => fail("replace failed: " + error)
   }
-  @debug.assert_eq(
-    @fs.read_text(join_path(active, "tool.manifest.json")) catch {
+  assert_eq(
+    @afs.read_text(join_path(active, "tool.manifest.json")) catch {
       _ => ""
     },
     manifest2,
   )
-  let entries = @fs.readdir(
+  let entries = @afs.readdir(
     join_path(join_path(home, "tools"), "active"),
     sort=true,
   ) catch {
     _ => []
   }
-  @debug.assert_eq(entries.length(), 1)
-  @debug.assert_eq(entries[0], "storetool")
+  assert_eq(entries.length(), 1)
+  assert_eq(entries[0], "storetool")
 
   match remove_active_tool(home, "storetool") {
     Ok(_) => ()
     Err(error) => fail("remove active failed: " + error)
   }
-  check(!fh_exists(active), "active removed")
+  tw_check(!tw_exists(active), "active removed")
   match remove_active_tool(home, "storetool") {
     Ok(_) => ()
     Err(error) =>
@@ -627,28 +710,30 @@ async test "tools: candidate store and atomic active materialization use 0755/06
     Ok(_) => ()
     Err(error) => fail("remove candidate failed: " + error)
   }
-  check(!fh_exists(candidate), "candidate removed")
-  cleanup(join_path(home, ".."))
+  tw_check(!tw_exists(candidate), "candidate removed")
 }
 
 ///|
 async test "tools: tools_active_nonempty ignores missing/hidden entries and sees active tools" {
-  let home = fh_home("tools-active-check")
-  check(!tools_active_nonempty(home), "no tools/active yet -> false")
+  let home = fixture_root("tools-active-check")
+  defer cleanup_tree(home)
+  tw_check(!tools_active_nonempty(home), "no tools/active yet -> false")
   let active_root = join_path(join_path(home, "tools"), "active")
-  @fs.mkdir(active_root, recursive=true)
-  check(!tools_active_nonempty(home), "empty tools/active -> false")
+  tw_mkdir(active_root)
+  tw_check(!tools_active_nonempty(home), "empty tools/active -> false")
   // Atomic materialization staging siblings are hidden and must not count as active tools.
-  @fs.mkdir(join_path(active_root, ".tmp-tool-123"), recursive=true)
-  check(!tools_active_nonempty(home), "hidden .tmp-* staging dirs do not count")
+  tw_mkdir(join_path(active_root, ".tmp-tool-123"))
+  tw_check(
+    !tools_active_nonempty(home),
+    "hidden .tmp-* staging dirs do not count",
+  )
   // The managed toolhost's durable state dir is a sibling of active/, not an active tool:
   // it alone never triggers the lazy toolhost start rule.
-  @fs.mkdir(join_path(join_path(home, "tools"), "state"), recursive=true)
-  check(
+  tw_mkdir(join_path(join_path(home, "tools"), "state"))
+  tw_check(
     !tools_active_nonempty(home),
     "tools/state sibling does not count as an active tool",
   )
-  @fs.mkdir(join_path(active_root, "real-tool"), recursive=true)
-  check(tools_active_nonempty(home), "a materialized active tool -> true")
-  cleanup(join_path(home, ".."))
+  tw_mkdir(join_path(active_root, "real-tool"))
+  tw_check(tools_active_nonempty(home), "a materialized active tool -> true")
 }

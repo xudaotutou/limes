@@ -16,7 +16,7 @@
 /// Operator path: list/get views (no paths/manifest/secrets), grant/reject/revoke; each
 /// action appends `control_events` only (the console audit actions stay as they are). The
 /// operator's action is a capability/safety grant or deny, never a judgment on the
-/// abstraction. File writes stay in `console/launcher/tools.mbt`; DB rows go through
+/// abstraction. File writes stay in `console/durable/tools.mbt`; DB rows go through
 /// `console/repo`.
 
 // --- shared helpers ---------------------------------------------------------------------
@@ -332,8 +332,8 @@ async fn handle_tool_proposal_grant(
   // Materialize from the candidate artifact: read the validated manifest/Wasm back from
   // `<home>/tools/candidates/<id>/` so a grant works after a console restart too.
   let candidate_manifest = @core.join_path(
-    @launcher.tool_candidate_dir(home, id),
-    @launcher.tool_manifest_filename,
+    @durable.tool_candidate_dir(home, id),
+    @durable.tool_manifest_filename,
   )
   let artifact = match
     read_tool_artifact_from_candidate(home, id, candidate_manifest) {
@@ -343,7 +343,7 @@ async fn handle_tool_proposal_grant(
         api_error(500, "could not materialize the active tool: " + error),
       )
   }
-  match @launcher.materialize_active_tool(home, tool.name, artifact) {
+  match @durable.materialize_active_tool(home, tool.name, artifact) {
     Ok(_) => ()
     Err(error) =>
       return Err(
@@ -351,7 +351,7 @@ async fn handle_tool_proposal_grant(
       )
   }
   let now = @launcher.now_seconds()
-  let grant_id = @launcher.random_id(@launcher.capability_grant_id_prefix)
+  let grant_id = @launcher.random_id(@durable.capability_grant_id_prefix)
   let activated = @repo.activate_tool(
     home,
     id,
@@ -365,7 +365,7 @@ async fn handle_tool_proposal_grant(
   match activated {
     Ok(_) => ()
     Err(error) => {
-      let _ = @launcher.remove_active_tool(home, tool.name)
+      let _ = @durable.remove_active_tool(home, tool.name)
       return Err(api_error(500, "could not grant the tool: " + error))
     }
   }
@@ -541,7 +541,7 @@ async fn handle_tool_proposal_revoke(
       ),
     )
   }
-  match @launcher.remove_active_tool(home, tool.name) {
+  match @durable.remove_active_tool(home, tool.name) {
     Ok(_) => ()
     Err(error) =>
       return Err(api_error(500, "could not remove the active tool: " + error))
@@ -624,7 +624,7 @@ async fn send_jsonrpc_error(
 ///|
 fn tool_propose_candidate_json(
   tool_id : String,
-  artifact : @launcher.ToolProposalArtifact,
+  artifact : @durable.ToolProposalArtifact,
   status : String,
   scope : String,
   session_id : String?,
@@ -648,7 +648,7 @@ async fn read_tool_artifact_from_candidate(
   home : String,
   tool_id : String,
   manifest_abs : String,
-) -> Result[@launcher.ToolProposalArtifact, String] {
+) -> Result[@durable.ToolProposalArtifact, String] {
   let manifest_bytes = @fs.read_binary(manifest_abs) catch {
     error =>
       return Err("could not read the candidate manifest: " + error.to_string())
@@ -656,12 +656,12 @@ async fn read_tool_artifact_from_candidate(
   let manifest_text = @utf8.decode(manifest_bytes) catch {
     _ => return Err("the candidate manifest is not valid UTF-8")
   }
-  let manifest = match @launcher.parse_tool_manifest(manifest_text) {
+  let manifest = match @durable.parse_tool_manifest(manifest_text) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
   let entry_abs = @core.join_path(
-    @launcher.tool_candidate_dir(home, tool_id),
+    @durable.tool_candidate_dir(home, tool_id),
     manifest.entry,
   )
   let wasm_bytes = @fs.read_binary(entry_abs) catch {
@@ -683,17 +683,17 @@ async fn read_tool_artifact_from_candidate(
       ")",
     )
   }
-  Ok(@launcher.ToolProposalArtifact::{
+  Ok(@durable.ToolProposalArtifact::{
     manifest_bytes,
     manifest_text,
     manifest_sha256: @launcher.sha256_hex(manifest_bytes),
     manifest,
     wasm_bytes,
     wasm_sha256,
-    requested_permissions_json: @launcher.canonical_tool_json(
+    requested_permissions_json: @durable.canonical_tool_json(
       manifest.permissions,
     ),
-    permissions_empty: @launcher.permissions_empty(manifest.permissions),
+    permissions_empty: @durable.permissions_empty(manifest.permissions),
   })
 }
 
@@ -701,7 +701,7 @@ async fn read_tool_artifact_from_candidate(
 /// Outcome of one accepted proposal, rendered into the model-facing result content.
 priv struct ToolProposalOutcome {
   tool_id : String
-  artifact : @launcher.ToolProposalArtifact
+  artifact : @durable.ToolProposalArtifact
   status : String
   scope : String
   session_id : String?
@@ -736,7 +736,7 @@ async fn propose_and_activate(
     Err(error)
   }
   let artifact = match
-    @launcher.read_tool_proposal(home, session, manifest_path) {
+    @durable.read_tool_proposal(home, session, manifest_path) {
     Ok(value) => value
     Err(error) => return deny(error)
   }
@@ -777,10 +777,10 @@ async fn propose_and_activate(
     Ok(value) => value
     Err(error) => return deny("could not count live tools: " + error)
   }
-  if live_count >= @launcher.max_live_tools {
+  if live_count >= @durable.max_live_tools {
     return deny(
       "tool limit reached: at most " +
-      @launcher.max_live_tools.to_string() +
+      @durable.max_live_tools.to_string() +
       " live tools (pending + active) are allowed",
     )
   }
@@ -789,16 +789,16 @@ async fn propose_and_activate(
       Ok(value) => value
       Err(error) => return deny("could not count pending tools: " + error)
     }
-    if pending_count >= @launcher.max_pending_tools {
+    if pending_count >= @durable.max_pending_tools {
       return deny(
         "pending tool limit reached: at most " +
-        @launcher.max_pending_tools.to_string() +
+        @durable.max_pending_tools.to_string() +
         " pending proposals are allowed",
       )
     }
   }
-  let tool_id = @launcher.random_id(@launcher.tool_id_prefix)
-  let build_id = @launcher.random_id(@launcher.tool_build_id_prefix)
+  let tool_id = @launcher.random_id(@durable.tool_id_prefix)
+  let build_id = @launcher.random_id(@durable.tool_build_id_prefix)
   let tool : @repo.ToolRecord = {
     id: tool_id,
     name,
@@ -830,20 +830,20 @@ async fn propose_and_activate(
     session_id: Some(session),
     source_sha256: artifact.manifest.source_sha256,
     wasm_sha256: artifact.wasm_sha256,
-    artifact_dir: @launcher.tool_candidate_relative_dir(tool_id),
+    artifact_dir: @durable.tool_candidate_relative_dir(tool_id),
     validation_json,
     validation_status: "valid",
     created_at: now,
   }
   // Copy the artifact first; a storage failure leaves no DB rows.
-  match @launcher.store_tool_candidate(home, tool_id, artifact) {
+  match @durable.store_tool_candidate(home, tool_id, artifact) {
     Ok(_) => ()
     Err(error) => return deny("could not store the tool candidate: " + error)
   }
   match @repo.insert_tool_proposal(home, tool, build) {
     Ok(_) => ()
     Err(error) => {
-      let _ = @launcher.remove_tool_candidate(home, tool_id)
+      let _ = @durable.remove_tool_candidate(home, tool_id)
       return deny("could not store the tool proposal: " + error)
     }
   }
@@ -867,7 +867,7 @@ async fn propose_and_activate(
     Ok(_) => ()
     Err(error) => {
       let _ = @repo.reject_tool(home, tool_id, now)
-      let _ = @launcher.remove_tool_candidate(home, tool_id)
+      let _ = @durable.remove_tool_candidate(home, tool_id)
       return Err("could not record the proposal: " + error)
     }
   }
@@ -881,11 +881,11 @@ async fn propose_and_activate(
     // Materialize the active directory before recording the activation; a failure rejects
     // the pending row and removes the candidate (no half-active state).
     match
-      @launcher.materialize_active_tool(home, artifact.manifest.name, artifact) {
+      @durable.materialize_active_tool(home, artifact.manifest.name, artifact) {
       Ok(_) => ()
       Err(error) => {
         let _ = @repo.reject_tool(home, tool_id, now)
-        let _ = @launcher.remove_tool_candidate(home, tool_id)
+        let _ = @durable.remove_tool_candidate(home, tool_id)
         tool_record_event_best_effort(
           home,
           "auto",
@@ -902,7 +902,7 @@ async fn propose_and_activate(
         return Err("could not materialize the active tool: " + error)
       }
     }
-    let grant_id = @launcher.random_id(@launcher.capability_grant_id_prefix)
+    let grant_id = @launcher.random_id(@durable.capability_grant_id_prefix)
     let activated = @repo.activate_tool(
       home,
       tool_id,
@@ -916,9 +916,9 @@ async fn propose_and_activate(
     match activated {
       Ok(_) => ()
       Err(error) => {
-        let _ = @launcher.remove_active_tool(home, artifact.manifest.name)
+        let _ = @durable.remove_active_tool(home, artifact.manifest.name)
         let _ = @repo.reject_tool(home, tool_id, now)
-        let _ = @launcher.remove_tool_candidate(home, tool_id)
+        let _ = @durable.remove_tool_candidate(home, tool_id)
         tool_record_event_best_effort(
           home,
           "auto",

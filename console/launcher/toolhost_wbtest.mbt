@@ -393,7 +393,7 @@ async test "toolhost engine start: absent container is created with tools read-o
   }
   // Durable state alone is not an active tool: the lazy start rule still sees no tool.
   check(
-    !tools_active_nonempty(home),
+    !@durable.tools_active_nonempty(home),
     "state dir does not count as an active tool",
   )
   let real_home = @fs.realpath(home) catch { _ => home }

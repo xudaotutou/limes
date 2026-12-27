@@ -433,7 +433,7 @@ async test "p1 tools: pure-compute auto-activates (session scope), merges catalo
     )
     assert_eq(
       tool.requested_permissions,
-      @launcher.canonical_tool_json(tw_empty_permissions()),
+      @durable.canonical_tool_json(tw_empty_permissions()),
     )
     assert_true(tool.activated_at is Some(_), msg="activated_at set")
     let events = tw_events(home)
@@ -1439,8 +1439,8 @@ fn tw_insert_pending_filler(
   session : String,
 ) -> Unit raise {
   let now = @launcher.now_seconds()
-  let id = @launcher.random_id(@launcher.tool_id_prefix)
-  let build_id = @launcher.random_id(@launcher.tool_build_id_prefix)
+  let id = @launcher.random_id(@durable.tool_id_prefix)
+  let build_id = @launcher.random_id(@durable.tool_build_id_prefix)
   let digest = @launcher.sha256_hex(@utf8.encode("filler"))
   let tool : @db.ToolRow = {
     id,
@@ -1466,7 +1466,7 @@ fn tw_insert_pending_filler(
     session_id: Some(session),
     source_sha256: digest,
     wasm_sha256: digest,
-    artifact_dir: @launcher.tool_candidate_relative_dir(id),
+    artifact_dir: @durable.tool_candidate_relative_dir(id),
     validation_json: "{}",
     validation_status: "valid",
     created_at: now,

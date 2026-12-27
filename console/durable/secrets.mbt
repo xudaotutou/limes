@@ -1,10 +1,19 @@
-// The console secret store's read side (ADR 0037 Phase 3).
+// The console secret store (ADR 0037 Phase 2/3): read/health and write/delete.
 //
-// This module owns the secret-store file reads that used to live in `console/core`:
-// `secret_health` inspects the value file without following symlinks and
-// `secret_read_sync` returns its bytes verbatim, refusing anything that is not a regular
-// file and never exposing the value or a filesystem path in an error sentence. The write /
-// delete side lives in `console/launcher/secrets.mbt` (only the launcher writes).
+// This module is the sole owner of the secret-store files. `secret_health` and
+// `secret_read_sync` (the read side that used to live in `console/core`) inspect the value
+// file without following symlinks and return its bytes verbatim, refusing anything that is
+// not a regular file; error sentences never expose the value, and the stable
+// missing/invalid/symlink/non-regular errors omit the value-file path (some underlying
+// `x/fs` read/write/chmod/rename errors may include the operation path, and directory
+// setup errors quote the configured directory, never the value); the read/health path is
+// synchronous so `console/server` can map it onto core's
+// `SecretReadPort`. The write/delete side moved here from `console/launcher/secrets.mbt`
+// (Phase 2 wave 5): `secret_write` writes byte-for-byte through a private `.tmp` file
+// (0600) and renames it into place, `secret_delete` is idempotent and unlinks a symlink
+// without following it, and an invalid id is refused before any path is formed. The async
+// operations use `@afs` (`moonbitlang/core/async/fs`); the sync read/health uses `@fs`
+// (`moonbitlang/x/fs`).
 //
 // This module imports no core: `console/server` maps `secret_read_sync` and `secret_health`
 // onto core's `SecretReadPort` when it installs the port. `secret_health` returns the same
@@ -12,12 +21,19 @@
 // `no-dir`.
 
 ///|
+/// Prefix of a secret id (`sec_<24 hex>`).
+pub let secret_id_prefix : String = "sec_"
+
+///|
+/// The exact byte length of a secret id: `sec_` plus 24 hex characters.
+pub let secret_id_length : Int32 = 28
+
+///|
 /// True when `id` is exactly `sec_` followed by 24 lower-case hexadecimal characters. Kept
-/// identical to `console/launcher/secrets.mbt::is_secret_id` and
-/// `console/core/secrets.mbt::secret_id_is_valid` so a value read through either path is
-/// subject to the same path-safety rule.
-fn secret_store_id_is_valid(id : String) -> Bool {
-  if id.length() != 28 || !id.has_prefix("sec_") {
+/// identical to `console/core/secrets.mbt::secret_id_is_valid` so a value written or read
+/// through either path is subject to the same path-safety rule.
+pub fn is_secret_id(id : String) -> Bool {
+  if id.length() != secret_id_length || !id.has_prefix(secret_id_prefix) {
     return false
   }
   for i in 4..<id.length() {
@@ -32,6 +48,12 @@ fn secret_store_id_is_valid(id : String) -> Bool {
     }
   }
   true
+}
+
+///|
+/// The read/health path keeps the pre-existing helper name; same rule as `is_secret_id`.
+fn secret_store_id_is_valid(id : String) -> Bool {
+  is_secret_id(id)
 }
 
 ///|
@@ -59,8 +81,9 @@ fn secret_store_hex_lower(value : Int32) -> String {
 }
 
 ///|
-/// A Rust-Debug-like quoted string for error messages (`{id:?}`), matching core's
-/// `debug_quote` so the port keeps the exact pre-port error sentences.
+/// A Rust-Debug-like quoted string for error messages (`{id:?}`), matching core's and the
+/// launcher's `debug_quote` so the port and the write/delete errors keep the exact
+/// pre-move error sentences.
 fn secret_store_debug_quote(text : String) -> String {
   let buf = StringBuilder()
   buf.write_char('"')
@@ -129,7 +152,9 @@ pub fn secret_health(secrets_dir : String, id : String) -> String {
 
 ///|
 /// Read one secret value synchronously. A missing, unreadable, symlink or non-regular file
-/// is a clear error naming the id, never the value and never a filesystem path.
+/// is a clear error naming the id; the stable missing/invalid/symlink/non-regular errors
+/// never include the value or the value-file path, while an underlying `x/fs` read failure
+/// may include the operation path (never the value).
 pub fn secret_read_sync(
   secrets_dir : String,
   id : String,
@@ -183,4 +208,164 @@ pub fn secret_read_sync(
       )
   }
   Ok(value)
+}
+
+///|
+/// The error sentence for an id that cannot safely name a secret file.
+fn secret_id_error(id : String, what : String) -> String {
+  what +
+  ": invalid secret id " +
+  secret_store_debug_quote(id) +
+  "; a secret id is `sec_` followed by 24 lower-case hex characters"
+}
+
+///|
+/// Create `secrets_dir` (0700) if needed, enforce 0700 on it, and refuse a symlink or
+/// non-directory in its place.
+async fn ensure_secrets_dir(dir : String) -> Result[Unit, String] {
+  if dir.trim().length() == 0 {
+    return Err(
+      "the console secret directory is empty; set LIMES_CONSOLE_SECRETS_DIR (or run setup/start to create <config>/secrets)",
+    )
+  }
+  let kind = @afs.kind(dir, follow_symlink=false) catch {
+    _ => @afs.FileKind::Unknown
+  }
+  match kind {
+    @afs.FileKind::Directory => ()
+    @afs.FileKind::SymLink =>
+      return Err(
+        "refusing to use the console secret directory " +
+        secret_store_debug_quote(dir) +
+        ": it is a symlink, not a directory",
+      )
+    @afs.FileKind::Unknown =>
+      @afs.mkdir(dir, permission=0o700, recursive=true, allow_existing=true) catch {
+        error =>
+          return Err(
+            "could not create the console secret directory " +
+            secret_store_debug_quote(dir) +
+            ": " +
+            error.to_string(),
+          )
+      }
+    _ =>
+      return Err(
+        "refusing to use the console secret directory " +
+        secret_store_debug_quote(dir) +
+        ": it exists but is not a directory",
+      )
+  }
+  @afs.chmod(dir, 0o700) catch {
+    error =>
+      return Err(
+        "could not set mode 0700 on the console secret directory " +
+        secret_store_debug_quote(dir) +
+        ": " +
+        error.to_string(),
+      )
+  }
+  Ok(())
+}
+
+///|
+/// The file holding one secret.
+fn secret_file_path(secrets_dir : String, id : String) -> String {
+  secret_store_path(secrets_dir, id)
+}
+
+///|
+/// Write one secret value to `<secrets_dir>/<id>` (0600, directory 0700). The value is
+/// written byte-for-byte (no trailing newline is added) through a private temporary file
+/// and renamed into place; a failure leaves no partial file. An invalid id is refused
+/// before any path is formed.
+pub async fn secret_write(
+  secrets_dir : String,
+  id : String,
+  value : String,
+) -> Result[Unit, String] {
+  if !is_secret_id(id) {
+    return Err(secret_id_error(id, "could not write the secret"))
+  }
+  match ensure_secrets_dir(secrets_dir) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let target = secret_file_path(secrets_dir, id)
+  let temp = target + ".tmp"
+  @afs.write_binary(
+    temp,
+    @utf8.encode(value),
+    create_mode=CreateOrTruncate,
+    permission=0o600,
+  ) catch {
+    error => {
+      @afs.remove(temp, allow_missing=true) catch {
+        _ => ()
+      }
+      return Err(
+        "could not write the secret " +
+        secret_store_debug_quote(id) +
+        ": " +
+        error.to_string(),
+      )
+    }
+  }
+  let chmod_failed : String? = try {
+    @afs.chmod(temp, 0o600)
+    None
+  } catch {
+    error => Some(error.to_string())
+  }
+  match chmod_failed {
+    Some(detail) => {
+      @afs.remove(temp, allow_missing=true) catch {
+        _ => ()
+      }
+      return Err(
+        "could not set mode 0600 on the secret " +
+        secret_store_debug_quote(id) +
+        ": " +
+        detail,
+      )
+    }
+    None => ()
+  }
+  @afs.rename(temp, target, replace=true) catch {
+    error => {
+      @afs.remove(temp, allow_missing=true) catch {
+        _ => ()
+      }
+      return Err(
+        "could not store the secret " +
+        secret_store_debug_quote(id) +
+        ": " +
+        error.to_string(),
+      )
+    }
+  }
+  Ok(())
+}
+
+///|
+/// Delete one secret file. Missing is success (delete is idempotent); an invalid id is
+/// refused before any path is formed and a symlink target is unlinked, never followed.
+pub async fn secret_delete(
+  secrets_dir : String,
+  id : String,
+) -> Result[Unit, String] {
+  if !is_secret_id(id) {
+    return Err(secret_id_error(id, "could not delete the secret"))
+  }
+  let path = secret_file_path(secrets_dir, id)
+  @afs.remove(path, allow_missing=true) catch {
+    error =>
+      return Err(
+        "could not delete the secret " +
+        secret_store_debug_quote(id) +
+        ": " +
+        error.to_string(),
+      )
+  }
+  Ok(())
 }

@@ -12,6 +12,7 @@ import {
 
 import {
   "limes/console/db",
+  "limes/console/durable",
   "moonbitlang/core/debug",
 } for "wbtest"
 

@@ -38,10 +38,13 @@ rows through `console/repo` for `/api/providers`, `/api/mcp-servers`, `/api/secr
 `GET,HEAD /api/audit` (`audit.mbt`), and the outbox read/reconcile routes (`outbox.mbt`;
 outbox enqueue stays in `console/db` inside the fact's transaction and transitions go through
 `console/repo`), with artifact files written by
-`console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`, the
+`console/durable/tools.mbt` (manifest validation + candidates/active), secret bytes by
+`console/durable/secrets.mbt`, skill bytes by `console/launcher/skills.mbt`, the
 retention sweep and derived MCP catalogs by `console/durable/{retention,mcp_catalog}.mbt`, and the managed
 toolhost container by `console/launcher/toolhost.mbt` (the server writes no
-files). `console/core` production code does not import `console/db` and does no filesystem I/O
+files). Wave 5 moves the secret write/delete/`is_secret_id` calls and the tool-store/`tools_active_nonempty`
+calls onto `console/durable` (server keeps `@launcher.now_seconds`/`random_id`/`sha256_hex`; the
+launcher imports durable test-only). `console/core` production code does not import `console/db` and does no filesystem I/O
 (ADR 0037); the server has **0** direct `@db` references (Phase 3 `console/repo`; `console/db` appears only
 in its test-only manifest block), and `scripts/check-console-layers.sh` holds the 0/0 ceilings and
 core's no-`@fs` rule. The toolhost never
@@ -254,9 +257,10 @@ rejected before the body).
   auth 401 before 405/404, 400 traversal/malformed ids, the same 404 as `/events`, 200 for
   verified and stale checkpoints / unknown operation / torn journal, the six-key JSON shape,
   raw event number spelling, launch-only `available:false`, no token/audit row/file writes,
-  trailing-slash and sibling 404, and no recommendation wording. `console/durable`'s 27 tests
-  live beside it (13 journal model, retention 6, usage-ledger 3, MCP-catalog 3, secret
-  read/health 2). The composition's installed audit/catalog/secret ports and the `@durable`
+  trailing-slash and sibling 404, and no recommendation wording. `console/durable`'s **37**
+  tests live beside it (13 journal model, retention 6, usage-ledger 3, MCP-catalog 3, secret
+  store 6 — 2 read/health + 4 write/delete moved in wave 5 — and tool artifact store 6 moved
+  in wave 5). The composition's installed audit/catalog/secret ports and the `@durable`
   retention and spend-quota composition are exercised by the existing audit, catalog, registry,
   retention and quota tests; the server still writes no files.
 - `outbox_wbtest.mbt` (ADR 0037 Phase 4 first slice): exact route matching with `Allow:
@@ -361,8 +365,8 @@ group.
   model-written manifest, not an MCP tool or a server route. Git token resolution/clone/push
   live in `console/launcher/git.mbt`; the server never handles the token or runs git.
   `/api/projects`, the tool routes and the ADR 0035 registry routes are the server's DB
-  writes; it writes no files (tool artifacts, secrets and skill bytes are written by
-  `console/launcher/{tools,secrets,skills}.mbt`). The toolhost never reads the DB. No SSH,
+  writes; it writes no files (tool artifacts and secret bytes are written by
+  `console/durable/{tools,secrets}.mbt`, skill bytes by `console/launcher/skills.mbt`). The toolhost never reads the DB. No SSH,
   PR/`gh`, force push, zip bundle or live project checkout in P1b; no auto-deopt/executor
   routing/workspace tools or partial capability narrowing in Phase 1 tools. The person
   **Proposals** UI (v0.19.1) is a client of the existing `/api/tool-proposals` routes; the

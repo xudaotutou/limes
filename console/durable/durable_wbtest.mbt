@@ -80,14 +80,25 @@ fn t_join(base : String, name : String) -> String {
 
 ///|
 fn cleanup_tree(path : String) -> Unit {
-  if !@fs.path_exists(path) {
-    return
+  // Never follow a symlink while cleaning up: a test may deliberately create a symlink to a
+  // directory, and removing through it would delete the target (or leave the link behind).
+  let kind = @fs.kind(path, follow_symlink=false) catch {
+    _ => @fs.FileKind::Unknown
   }
-  if !t_is_dir(path) {
-    @fs.remove_file(path) catch {
-      _ => ()
+  match kind {
+    @fs.SymLink => {
+      @fs.remove_file(path) catch {
+        _ => ()
+      }
+      return
     }
-    return
+    @fs.Directory => ()
+    _ => {
+      @fs.remove_file(path) catch {
+        _ => ()
+      }
+      return
+    }
   }
   let names = @fs.read_dir(path) catch { _ => return }
   for name in names.to_owned() {
@@ -116,9 +127,23 @@ fn ensure_dir(path : String) -> Unit {
 }
 
 ///|
+fn t_unique_suffix() -> String {
+  match @env.rand(8) {
+    Some(bytes) => @crypto.bytes_to_hex_string(bytes)
+    None => @env.now().to_string(radix=16)
+  }
+}
+
+///|
 fn fixture_root(tag : String) -> String {
+  // Unique per test invocation so concurrent `moon test` processes (or a crashed earlier run)
+  // cannot collide on the same /tmp tree; old fixed `/tmp/limes-console-durable-mbt-<tag>` runs
+  // are still cleaned lazily by the OS / developer.
   let base = "/tmp"
-  let root = t_join(base, "limes-console-durable-mbt-" + tag)
+  let root = t_join(
+    base,
+    "limes-console-durable-mbt-" + tag + "-" + t_unique_suffix(),
+  )
   cleanup_tree(root)
   ensure_dir(root)
   root

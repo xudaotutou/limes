@@ -1,9 +1,10 @@
-# console/durable — durable read model, file adapters and file-store home (ADR 0037)
+# console/durable — durable read model, file adapters and secret/tool stores (ADR 0037)
 
-Durable facts and file adapters for the console (Phase 2 read model + Phase 3 core-filesystem
-closure of [ADR 0037](../../docs/adr/0037-durable-and-sqlite-layers.md)), plus the target home
-for the console's remaining file/blob store. It imports no `console/core`; the server maps its
-catalog and secret-read operations onto core's ports at composition time.
+Durable facts and file adapters for the console (Phase 2 read model, Phase 3 core-filesystem
+closure and Phase 2a wave 5 of [ADR 0037](../../docs/adr/0037-durable-and-sqlite-layers.md)),
+plus the target home for the console's remaining file/blob store. It imports no `console/core`,
+no `console/repo` and no `console/db`; the server maps its catalog and secret-read operations
+onto core's ports at composition time.
 
 ## Read-only facts model + `GET /api/sessions/{id}/journal`
 
@@ -43,11 +44,13 @@ directory without `meta.json` is still readable. The route writes nothing, repai
 records **no audit row**, returns no token and has no model route or prompt. Raw event objects
 are returned as read (`ts`/`seq`/`kind`/`data`/`prev`/`hash`/`v`, integer spelling preserved).
 
-## File adapters (Phase 3 core filesystem closure)
+## File adapters (Phase 3 core filesystem closure + Phase 2a wave 5)
 
 Core keeps policy, validation and records and holds three composition-installed ports
 (`ConsoleAuditSink`, `McpCatalogSink`, `SecretReadPort`). The filesystem work behind the latter
-two lives here; `console/server` installs both durable-backed ports in `build_state`.
+two lives here; `console/server` installs both durable-backed ports in `build_state`. Wave 5
+adds the full console secret store (write/delete on top of the read/health port) and the
+model-proposed tool artifact store, both moved out of `console/launcher`.
 
 - **Retention (`retention.mbt`, 6 tests).** The moved sweep: `EPHEMERAL_DIR`, `DAY_SECONDS`,
   `RETENTION_INTERVAL_SECS`, `PruneCandidate`, `PruneReport`, `cutoff_for`, `candidates`,
@@ -66,7 +69,8 @@ two lives here; `console/server` installs both durable-backed ports in `build_st
   recursively with the pre-port error shapes) and lists raw session-id candidates from the
   catalog and session directories. Core owns the catalog shape, enable rule, session-id
   validation and rewrite set; `console/server` maps this value onto core's `McpCatalogSink`.
-  These are the only durable writes besides retention; they are discovery data (the gateway's
+  Catalog writes, retention, the secret store and the tool artifact store are the durable
+  writes (the outbox covers only catalog projections); they are discovery data (the gateway's
   lease/policy remains authoritative). Wave 4 makes this derived catalog store outbox-backed:
   `console/server` materializes the files at explicit boundaries (including startup) when
   effective control changes or an open `refresh_mcp_catalogs` outbox row exists (so an enqueued
@@ -76,26 +80,62 @@ two lives here; `console/server` installs both durable-backed ports in `build_st
   and the server leaves its signature unadvanced and rows failed so the next boundary/reconcile
   repairs — the adapter never claims atomic rollback across catalog files. The adapter itself
   still only performs the write through core's port; it holds no outbox logic, DB, or retry loop.
-- **Secret read/health (`secrets.mbt`, 2 tests).** `secret_read_sync`/`secret_health` read the
-  console secret store's value files without following symlinks, refusing non-regular files and
-  never putting the value or a filesystem path in an error sentence. `console/server` installs
-  them as core's `SecretReadPort`; values go only to the core/server lease and discovery path
-  (health reports usability only) and are never logged, stored in the DB or passed in argv. The
-  write/delete side stays in `console/launcher/secrets.mbt`.
+- **Secret store (`secrets.mbt`, 6 tests).** The sole owner of the console secret store's value
+  files (ADR 0037 Phase 3 read/health + Phase 2a wave 5 write/delete). `secret_read_sync`/
+  `secret_health` read the value files without following symlinks, refusing non-regular files;
+  no secret value ever appears in an error sentence, and the stable missing/invalid-id/symlink/
+  non-regular/no-dir errors omit the secret-file path (some underlying `x/fs` read errors may
+  include the operation path, and secret-directory setup errors quote `<secrets_dir>`);
+  `console/server`
+  installs them as core's `SecretReadPort`, and values go only to the core/server lease and
+  discovery path (health reports usability only) and are never logged, stored in the DB or
+  passed in argv. The moved write/delete side is `pub let secret_id_prefix`/`secret_id_length`,
+  `pub fn is_secret_id`, `pub async fn secret_write`/`secret_delete`: exact value bytes (no
+  trailing newline), private `.tmp` `0600` + chmod + atomic rename replace with cleanup on
+  failure, directory `0700` (created/tightened; symlink/non-directory refused), invalid ids
+  refused before any path is formed, delete idempotent and unlinking a symlink without following
+  it; no secret value appears in an error sentence, and the stable missing/invalid-id/symlink/
+  non-regular/no-dir errors (and idempotent missing delete, which returns `Ok`) omit the
+  secret-file path — some underlying `x/fs` errors on read/write/chmod/rename/delete may include
+  the operation path, and secret-directory setup errors quote `<secrets_dir>`.
+  Async calls use the `@afs` alias
+  (`moonbitlang/core/async/fs`); sync read/health stays on `x/fs`. `console/launcher/secrets.mbt`
+  and its tests are deleted; the launcher's unused async `secret_read` is gone;
+  `console/server/registries.mbt` calls `@durable.is_secret_id`/`secret_write`/`secret_delete`.
+  Durable is the only production secret-value reader/writer: writes happen only from the
+  person-authenticated registry API, reads only through core's `SecretReadPort`; no core/repo/DB
+  import, no spawn.
+- **Tool artifact store (`tools.mbt`, 6 tests).** Moved from `console/launcher/tools.mbt` in
+  wave 5 with private copies of the pure launcher helpers: manifest validation plus the
+  host-owned candidate/active store under `<home>/tools/`. Public names are preserved
+  (`tool_id_prefix`, `tool_build_id_prefix`, `capability_grant_id_prefix`, `ToolManifest`,
+  `ToolProposalArtifact`, `valid_tool_name`, `valid_tool_entry`, `canonical_tool_json`,
+  `permissions_empty`, `parse_tool_manifest`, `tool_candidate_dir`, `tool_active_dir`,
+  `tools_active_nonempty`, `tool_candidate_relative_dir`, `read_tool_proposal`,
+  `store_tool_candidate`, `remove_tool_candidate`, `materialize_active_tool`,
+  `remove_active_tool`). Behavior, error text, `0755`/`0644` modes, layout, symlink/path/digest/
+  size checks and `.tmp`/`.old` atomic active replacement are unchanged; async fs uses `@afs`;
+  hidden staging is excluded from `tools_active_nonempty`. Files are written only at explicit
+  validated boundaries (proposal store, auto/person activation, revoke); the model cannot write
+  the store and the toolhost reads `<home>/tools/active` read-only. Durable imports no core, no
+  repo, no DB and spawns nothing in production (`async/process` is test-only for `stat -c %a`
+  mode checks). Tool manifest validation now lives here rather than core (target-placement
+  debt); active dirs are **not outbox-backed** yet.
 
 ## Still pending (file-store home)
 
-The **main** file/blob store is **still in `console/launcher`** (`files.mbt`,
-`human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`, `tools.mbt`, `secrets.mbt` writes,
-`skills.mbt`, `toolhost.mbt`) and migrating it here is the remaining Phase 2 work; the target
+The **remaining main** file/blob store is **still in `console/launcher`** (`files.mbt` incl.
+`artifact_manifest.mbt`, `human_files.mbt`, `git.mbt`, `skills.mbt`, plus `toolhost.mbt`
+lifecycle) and migrating it here is the remaining Phase 2 work — wave 5 moved the secret store
+and tool artifact store, so Phase 2 is not complete; the target
 repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
 are Phase 3 debt. The read
 model projects journal/checkpoint/transcript only; it does not project the gateway usage ledger
 or the toolhost idempotency state, and there is no browser journal UI yet (API only). ADR 0037
 Phase 4 is only a **first vertical slice**: the schema-v7 outbox and explicit person-triggered
 reconciler cover derived MCP catalog projections only. Other cross-store writes (file
-seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills staging/index, tool
-artifact/candidate/active directories) still use explicit-boundary materialization plus
+seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills staging/index, and the
+durable-owned tool artifact/candidate/active directories) still use explicit-boundary materialization plus
 rollback-on-known-error without outbox rows; there is no outbox pruning/retention, no UI panel
 for outbox/reconciler (API, startup explicit boundary + warning only) and no background loop or automatic
 reconciler: startup is an existing explicit boundary (in `console/server`) that may materialize
@@ -104,15 +144,20 @@ triggers `POST /api/outbox/reconcile`, and nothing retries a task/tool/LLM/sessi
 
 ## Rules
 
-- core keeps the policy/validation/records; this package owns only the file adapters and the
-  read model; catalog/retention writes are explicit-boundary durable maintenance (catalog
-  writes also driven by open outbox rows and the person-triggered reconciler), not policy,
-  advice, auto-repair or automatic retry;
+- core keeps the policy/validation/records; this package owns the file adapters (including the
+  full secret store and the tool artifact store), the secret-value custody and the read model;
+  catalog/retention writes and the secret/tool writes are explicit-boundary durable maintenance
+  (catalog writes also driven by open outbox rows and the person-triggered reconciler),
+  not policy, advice, auto-repair or automatic retry;
 - durable facts are facts: no retry, replay, auto-resume, auto-enable/disable/grant,
   auto-adopt, repair or policy/advice wording (ADR 0037 Freehand check); a stale checkpoint or
   an unknown start is displayed as a fact and never acted on;
-- no `@db`/SQLite imports, no core import, no process spawn, no provider-key field naming;
+- no `@db`/SQLite imports, no core or repo import, no production process spawn (test-only
+  `async/process` for mode checks), no provider-key field naming; async fs uses `@afs`, sync
+  read/health uses `x/fs`;
 - the journal/checkpoint/transcript read model never mutates: every file is opened for reading
   only, nothing is created, renamed or rewritten; retention removes only old `ephemeral/`
-  entries; catalog writes touch only `<home>/mcp`; the secret module only reads and returns
-  bytes to the caller, never logging, storing in the DB or passing them in argv.
+  entries; catalog writes touch only `<home>/mcp`; `secrets.mbt` is the sole production
+  secret-value reader/writer (person-authenticated registry writes, core-port/discovery reads)
+  and never logs, stores in the DB or passes values in argv; `tools.mbt` writes candidates/active
+  only at explicit validated boundaries and never touches `console.db`.

@@ -7,9 +7,10 @@
 #   2. `console/core` production code does not import `console/db` and does not
 #      reference `@db.`; core owns domain records and ports, the server maps DB rows
 #      onto them.
-#   2b. `console/core` production code performs no filesystem I/O (`@fs.`): the
-#      durable layer owns the file reads/writes behind core ports and the launcher's
-#      file store; `@fs` remains allowed only in core test files.
+#   2b. `console/core` production code performs no filesystem I/O (`@fs.` or the
+#      `@afs.` alias of `moonbitlang/core/async/fs`): the durable layer owns the file
+#      reads/writes behind core ports and the remaining launcher file store; fs imports
+#      remain allowed only in core test files.
 #   3. Direct `@db.` references are confined to the SQLite adapter (`console/db`) and
 #      the control-plane repository layer (`console/repo`). `console/core`,
 #      `console/durable`, `console/server` and `console/launcher` name neither.
@@ -109,7 +110,7 @@ section_ok "console/core production code is off console/db and mentions no @db r
 # work lives in the durable layer (`console/durable`) or the launcher file store.
 # Test files may create fixtures with @fs; production core must not.
 section
-grep -HnE '@fs\.' $(cat "$tmp/sources") 2>/dev/null \
+grep -HnE '@(fs|afs)\.' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
       case "$file" in
         console/core/*) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
@@ -120,7 +121,7 @@ if [ -s "$tmp/core-fs" ]; then
     bad "console/core production code performs filesystem I/O: $hit"
   done < "$tmp/core-fs"
 fi
-section_ok "console/core production code uses no filesystem I/O (@fs)"
+section_ok "console/core production code uses no filesystem I/O (@fs/@afs)"
 
 # ---- 3. @db references and db imports outside the adapter/repository layer ----------
 # Production sources may name @db only in console/db (SQL adapter) and console/repo

@@ -2,6 +2,7 @@
 package "limes/console/durable"
 
 import {
+  "moonbitlang/core/debug",
   "moonbitlang/core/json",
 }
 
@@ -22,27 +23,81 @@ pub const RETENTION_INTERVAL_SECS : UInt64 = 21600
 
 pub fn candidates(String, UInt64, UInt64) -> Array[PruneCandidate]
 
+pub fn canonical_tool_json(@json.Json) -> String
+
+pub let capability_grant_id_prefix : String
+
 pub fn cutoff_for(UInt64, UInt64) -> UInt64
 
+pub fn is_secret_id(String) -> Bool
+
 pub fn log_report(PruneReport) -> Unit
+
+pub async fn materialize_active_tool(String, String, ToolProposalArtifact) -> Result[Unit, String]
+
+pub let max_live_tools : Int64
+
+pub let max_pending_tools : Int64
+
+pub let max_tool_manifest_bytes : Int32
+
+pub let max_tool_wasm_bytes : Int64
 
 pub fn mcp_catalog_sink() -> McpCatalogSink
 
 pub fn now_seconds() -> UInt64
 
+pub fn parse_tool_manifest(String) -> Result[ToolManifest, String]
+
+pub fn permissions_empty(@json.Json) -> Bool
+
 pub fn prune(String, UInt64, UInt64) -> PruneReport
 
 pub fn read_session_journal(String, String, max_events? : Int32) -> SessionJournalFacts
 
+pub async fn read_tool_proposal(String, String, String) -> Result[ToolProposalArtifact, String]
+
 pub fn read_usage_ledger(String) -> Result[String, String]
+
+pub async fn remove_active_tool(String, String) -> Result[Unit, String]
+
+pub async fn remove_tool_candidate(String, String) -> Result[Unit, String]
 
 pub async fn run_periodically(String, UInt64) -> Unit
 
+pub async fn secret_delete(String, String) -> Result[Unit, String]
+
 pub fn secret_health(String, String) -> String
+
+pub let secret_id_length : Int32
+
+pub let secret_id_prefix : String
 
 pub fn secret_read_sync(String, String) -> Result[String, String]
 
+pub async fn secret_write(String, String, String) -> Result[Unit, String]
+
+pub async fn store_tool_candidate(String, String, ToolProposalArtifact) -> Result[Unit, String]
+
+pub fn tool_active_dir(String, String) -> String
+
+pub let tool_build_id_prefix : String
+
+pub fn tool_candidate_dir(String, String) -> String
+
+pub fn tool_candidate_relative_dir(String) -> String
+
+pub let tool_id_prefix : String
+
+pub let tool_manifest_filename : String
+
+pub async fn tools_active_nonempty(String) -> Bool
+
 pub fn utf8_byte_compare(String, String) -> Int32
+
+pub fn valid_tool_entry(String) -> Bool
+
+pub fn valid_tool_name(String) -> Bool
 
 // Errors
 
@@ -118,6 +173,31 @@ pub(all) struct SessionJournalFacts {
   warnings : Array[String]
 }
 pub fn SessionJournalFacts::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToolManifest {
+  name : String
+  version : String
+  description : String
+  entry : String
+  runtime : String
+  input_schema : @json.Json
+  permissions : @json.Json
+  source_sha256 : String
+  wasm_sha256 : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToolProposalArtifact {
+  manifest_bytes : Bytes
+  manifest_text : String
+  manifest_sha256 : String
+  manifest : ToolManifest
+  wasm_bytes : Bytes
+  wasm_sha256 : String
+  requested_permissions_json : String
+  permissions_empty : Bool
+}
 
 pub(all) struct UnknownStartFacts {
   kind : String

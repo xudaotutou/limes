@@ -121,7 +121,7 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
   A non-empty `auth_header` needs a credential to lease: leave the header blank for a public server, or add a token. `GET /api/tools` remains the read-only artifact view (`mcp_servers` rows with
   `artifact` metadata); DB-proposed tools stay on `/api/tool-proposals`.
 - **Secrets** (`Secrets` view and `GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly; an inline write is audited as `secret_set` with target detail). Values are written
-  to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint plus `available`/`problem` for the value file. A DB row can outlive its file (DB-only restore or a deleted file): the Secrets card says `value file: missing`, provider/MCP cards say `set (value file missing)` (via `credential_health`), and leases/discovery refuse it through the shared core read validation (id shape, no symlink, regular file; the file I/O is `console/durable/secrets.mbt` behind core's `SecretReadPort`) — no value or path in the error. Deleting a secret
+  to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint plus `available`/`problem` for the value file. The value files are owned solely by `console/durable/secrets.mbt` (wave 5: read/health plus write/delete; writes only from this person-authenticated API, reads only through core's `SecretReadPort` for leases/discovery; never DB/audit/logs/argv/catalog/errors). A DB row can outlive its file (DB-only restore or a deleted file): the Secrets card says `value file: missing`, provider/MCP cards say `set (value file missing)` (via `credential_health`), and leases/discovery refuse it through the shared core read validation (id shape, no symlink, regular file; the read/health file I/O is `console/durable/secrets.mbt` behind core's `SecretReadPort`) — no secret value in the error, and the stable missing/symlink/non-regular/no-dir errors omit the secret-file path (some underlying `x/fs` read errors may include the operation path and directory-setup errors quote `<secrets_dir>`). Deleting a secret
   referenced by a provider or MCP server is refused (`409`). Rotating a credential does not delete the old secret automatically.
 - **Skills** (`Skills` view; `GET /api/skills`, `POST /api/skills/import`, `PUT /api/skills/{name}`, `DELETE /api/skills/{name}`). Import clones one Git repository
   (`https://`, `http://` or `file://`; the console's Git token rules apply) and validates skill directories (`SKILL.md` frontmatter with
@@ -144,8 +144,15 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
 
 **Secrets and keys are never in the DB, audit, catalogs, logs, argv or a session.** The console secret store is outside `$LIMES_HOME` (local
 `/config/secrets`; a hand-run `serve` defaults to the sibling `<home>.secrets`), mounted read-write into the console container only; a launched agent never mounts it. Only `console/launcher`,
-`console/src`, `console/core/provider.mbt`/`mcp.mbt` and `console/server/mcp_internal.mbt`/`registries.mbt` may name a secret (the read/health file I/O is `console/durable/secrets.mbt`, which names no provider-key field); `scripts/check-console-security.sh`
-is the gate. Back up `console.db` and the secret store together (see [Backup and restore](#backup-and-restore)).
+`console/src`, `console/core/provider.mbt`/`mcp.mbt` and `console/server/mcp_internal.mbt`/`registries.mbt` may name a secret; the sole
+production value reader/writer is `console/durable/secrets.mbt` (wave 5: read/health + write/delete; writes only from the
+person-authenticated registry API, reads only through core's `SecretReadPort`/person-triggered discovery; it names no provider-key
+field and never puts a secret value in an error — the stable missing/invalid-id/symlink/non-regular/no-dir errors omit the
+secret-file path, while some underlying `x/fs` errors may include the operation path and secret-directory setup errors quote
+`<secrets_dir>`). `scripts/check-console-security.sh`
+is the gate; it scans both `@fs.` and `@afs.` writes and allows durable writes only in
+`console/durable/{retention,mcp_catalog,secrets,tools}.mbt` beyond launcher/session/src/db. Back up `console.db` and the secret store
+together (see [Backup and restore](#backup-and-restore)).
 
 ## Commands and flags
 
@@ -500,7 +507,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v7: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, the registry tables for providers/MCP servers/skills/secrets metadata/toolhost, and the v7 outbox for derived MCP catalog projections), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts and the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v7: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, the registry tables for providers/MCP servers/skills/secrets metadata/toolhost, and the v7 outbox for derived MCP catalog projections), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts written by `console/durable/tools.mbt`, plus the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -1096,11 +1103,11 @@ SQLite database, `<home>/console.db`, not in JSON/JSONL files:
 | human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (dirs `0755`, files `0644`; readable at `/human/files/…` even for a different uid; read-only mount; not private/secret) |
 | project instructions (P1b) | files on the human channel: `<home>/human/<session>/project.md` (person-authored; read-only at `/human/project.md` when the human claim is shared; on the human claim on K8s when configured; not a DB blob) |
 | repository seed bytes (P1b) | files: `<home>/workspaces/<session>/` including `.git` (not a DB blob; the source row records only URL/ref/resolved commit) |
-| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the toolhost) |
+| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the toolhost), written only by `console/durable/tools.mbt` at explicit validated proposal/activation/revoke boundaries; active dirs are **not outbox-backed** |
 | person registries (ADR 0035) | `console.db` → `providers` (+ `provider_sessions`), `mcp_servers` (+ `mcp_server_sessions`), `skills` (metadata + commit + manifest SHA-256), `secrets` (metadata + fingerprint only), singleton `toolhost`; secret values are files in the console secret store `<secrets_dir>/<sec_…>` (local `/config/secrets`); imported skill bytes are files under `<home>/skills/<name>/` (enabled) and hidden `<home>/skills/.disabled-<name>/` (disabled) |
 | MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived from DB `mcp_servers` + active DB tools + `limes_control`; written by `console/durable/mcp_catalog.mbt` behind core's `McpCatalogSink`; the gateway's lease/policy is authoritative); outbox-backed since wave 4 (an open `refresh_mcp_catalogs` row forces an actual idempotent write) |
 | derived-projection outbox rows (ADR 0037 Phase 4 first slice) | `console.db` → `outbox` (schema v7; `fact_kind`/`fact_id`, `action`/`target`, `attempts`, `status` pending/done/failed, bounded `last_error`, fixed `detail_json`; never a secret/credential/value/argv; rows are not deleted/pruned yet); read through `GET,HEAD /api/outbox`, consumed by `POST /api/outbox/reconcile` and the explicit MCP/tool/toolhost boundaries; **only** derived MCP catalog projections are outbox-backed so far |
-| provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` by default); read/health through core's `SecretReadPort` → `console/durable/secrets.mbt`, written/deleted only by `console/launcher/secrets.mbt`; DB/audit/catalogs hold only `credential_ref` ids |
+| provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` by default); owned solely by `console/durable/secrets.mbt` (read/health through core's `SecretReadPort`; write/delete only from the person-authenticated registry API); `console/launcher/secrets.mbt` is removed; DB/audit/catalogs hold only `credential_ref` ids |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
 `console/db` reaches SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`,
@@ -1136,17 +1143,19 @@ the managed toolhost's `tools/state/idempotency.json`).
   the managed toolhost mounts `<home>/tools/state` at `/state` as above.
 - **Phase 2 read model (2026-12-27):** `console/durable` reads the host's journal/checkpoint/transcript read-only and backs
   `GET /api/sessions/{id}/journal` (facts only: events, summary, checkpoint state, warnings; no writes, repair, advice or audit row; see
-  [API routes](#api-routes)). **Still pending:** the **main** file/blob store still lives in `console/launcher` and there is no journal UI.
+  [API routes](#api-routes)). **Still pending:** no journal UI; the **remaining main** file/blob store stays in `console/launcher`
+  (wave 5 moves the secret store and tool artifact store, below).
 - **Phase 3 repository layer (2026-12-27):** `console/repo` owns control-plane persistence and domain records; `console/server` and
   `console/launcher` have **0** direct `@db` references (was 131/28), and `@db` appears only in `console/db` and `console/repo`;
-  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **95** production files / 8 manifests after wave 4's
-  three outbox files; 92 at wave 3) gates this with 0/0
+  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **94** production files / 8 manifests after wave 5's net −1;
+  95 after wave 4's three outbox files; 92 at wave 3) gates this with 0/0
   ceilings, keeps core/durable off both and enforces core's no-`@fs` rule.
 - **Phase 3 core filesystem closure (2026-12-27):** production `console/core` is filesystem-free (policy/validation/records + the three
   ports); `console/durable` owns the file adapters and imports no core — `retention.mbt` (only old `ephemeral/` copies; startup/timer via
   `console/src` and the API), `usage_ledger.mbt` (read; core keeps the pure sum; server composes), `mcp_catalog.mbt` (`<home>/mcp`
-  catalogs through the port) and `secrets.mbt` (read/health through the port; write/delete stays in `console/launcher`). The security gate
-  allows durable writes only for `retention.mbt` and `mcp_catalog.mbt`.
+  catalogs through the port) and `secrets.mbt` (read/health through the port; write/delete moved here in wave 5, below). At wave 3 the
+  security gate allowed durable writes only for `retention.mbt` and `mcp_catalog.mbt`; wave 5 widens it to
+  `console/durable/{retention,mcp_catalog,secrets,tools}.mbt` and scans both `@fs.` and `@afs.` writes.
 - **Phase 4 first vertical slice (2026-12-27, wave 4):** schema **v7** adds the `outbox` table and the explicit, person-triggered reconciler
   for **derived MCP catalog projections only**. MCP server, allowlist, active-tool and toolhost mutations enqueue one `refresh_mcp_catalogs`
   row in the same SQLite transaction as the fact (upserts, allowlist re-sets and toolhost saves enqueue conservatively even when stored
@@ -1169,17 +1178,39 @@ the managed toolhost's `tools/state/idempotency.json`).
   path, never a secret/credential/value/argv, and is visible only to the person-token API/console log. Details:
   [mcp.md](mcp.md#derived-mcp-catalogs-outbox-and-reconciler-adr-0037-phase-4-first-slice),
   [operations](operations.md#console-state-store-sqlite-wal), [verification](verification.md).
+- **Phase 2a — secret store + tool artifact store move to durable (2026-12-28, wave 5):** `console/durable/secrets.mbt` is
+  now the sole producer of secret-value reads and writes (existing sync `secret_health`/`secret_read_sync` mapped onto core's
+  `SecretReadPort` plus moved `secret_id_prefix`/`secret_id_length`/`is_secret_id`/`secret_write`/`secret_delete`; async `@afs`,
+  sync read/health on `x/fs`; exact bytes, `0600` temp + atomic rename, dir `0700`, invalid-id/symlink/non-dir refusals,
+  idempotent delete unlinking symlinks; no secret value in errors, and the stable missing/invalid-id/symlink/non-regular/no-dir
+  errors omit the secret-file path — some underlying `x/fs` errors on read/write/chmod/rename/delete may include the operation
+  path, and secret-directory setup errors quote `<secrets_dir>`). `console/launcher/secrets.mbt` and its tests are deleted and the
+  launcher's unused async `secret_read` is gone; `console/server/registries.mbt` calls `@durable` for the moved functions. The tool
+  artifact store + manifest validation moved from `console/launcher/tools.mbt` to `console/durable/tools.mbt` (same public
+  API/type/constant names, behavior, error text, `0755`/`0644` modes and `<home>/tools/` layout); `console/server/tool_control.mbt`
+  and `mcp_registry.mbt` call `@durable`, and launcher `toolhost_wbtest.mbt` imports durable test-only. Production durable imports no
+  core/repo, does no DB work and spawns nothing (`async/process` is test-only for `stat -c %a` checks). No schema/API/route/audit/WIT
+  change; 10 tests move (launcher **146**, durable **37**; MoonBit **831**, shell **1931** unchanged). **Freehand:** durable is the
+  only production secret-value reader/writer (writes only from the person-authenticated registry API; reads only via core's
+  `SecretReadPort`/person-triggered discovery; never DB/audit/logs/argv/catalog/errors; no new route; the model can't call it), and
+  tool candidates/active are host-owned derived files written only at explicit validated proposal/activation/revoke boundaries (the
+  model cannot write the store; the toolhost reads `active/` read-only; no auto-capture/auto-grant/auto-activation change;
+  validation/digest/size/symlink checks are environment facts; capability policy/grants stay server/core; active dirs are **not
+  outbox-backed**).
 - **Still debt (Phase 4 remainder and beyond):** only MCP catalog projections are outbox-backed; other cross-store writes (file seeds/uploads/
-  workspaces/snapshot blobs, human files, Git seeds, skills staging/index, tool artifact/candidate/active directories) still use
+  workspaces/snapshot blobs, human files, Git seeds, skills staging/index, and the durable-owned tool artifact/candidate/active directories) still use
   explicit-boundary materialization plus rollback-on-known-error without outbox rows, and pre-existing cross-store rollback gaps outside the
   catalog projection (e.g. tool revoke removes the active directory before the DB revoke; toolhost start/stop acts before persisting the row)
   remain and are not covered by the outbox. There is no outbox pruning/retention, no UI panel for outbox/reconciler (API, startup explicit boundary + warning
-  only), and no background/automatic reconciler (startup/explicit boundaries may materialize idempotent catalogs). The Postgres seam (and
-  the target repository/runtime/durable ports for the remaining file/store operations) remains Phase 3/ADR 0032. A journal/checkpoint is
-  reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never auto-repaired,
-  auto-resumed or retried. Catalog writes and retention are explicit-boundary durable maintenance, not policy/advice/automatic retry; the secret
-  read side returns bytes only to the core/server lease/discovery path and never logs, stores in DB or passes them in argv; nothing writes
-  the journal/checkpoint.
+  only), and no background/automatic reconciler (startup/explicit boundaries may materialize idempotent catalogs). **Phase 2 is not complete:**
+  the remaining main file/blob store (`files.mbt` incl. `artifact_manifest.mbt`, `human_files.mbt`, `git.mbt`, `skills.mbt`) and toolhost
+  lifecycle still live in `console/launcher`; tool manifest validation sits in durable rather than core (core policy/validation target
+  debt). The Postgres seam (and the target repository/runtime/durable ports for the remaining file/store operations) remains
+  Phase 3/ADR 0032. A journal/checkpoint is reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never
+  auto-repaired, auto-resumed or retried. Catalog writes and retention are explicit-boundary durable maintenance, not
+  policy/advice/automatic retry; durable is the sole production secret-value reader/writer (writes only from the person-authenticated
+  registry API, reads only via core's `SecretReadPort`/discovery) and never logs, stores values in DB or passes them in argv; nothing
+  writes the journal/checkpoint.
 
 Ownership matrix, phases and Freehand guardrails: [ADR 0037](adr/0037-durable-and-sqlite-layers.md#freehand-check); compact summary:
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane).
@@ -1215,12 +1246,13 @@ up together with the secret store and the rest of the state:
 - **Offline:** stop the console and copy `console.db` **together with** `console.db-wal` and `console.db-shm`; copying only `console.db` while it runs
   can lose committed transactions.
 - **Restore:** stopped, put the backup (and its `-wal`/`-shm` if copied) back at `<home>/console.db`; `.imported` files are not needed.
-- Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` + `tools/active/`; the toolhost serves the
+- Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` + `tools/active/`; written only by
+  `console/durable/tools.mbt` at explicit validated boundaries, and the toolhost serves the
   materialized files) **and `<home>/tools/state/`** (the managed toolhost's idempotency facts; a restored `tools/` without it loses
   idempotency history), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`
   (the journal/checkpoint/transcript inside `sessions/<id>/` are the facts `GET /api/sessions/{id}/journal` reads; a restored session missing them
   reads as `available:false`/warnings, never invented).
-  **The console secret store (`<config>/secrets`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
+  **The console secret store (`<config>/secrets`; values written/deleted only by `console/durable/secrets.mbt`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
   `credential_ref` ids, so a DB restore without the secret store leaves providers/MCP servers without credentials (they fail leases clearly; they are
   not silently recreated; the APIs/UI report the missing file and leases/discovery refuse it). Per-session catalogs regenerate. The schema-v7
   `outbox` rows are part of `console.db` and need no separate backup item; restore them with the DB (they are durable-projection facts, never
@@ -1289,13 +1321,15 @@ command naming the grant (best-effort; the builder image is the gate). A tool-fi
 
 ### 2. Model-proposed tools (Phase 1, ADR 0033)
 
-The model proposes; the console validates/materializes and owns `console.db`; `limes-toolhost` remains a DB-free directory server:
+The model proposes; the console validates/materializes (the store is `console/durable/tools.mbt` since wave 5) and owns `console.db`; `limes-toolhost` remains a DB-free directory server:
 
 ```sh
 limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.json"}'
 ```
 
-The console reads only `<home>/ephemeral/<session>/work/<manifest_path>` and copies candidates to `<home>/tools/candidates/<tl_id>/`. Limits: manifest
+The console reads only `<home>/ephemeral/<session>/work/<manifest_path>` and copies candidates to `<home>/tools/candidates/<tl_id>/`
+(host-owned derived files written only by `console/durable/tools.mbt` at explicit validated boundaries; the model cannot write the store, and
+the active dirs are not outbox-backed). Limits: manifest
 ≤ 256 KiB, Wasm 1 B–32 MiB, 200 live/64 pending tools, one live name and one row per `(name, version)`; invalid proposals are not stored and append
 `tool_propose_denied`. Pure-compute tools auto-activate (**session** scope; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises **shared**; the model cannot
 widen scope); pending proposals show a count badge on the sidebar **Proposals** button while the view is closed (the session-list poll refreshes it; the list itself is not refetched while the view is open), and opening, in-view **Refresh** and successful actions refresh toolhost state before loading so `served` is current (an open waits for an in-flight refresh). Capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
@@ -1412,13 +1446,17 @@ tool-first policy, and a call is one shell + CLI round trip (no typed `tools` im
 
 **Limits and safety.** The toolhost reads `<home>/tools/active` and its own `<home>/tools/state/idempotency.json`, writes only that state, never `console.db`, and
 holds no DB/compiler/provider/MCP key. The active directory is mounted read-only and the state directory read-write; the toolhost stays on the
-private console network and is never published publicly (it executes artifacts).
+private console network and is never published publicly (it executes artifacts). Tool candidates/active are written only by
+`console/durable/tools.mbt` at explicit validated proposal/activation/revoke boundaries (manifest/digest/size/symlink validation, `0755`/`0644`
+modes, atomic replacement); the launcher no longer owns them, and the active dirs are **not outbox-backed**.
 `limes:code-moonbit` is the only builder image. Quotas, size limits and digest validation reject clearly and never truncate. The **Proposals** view
 is the UI for DB tools; the **MCP** view configures person MCP servers; no marketplace or OCI publication. Back up `<home>/tools/`, `console.db` and
 the secret store together; catalogs are derived. A separated sandbox cannot reach the gateway, so networked MCP there waits for the broker in
 [limitations](limitations.md). **Freehand:** the model decides what to keep/propose/call/retry; the environment supplies facts and bounds;
 capability authority stays with the person (`LIMES_TOOL_AUTO_GLOBAL` default off); no automatic capture, capability-gap counter, `reusable` flag,
-auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check).
+auto-deopt, executor routing or workspace tools; the model cannot write the candidate/active store or edit grants, and no new model
+capability/route is added by the durable move — [ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check),
+[ADR 0037](adr/0037-durable-and-sqlite-layers.md).
 
 ## `serve` and the environment-driven console
 
@@ -1460,9 +1498,10 @@ alias for `socket`, and existing `config.json` files keep working (`setup` adds 
 Under the state home, each path's writer and role are in the [storage layout](#storage-layout-retention-and-deletion) and
 [architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files): the host entry writes `host-bridge.json`; the host/session process
 writes `sessions/<id>/` (model-writable record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`,
-`host.pid`, `.lock`); `console/db` writes `console.db` (`0600`); the launcher writes `files/`, `tools/`, `skills/`, `uploads/`, `human/`,
-`workspaces/`, `ephemeral/` and the secret store `<config>/secrets`; the gateway writes `audit/usage.jsonl`; the console writes derived `mcp/` catalogs
-and manages the `limes-toolhost` container; `<config>/git.token` is person-owned; `launches.jsonl`/`console-audit.jsonl` are legacy import inputs
+`host.pid`, `.lock`); `console/db` writes `console.db` (`0600`); the launcher writes `files/`, `skills/`, `uploads/`, `human/`,
+`workspaces/`, `ephemeral/`; `console/durable` writes `tools/` candidates/active (wave 5), the secret store `<config>/secrets` (wave 5;
+sole value owner), retention sweeps of `ephemeral/` and derived `mcp/` catalogs; the gateway writes `audit/usage.jsonl`; the console
+manages the `limes-toolhost` container; `<config>/git.token` is person-owned; `launches.jsonl`/`console-audit.jsonl` are legacy import inputs
 renamed `.imported`; upload staging is TTL-swept and not a source until create.
 
 A console-started session is an ordinary session directory plus a launch record. The browser/API can **start** (`POST /api/sessions`; 501 when
@@ -1481,7 +1520,11 @@ watch`) and MoonBit `console/session` — pinned by shared fixtures and the gold
 
 - **Credential boundary (ADR 0035).** Providers and MCP credentials live in the console secret store (`LIMES_CONSOLE_SECRETS_DIR`; local
   `/config/secrets`, `0600` files in a `0700` dir), mounted read-write only into the console container and outside `$LIMES_HOME`; `config.json`,
-  `console.db`, audit, catalogs, logs and argv never contain a secret value. The console reads a value only to answer the internal lease endpoints and
+  `console.db`, audit, catalogs, logs and argv never contain a secret value. The value files are owned solely by `console/durable/secrets.mbt`
+  (wave 5: read/health + write/delete; writes only from the person-authenticated registry API; reads only through core's `SecretReadPort` for the
+  internal lease endpoints and person-triggered MCP discovery; no secret value appears in errors, and the stable missing/invalid-id/
+  symlink/non-regular/no-dir errors omit the secret-file path — some underlying `x/fs` errors may include the operation path and
+  secret-directory setup errors quote `<secrets_dir>`). The console reads a value only to answer the internal lease endpoints and
   hands the session's gateway one in-memory copy; the gateway injects it upstream and the agent's argv/env never contain it. `serve` and `start` need
   no `provider.key`; the legacy gateway `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path remains only for console-less Compose/manual gateway
   deployments; on K8s the console can lease providers instead of using `LIMES_LAUNCHER_KEY_SECRET` (lease-only config is accepted; a configured key source under lease is ignored with a startup warning), and registry credentials live in the `limes-console-secrets` PVC. The console never prints a secret value or lease; the audit mount gives the gateway only the ledger directory at `/audit`
@@ -1501,7 +1544,10 @@ watch`) and MoonBit `console/session` — pinned by shared fixtures and the gold
   the host indexes them per run and points the prompt only at the index. There is no model write path and no prompt injection; delete/import are
   person actions in the console (audited `skill_import`/`skill_update`/`skill_delete`).
 - **Source gates:** `scripts/check-console-security.sh` (in `just check`) enforces key-naming, process-spawn, write allow-list and MoonBack
-  confinement rules; tests/harness/CI smoke cover auth-before-404, constant-time token comparison, allow-listed writes and no-key-in-agent. **Agent
+  confinement rules; it scans both `@fs.` and `@afs.` writes and allows durable writes only in
+  `console/durable/{retention,mcp_catalog,secrets,tools}.mbt` beyond launcher/session/src/db (the durable secret store is the only
+  production value reader/writer), while `scripts/check-console-layers.sh` holds the SQLite/core/`@fs`/`@db` rules (7 `ok` lines, 94
+  production files / 8 manifests); tests/harness/CI smoke cover auth-before-404, constant-time token comparison, allow-listed writes and no-key-in-agent. **Agent
   downweighting is part of the deployment, not a console switch** — quotas and audit are guardrails, not isolation ([limitations](limitations.md), [ADR
   0005](adr/0005-security-posture.md)).
 

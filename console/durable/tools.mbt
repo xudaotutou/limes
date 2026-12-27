@@ -1,8 +1,10 @@
 ///|
-/// Model-proposed Wasm tool artifacts (ADR 0033 Phase 1): validation and the host-owned
-/// artifact store under `<home>/tools/`.
+/// Model-proposed Wasm tool artifacts (ADR 0033 Phase 1; durable owner from ADR 0037
+/// Phase 2): manifest validation and the host-owned artifact store under `<home>/tools/`.
 ///
-/// A proposal is read from the session's ephemeral work copy
+/// This module is pure manifest validation plus filesystem work: it imports no
+/// `console/core`, no `console/repo`, no database and spawns nothing. A proposal is read
+/// from the session's ephemeral work copy
 /// (`<home>/ephemeral/<session>/work/<manifest_path>`) and validated against the
 /// `schemas/tool-manifest.v1.json` rules plus digest and size checks. Nothing is written
 /// until the caller stores the validated artifact:
@@ -13,6 +15,257 @@
 /// replacement is atomic (assemble a sibling temp dir, move the old active dir aside,
 /// rename the new one in, then remove the old). The toolhost never reads `console.db`; the
 /// console materializes this directory and removes it on revoke.
+
+// --- local pure helpers (carried from the launcher; durable imports no launcher) --------
+
+///|
+let invalid_path_prefix : String = "invalid path: "
+
+///|
+let not_found_prefix : String = "not found: "
+
+///|
+let conflict_prefix : String = "conflict: "
+
+///|
+let max_relative_segment_bytes : Int32 = 255
+
+///|
+let max_relative_path_bytes : Int32 = 1024
+
+///|
+let max_relative_path_depth : Int32 = 16
+
+///|
+let max_session_id_len : Int32 = 128
+
+///|
+fn bytes_len(text : String) -> Int32 {
+  @utf8.encode(text).length()
+}
+
+///|
+fn contains_control(text : String) -> Bool {
+  for c in text {
+    if c.is_control() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Quote a string the way Rust's `{:?}` formats a `String`: double quotes, with
+/// backslash, quote, newline, carriage return and tab escaped.
+fn debug_quote(text : String) -> String {
+  let buf = StringBuilder()
+  buf.write_char('"')
+  for c in text {
+    if c == '\\' {
+      buf.write_string("\\\\")
+    } else if c == '"' {
+      buf.write_string("\\\"")
+    } else if c == '\n' {
+      buf.write_string("\\n")
+    } else if c == '\r' {
+      buf.write_string("\\r")
+    } else if c == '\t' {
+      buf.write_string("\\t")
+    } else if c.is_control() {
+      buf.write_string("\\u{")
+      buf.write_string(c.to_uint().to_string(radix=16))
+      buf.write_string("}")
+    } else {
+      buf.write_char(c)
+    }
+  }
+  buf.write_char('"')
+  buf.to_string()
+}
+
+///|
+/// SHA-256 of `bytes` as 64 lowercase hex characters.
+fn sha256_hex(bytes : Bytes) -> String {
+  @crypto.bytes_to_hex_string(@crypto.sha256(bytes))
+}
+
+///|
+fn random_hex(count : Int32) -> String {
+  let bytes = match @env.rand(count) {
+    Some(value) => value
+    None => {
+      // Not a secret, only a unique suffix: a hex mix of the clock is enough when
+      // the platform random source is unavailable.
+      let raw = @env.now().to_string(radix=16)
+      let mut text = raw
+      while text.length() < count * 2 {
+        text = text + raw
+      }
+      return text[0:count * 2].to_owned()
+    }
+  }
+  let buf = StringBuilder()
+  for byte in bytes {
+    buf.write_string(byte.to_hex())
+  }
+  buf.to_string()
+}
+
+///|
+/// A fresh id with the given prefix followed by 24 lowercase hex characters (96 random
+/// bits). Collision retry belongs to the callers that create a directory or metadata entry.
+fn random_id(prefix : String) -> String {
+  prefix + random_hex(12)
+}
+
+///|
+/// True when `id` is `prefix` followed by exactly 24 lowercase hex characters.
+fn is_valid_prefixed_id(id : String, prefix : String) -> Bool {
+  if !id.has_prefix(prefix) {
+    return false
+  }
+  let rest = id[prefix.length():].to_owned()
+  if rest.length() != 24 {
+    return false
+  }
+  for c in rest {
+    let digit = c >= '0' && c <= '9'
+    let lowercase_hex = c >= 'a' && c <= 'f'
+    if !(digit || lowercase_hex) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Accept an id only when it is exactly one ordinary path component.
+fn validate_session_id(id : String) -> Result[Unit, String] {
+  if id.length() == 0 {
+    return Err("a session id must not be empty")
+  }
+  if id.trim().length() == 0 {
+    return Err("a session id must not be blank")
+  }
+  if bytes_len(id) > max_session_id_len {
+    return Err("a session id must be at most \{max_session_id_len} bytes")
+  }
+  if id.contains("/") || id.contains("\\") {
+    return Err(
+      "a session id must not contain a path separator (after decoding)",
+    )
+  }
+  if id.contains("..") {
+    return Err(
+      "a session id must not contain \"..\" (that would leave the sessions root)",
+    )
+  }
+  if id.has_prefix(".") {
+    return Err(
+      "a session id must not start with a dot (that names a hidden file)",
+    )
+  }
+  if contains_control(id) {
+    return Err("a session id must not contain control characters")
+  }
+  Ok(())
+}
+
+///|
+/// Validate a relative path used for upload names, source paths, workspace `?path=`
+/// and artifact pin paths. The path must be non-empty, `/`-separated, with no leading or
+/// trailing `/`, no empty segment, no `.` or `..`, no `\`, no control character and no
+/// `:`; each segment is at most 255 bytes, the whole path at most 1024 bytes and at
+/// most 16 segments deep. The normalized string is returned unchanged (nothing is
+/// rewritten or cleaned up; bad input is rejected).
+fn normalize_relative_path(raw : String) -> Result[String, String] {
+  if raw.length() == 0 {
+    return Err(invalid_path_prefix + "a relative path must not be empty")
+  }
+  if raw.has_prefix("/") {
+    return Err(
+      invalid_path_prefix +
+      debug_quote(raw) +
+      " must be relative (no leading \"/\")",
+    )
+  }
+  if raw.has_suffix("/") {
+    return Err(
+      invalid_path_prefix + debug_quote(raw) + " must not end with \"/\"",
+    )
+  }
+  if raw.contains("\\") {
+    return Err(
+      invalid_path_prefix +
+      debug_quote(raw) +
+      " must use \"/\" separators (\"\\\\\" is not allowed)",
+    )
+  }
+  if raw.contains(":") {
+    return Err(
+      invalid_path_prefix + debug_quote(raw) + " must not contain \":\"",
+    )
+  }
+  for c in raw {
+    if c.is_control() {
+      return Err(
+        invalid_path_prefix +
+        debug_quote(raw) +
+        " must not contain control characters",
+      )
+    }
+  }
+  if bytes_len(raw) > max_relative_path_bytes {
+    return Err(
+      invalid_path_prefix +
+      debug_quote(raw) +
+      " is too long (\{bytes_len(raw)} bytes; at most \{max_relative_path_bytes})",
+    )
+  }
+  if raw.contains("//") {
+    return Err(
+      invalid_path_prefix +
+      debug_quote(raw) +
+      " must not contain empty segments",
+    )
+  }
+  let segments : Array[String] = []
+  for part in raw.split("/") {
+    segments.push(part.to_owned())
+  }
+  if segments.length() > max_relative_path_depth {
+    return Err(
+      invalid_path_prefix +
+      debug_quote(raw) +
+      " is too deep (\{segments.length()} segments; at most \{max_relative_path_depth})",
+    )
+  }
+  for segment in segments {
+    if segment == "." {
+      return Err(
+        invalid_path_prefix +
+        debug_quote(raw) +
+        " must not contain a \".\" segment",
+      )
+    }
+    if segment == ".." {
+      return Err(
+        invalid_path_prefix +
+        debug_quote(raw) +
+        " must not contain a \"..\" segment",
+      )
+    }
+    if bytes_len(segment) > max_relative_segment_bytes {
+      return Err(
+        invalid_path_prefix +
+        debug_quote(raw) +
+        " has a segment longer than \{max_relative_segment_bytes} bytes: " +
+        debug_quote(segment),
+      )
+    }
+  }
+  Ok(raw)
+}
 
 ///|
 /// Tool id prefix (`tl_<24 lowercase hex>`); generated by the caller.
@@ -162,7 +415,7 @@ pub fn canonical_tool_json(value : @json.Json) -> String {
       for key, _ in map {
         keys.push(key)
       }
-      keys.sort_by(compare_utf8)
+      keys.sort_by(utf8_byte_compare)
       let parts : Array[String] = []
       for key in keys {
         let item = match map.get(key) {
@@ -182,7 +435,8 @@ pub fn canonical_tool_json(value : @json.Json) -> String {
 /// True iff every capability in `permissions` is empty. The canonical permissions
 /// grammar a built tool carries is `fs: {read, write}`, `net: {dns, connect, bind}`,
 /// `env: {from_host, required_from_host, set}` and `process: {spawn}`; every list must be
-/// empty (or absent), `env.set` empty (or absent) and `process.spawn` absent or false.
+/// empty (or absent), `env.set` empty (or absent) and the `process` capability's `spawn`
+/// absent or false.
 /// `{}` is empty. Non-empty values and any unknown key/subkey anywhere are non-empty and
 /// need an operator grant (Phase 1 grants the requested set in full).
 pub fn permissions_empty(permissions : @json.Json) -> Bool {
@@ -456,7 +710,7 @@ pub fn tool_active_dir(home : String, name : String) -> String {
 /// The console uses this to decide whether a managed toolhost is needed at startup: with no
 /// active Wasm tools it starts no container.
 pub async fn tools_active_nonempty(home : String) -> Bool {
-  let names = @fs.readdir(
+  let names = @afs.readdir(
     join_path(join_path(home, "tools"), "active"),
     sort=true,
   ) catch {
@@ -478,9 +732,9 @@ pub fn tool_candidate_relative_dir(tool_id : String) -> String {
 }
 
 ///|
-async fn tool_kind(path : String) -> @fs.FileKind {
-  @fs.kind(path, follow_symlink=false) catch {
-    _ => @fs.Unknown
+async fn tool_kind(path : String) -> @afs.FileKind {
+  @afs.kind(path, follow_symlink=false) catch {
+    _ => @afs.Unknown
   }
 }
 
@@ -506,8 +760,8 @@ async fn resolve_tool_manifest_path(
   }
   let work = tool_workdir(home, session)
   match tool_kind(work) {
-    @fs.Directory => ()
-    @fs.Unknown =>
+    @afs.Directory => ()
+    @afs.Unknown =>
       return Err(
         not_found_prefix +
         "the working copy for session " +
@@ -535,8 +789,8 @@ async fn resolve_tool_manifest_path(
     let kind = tool_kind(current)
     if index == last_index {
       match kind {
-        @fs.Regular => ()
-        @fs.Unknown =>
+        @afs.Regular => ()
+        @afs.Unknown =>
           return Err(
             not_found_prefix +
             "tool manifest " +
@@ -552,8 +806,8 @@ async fn resolve_tool_manifest_path(
       }
     } else {
       match kind {
-        @fs.Directory => ()
-        @fs.Unknown =>
+        @afs.Directory => ()
+        @afs.Unknown =>
           return Err(
             not_found_prefix +
             "tool manifest " +
@@ -598,7 +852,7 @@ pub async fn read_tool_proposal(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let manifest_size = @fs.file_size(manifest_abs) catch {
+  let manifest_size = @afs.file_size(manifest_abs) catch {
     error =>
       return Err(
         "could not inspect the tool manifest " +
@@ -616,7 +870,7 @@ pub async fn read_tool_proposal(
       " bytes)",
     )
   }
-  let manifest_bytes = @fs.read_binary(manifest_abs) catch {
+  let manifest_bytes = @afs.read_binary(manifest_abs) catch {
     error =>
       return Err(
         "could not read the tool manifest " +
@@ -643,8 +897,8 @@ pub async fn read_tool_proposal(
   }
   let entry_abs = join_path(manifest_dir, manifest.entry)
   match tool_kind(entry_abs) {
-    @fs.Regular => ()
-    @fs.Unknown =>
+    @afs.Regular => ()
+    @afs.Unknown =>
       return Err(
         not_found_prefix +
         "the tool entry " +
@@ -658,7 +912,7 @@ pub async fn read_tool_proposal(
         " named by the manifest must be a regular file, not a symlink or directory",
       )
   }
-  let wasm_size = @fs.file_size(entry_abs) catch {
+  let wasm_size = @afs.file_size(entry_abs) catch {
     error =>
       return Err(
         "could not inspect the tool entry " +
@@ -683,7 +937,7 @@ pub async fn read_tool_proposal(
       " bytes)",
     )
   }
-  let wasm_bytes = @fs.read_binary(entry_abs) catch {
+  let wasm_bytes = @afs.read_binary(entry_abs) catch {
     error =>
       return Err(
         "could not read the tool entry " +
@@ -738,9 +992,9 @@ pub async fn read_tool_proposal(
 async fn remove_tool_path(path : String) -> Result[Unit, String] {
   let kind = tool_kind(path)
   match kind {
-    @fs.Unknown => Ok(())
-    @fs.Directory =>
-      try @fs.remove(path, recursive=true, allow_missing=true) catch {
+    @afs.Unknown => Ok(())
+    @afs.Directory =>
+      try @afs.remove(path, recursive=true, allow_missing=true) catch {
         error =>
           Err(
             "could not remove " + debug_quote(path) + ": " + error.to_string(),
@@ -749,7 +1003,7 @@ async fn remove_tool_path(path : String) -> Result[Unit, String] {
         _ => Ok(())
       }
     _ =>
-      try @fs.remove(path, allow_missing=true) catch {
+      try @afs.remove(path, allow_missing=true) catch {
         error =>
           Err(
             "could not remove " + debug_quote(path) + ": " + error.to_string(),
@@ -763,14 +1017,14 @@ async fn remove_tool_path(path : String) -> Result[Unit, String] {
 ///|
 async fn ensure_tool_dir_0755(path : String) -> Result[Unit, String] {
   match tool_kind(path) {
-    @fs.Directory => {
-      @fs.chmod(path, 0o755) catch {
+    @afs.Directory => {
+      @afs.chmod(path, 0o755) catch {
         _ => ()
       }
       Ok(())
     }
-    @fs.Unknown => {
-      @fs.mkdir(path, permission=0o755, recursive=true, allow_existing=true) catch {
+    @afs.Unknown => {
+      @afs.mkdir(path, permission=0o755, recursive=true, allow_existing=true) catch {
         error =>
           return Err(
             "could not create tool directory " +
@@ -780,8 +1034,8 @@ async fn ensure_tool_dir_0755(path : String) -> Result[Unit, String] {
           )
       }
       match tool_kind(path) {
-        @fs.Directory => {
-          @fs.chmod(path, 0o755) catch {
+        @afs.Directory => {
+          @afs.chmod(path, 0o755) catch {
             _ => ()
           }
           Ok(())
@@ -821,18 +1075,18 @@ async fn ensure_tools_roots(home : String) -> Result[Unit, String] {
 ///|
 async fn write_tool_file(path : String, bytes : Bytes) -> Result[Unit, String] {
   let temp = path + ".tmp"
-  @fs.write_binary(temp, bytes, create_mode=CreateOrTruncate, permission=0o644) catch {
+  @afs.write_binary(temp, bytes, create_mode=CreateOrTruncate, permission=0o644) catch {
     error =>
       return Err(
         "could not write " + debug_quote(path) + ": " + error.to_string(),
       )
   }
-  @fs.chmod(temp, 0o644) catch {
+  @afs.chmod(temp, 0o644) catch {
     _ => ()
   }
-  @fs.rename(temp, path, replace=true) catch {
+  @afs.rename(temp, path, replace=true) catch {
     error => {
-      @fs.remove(temp, allow_missing=true) catch {
+      @afs.remove(temp, allow_missing=true) catch {
         _ => ()
       }
       return Err(
@@ -885,7 +1139,7 @@ pub async fn store_tool_candidate(
   let root = join_path(join_path(home, "tools"), "candidates")
   let target = join_path(root, tool_id)
   match tool_kind(target) {
-    @fs.Unknown => ()
+    @afs.Unknown => ()
     _ =>
       return Err(
         conflict_prefix +
@@ -902,10 +1156,10 @@ pub async fn store_tool_candidate(
       return Err(error)
     }
   }
-  @fs.chmod(temp, 0o755) catch {
+  @afs.chmod(temp, 0o755) catch {
     _ => ()
   }
-  @fs.rename(temp, target, replace=true) catch {
+  @afs.rename(temp, target, replace=true) catch {
     error => {
       let _ = remove_tool_path(temp)
       return Err(
@@ -964,12 +1218,12 @@ pub async fn materialize_active_tool(
       return Err(error)
     }
   }
-  @fs.chmod(temp, 0o755) catch {
+  @afs.chmod(temp, 0o755) catch {
     _ => ()
   }
   match tool_kind(target) {
-    @fs.Unknown =>
-      @fs.rename(temp, target, replace=true) catch {
+    @afs.Unknown =>
+      @afs.rename(temp, target, replace=true) catch {
         error => {
           let _ = remove_tool_path(temp)
           return Err(
@@ -982,7 +1236,7 @@ pub async fn materialize_active_tool(
       }
     _ => {
       let old = join_path(active_root, ".old-" + name + "-" + random_id(""))
-      @fs.rename(target, old, replace=true) catch {
+      @afs.rename(target, old, replace=true) catch {
         error => {
           let _ = remove_tool_path(temp)
           return Err(
@@ -993,9 +1247,9 @@ pub async fn materialize_active_tool(
           )
         }
       }
-      @fs.rename(temp, target, replace=true) catch {
+      @afs.rename(temp, target, replace=true) catch {
         error => {
-          @fs.rename(old, target, replace=true) catch {
+          @afs.rename(old, target, replace=true) catch {
             _ => ()
           }
           let _ = remove_tool_path(temp)

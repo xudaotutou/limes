@@ -1,11 +1,24 @@
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/async/fs" @afs,
   "moonbitlang/core/async/os_error",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
+  "moonbitlang/x/crypto",
   "moonbitlang/x/fs",
 }
+
+import {
+  "moonbitlang/core/async/process",
+} for "wbtest"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/process",
+  ],
+)
 
 supported_targets = "native"
 

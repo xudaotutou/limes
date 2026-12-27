@@ -15,7 +15,8 @@ maps `console/repo` records onto core `ProviderRecord`/`McpServerRecord`/`Active
 values; `console/server` maps HTTP requests onto these functions and installs the
 repository-backed audit sink (`repo.audit_sink()`) plus the durable catalog sink and secret
 read port; `console/durable` owns the file adapters (retention, usage-ledger read, MCP
-catalogs, secret read/health) and imports no core; `console/launcher` and `console/src`
+catalogs, the full secret store read/write/delete/health and the tool artifact store) and
+imports no core; `console/launcher` and `console/src`
 consume the configuration. The port
 follows the earlier Rust console's rules and error text, with the intentional differences
 listed under "Differences from Rust".
@@ -47,8 +48,8 @@ in-memory sink and the no-sink path (the SQLite rows are covered by
 secret-id shape validation and the `SecretReadPort` (fake-port delegation and missing-port
 behaviour), and the `McpCatalogSink` port (an in-memory sink plus no-sink failure). Core tests
 may use the test-only `@fs` import to build small fixtures; the file-backed retention,
-usage-ledger, catalog and secret tests live in `console/durable`. The layer gate checks that
-production core stays filesystem-free.
+usage-ledger, catalog, secret-store and tool-artifact tests live in `console/durable`. The
+layer gate checks that production core stays filesystem-free.
 
 ## Public API
 
@@ -245,10 +246,12 @@ error messages mirror `console/launcher/config.mbt`.
   `console/server` installs `@durable.secret_read_sync`/`secret_health`. The server's
   `mcp_registry`/`mcp_discovery`/`registries` keep calling core's methods/`secret_*`, which
   now route through the installed ports.
-- `secret_id_is_valid(id)` is the pure `sec_` + 24 lower-case hex shape; the read/health
-  file I/O lives in `console/durable/secrets.mbt` (write/delete stays in
-  `console/launcher/secrets.mbt`), and values are never logged, stored in the DB or passed
-  in argv.
+- `secret_id_is_valid(id)` is the pure `sec_` + 24 lower-case hex shape; the read/health and
+  write/delete file I/O all live in `console/durable/secrets.mbt`, which is the sole production
+  secret-value reader/writer since ADR 0037 wave 5 (`console/launcher/secrets.mbt` is removed;
+  writes only from the person-authenticated registry API, reads only via this port / the
+  person-triggered discovery), and values are never logged, stored in the DB or passed
+  in argv or error sentences.
 - Retention is no longer in core: the sweep (`EPHEMERAL_DIR`, `DAY_SECONDS`,
   `RETENTION_INTERVAL_SECS`, `PruneCandidate`, `PruneReport`, `cutoff_for`, `candidates`,
   `prune`, `log_report`, `run_periodically`, `now_seconds`, `utf8_byte_compare`) lives in

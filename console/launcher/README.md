@@ -4,8 +4,11 @@ The console's launcher package in MoonBit: the socket launcher over the Docker-c
 Engine API (Kiri, Docker and Podman profiles), the legacy host-CLI local container runtimes
 (podman, Docker, Kiri profiles), Kubernetes Pods through `kubectl`, launch records in
 `<home>/console.db`, the per-session owner file, the human channel (messages, P1a human files
-and P1b `project.md`), the session file store (including the model-declared artifact manifest),
-P1b Git repository sources/Projects/push, runtime probes, and failure diagnostics.
+and P1b `project.md`), the remaining session file store (including the model-declared artifact
+manifest), P1b Git repository sources/Projects/push, Git-imported skills, the managed local
+toolhost container, runtime probes, and failure diagnostics. The console secret store and the
+tool artifact store moved to `console/durable` in ADR 0037 wave 5 (Phase 2a), so this package
+no longer owns a secret or tool store.
 The removed Rust console's `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs`
 were the historical behavior oracle; this package ports that behavior and adds the runtime-profile
 requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
@@ -17,11 +20,15 @@ records and file-fact metadata; **0** direct `@db` since ADR 0037 Phase 3, with
 `limes/console/db` only in its test-only manifest block), so it can be tested and used on its
 own. `console/server` is the only MoonBack contact; this package uses MoonBit core
 (`async/process`, `async/fs`, `json`, `env`) plus `limes/console/repo`.
-The **main** session/file bytes store still lives in this package; moving it is the remaining
+The **remaining main** session/file bytes store (`files`/`human_files`/`artifact_manifest`/`git`/
+`skills` writes + toolhost lifecycle) still lives in this package; moving it is the remaining
 ADR 0037 Phase 2 work, and the target repository/runtime/durable ports for the remaining
 file/store operations are retained Phase 3 debt. `console/durable` owns the
-journal/checkpoint/transcript read model and the Phase 3 file adapters (retention sweep,
-usage-ledger read, MCP catalogs, secret read/health); production `console/core` is filesystem-free.
+journal/checkpoint/transcript read model, the Phase 3 file adapters (retention sweep,
+usage-ledger read, MCP catalogs) and, since wave 5, the full console secret store
+(read/health + write/delete) and the tool artifact store (manifest validation + candidates/
+active); production `console/core` is filesystem-free. `console/launcher` imports `@durable`
+only in tests (`tools_active_nonempty` in `toolhost_wbtest.mbt`).
 
 ## Files
 
@@ -45,13 +52,12 @@ usage-ledger read, MCP catalogs, secret read/health); production `console/core` 
 | `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0644` blob in `0755` human dirs so the agent can read it, pre-existing human-dir mode preserved, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
 | `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
 | `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-dir `git.token` (parent of `LIMES_CONSOLE_SECRETS_DIR`, then `LIMES_CONSOLE_CONFIG_DIR`, then a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
-| `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only writer/deleter of secret values (`secret_read` remains for this package's own tests; leases/discovery/health read through core's `SecretReadPort` → `console/durable/secrets.mbt`) |
 | `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/` with backup + multi-skill rollback; manifest SHA-256 over commit + sorted files), `skill_set_enabled` (`.disabled-<name>` rename + row update with rollback), `skill_delete` (staged dirs + DB row + restore on DB failure), `skills_dir` |
 | `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `<host_home>/tools/state:/state` rw + `LIMES_TOOLHOST_STATE=/state/idempotency.json` (ADR 0037 durable idempotency), `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels, launcher-user/keep-id rules and durable-config reuse check; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/repo` — **0** direct `@db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
-| `*_wbtest.mbt` | whitebox tests (v0.20.0: 67; pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges; ADR 0035 adds secret-store, skill-import, toolhost-lifecycle and registry-call tests) |
+| `*_wbtest.mbt` | whitebox tests (**146** on main; v0.20.0 had 67; pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges; ADR 0035 adds skill-import, toolhost-lifecycle and registry-call tests; wave 5 moves the secret-store and tool-artifact tests to `console/durable`, launcher 156→146) |
 | `support_wbtest.mbt` | test-only fake runtime scripts and invocation parsing |
 
 ## Public API (see `pkg.generated.mbti`)
@@ -291,29 +297,24 @@ changed. Errors: no repo, running, missing work copy, no changes, or a redacted 
 branch "<branch>": …`; `PushResult { session, branch, commit, pushed }`. No PR/`gh`, SSH,
 force push or model push.
 
-### Secrets, skills and managed toolhost (ADR 0035)
+### Skills and managed toolhost (ADR 0035)
+
+> The console secret store and the model-proposed tool artifact store moved to
+> `console/durable` in ADR 0037 wave 5 (Phase 2a): `secrets.mbt` (read/health + write/delete)
+> and `tools.mbt` (manifest validation + candidates/active) are no longer in this package, and
+> `console/launcher`'s public API has no `secret_*`/`is_secret_id`/tool-artifact symbols. The
+> server calls `@durable` for those; the launcher keeps `now_seconds`/`random_id`/`sha256_hex`
+> for its own use and imports durable test-only. `secrets_dir` still comes from
+> `LIMES_CONSOLE_SECRETS_DIR` (local container `/config/secrets`); the local `start`/`up` entry
+> mounts `<config>/secrets` rw at `/config/secrets`, the agent never mounts it, and `down`
+> removes nothing from the store.
 
 ```moonbit
-pub fn is_secret_id / validate_secret_id(String) -> ...
-pub async fn secret_write(secrets_dir, id, value) -> Result[Unit, String]
-pub async fn secret_read(secrets_dir, id) -> Result[String, String]
-pub async fn secret_delete(secrets_dir, id) -> Result[Unit, String]
 pub async fn import_skill_repo(home, url, ref?, name?, limits?) -> Result[Array[SkillImportResult], String]
 pub async fn skill_set_enabled(home, name, enabled) -> Result[Unit, String]
 pub async fn skill_delete(home, name) -> Result[Unit, String]
 pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart(...) -> ...
 ```
-
-- **Secret store (`secrets.mbt`):** `<secrets_dir>/<sec_<24 hex>>` (`0600`, directory `0700`,
-  atomically written via a private temp file + rename; values byte-for-byte, no newline
-  added). The id is validated before any path is formed, so an HTTP-supplied id cannot
-  escape. Only this module writes or deletes values; the read side used by provider/MCP
-  leases, discovery and health is core's `SecretReadPort`, whose file I/O is
-  `console/durable/secrets.mbt` (install by the server). The launcher's `secret_read` remains
-  for its own tests. `console/db`, audit and catalogs never see a value. `secrets_dir` comes from
-  `LIMES_CONSOLE_SECRETS_DIR` (local container `/config/secrets`); the agent never mounts it.
-  The local `start`/`up` entry mounts `<config>/secrets` rw at `/config/secrets`; `down`
-  removes nothing from the store.
 - **Skills (`skills.mbt`):** `import_skill_repo` clones one repository with the console Git
   token rules and timeout, finds skill directories at the root and under `skills/*/`
   (`SKILL.md` frontmatter must carry non-empty `name`/`description` ≤2000 bytes), enforces
@@ -602,7 +603,8 @@ environment, so there is one config source of truth.
 ## Tests
 
 Command: `moon test --target native console/launcher` (from the repository root; add
-`/root/.moon/bin` to PATH if moon is not on it). 67 tests, all passing, with
+`/root/.moon/bin` to PATH if moon is not on it). **146** tests (was 156 before wave 5 moved the
+6 tool-artifact and 4 secret-store tests to `console/durable`), all passing, with
 `--deny-warn` too:
 
 - `logic_wbtest.mbt`: ids, handles, profiles, Windows path/@BT@@.cmd` handling, SELinux, argv and
@@ -637,10 +639,15 @@ Command: `moon test --target native console/launcher` (from the repository root;
 - `records_wbtest.mbt`: append-only `launches` rows in `console.db` (newest-wins, stop
   markers, `request_id` replay ordering, invalid-record rejection, legacy import), Rust serde
   order, owner file, human channel.
-- `files_wbtest.mbt`/`artifact_manifest` coverage: upload lifecycle, source materialization and
-  rollback, host-owned layout, snapshot/pin, **P1a human files** (running-session/conflict/
-  limit/staging/rollback/no-message/`0755`-dirs/`0644`-files checks) and the **declared-manifest snapshot**
-  (tolerant parse, title/duplicate/path rules, replace/add/history/limits).
+- `files_wbtest.mbt`/`human_files_wbtest.mbt`/`declared_artifacts_wbtest.mbt`: upload lifecycle,
+  source materialization and rollback, host-owned layout, snapshot/pin, **P1a human files**
+  (running-session/conflict/limit/staging/rollback/no-message/`0755`-dirs/`0644`-files checks) and
+  the **declared-manifest snapshot** (tolerant parse, title/duplicate/path rules,
+  replace/add/history/limits).
+- `skills_wbtest.mbt`: Git skill import (clone, frontmatter, limits, rollback), enable/disable
+  renames, staged delete/restore; `toolhost_wbtest.mbt`: labels/pure builders, managed container
+  create/reuse/replace/stop/status (state bind/env/user, keep-id, missing-image soft failure) and
+  `@durable.tools_active_nonempty` for the lazy-start rule.
 - `git_wbtest.mbt` (and related): token resolution order (`LIMES_GIT_TOKEN`, `_FILE`
   missing/unreadable/empty, config-dir sibling, anonymous) and redaction/session-env filtering,
   URL/ref/branch validation (allowed schemes, SSH/userinfo/leading `-`, traversal/`..`/`//`/
@@ -689,7 +696,9 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   prompt-injected. Real K8s human-file/project/repo runs rely on the human/shared claims and
   console PVC; no live Docker/Podman/K8s run is recorded from this tree.
 - **ADR 0035 limits (secrets/skills/toolhost):** the console secret store is files (`0600` in a
-  `0700` dir) outside `$LIMES_HOME`; a DB restored without it leaves providers/MCP servers
+  `0700` dir) outside `$LIMES_HOME`, owned solely by `console/durable/secrets.mbt` since wave 5
+  (writes only from the person-authenticated registry API; reads only via core's
+  `SecretReadPort`/discovery); a DB restored without it leaves providers/MCP servers
   without credentials. Skills are Git-imported only (one repository per import, no editor, no
   rename/other source kind); bytes live under `<home>/skills/` (disabled ones under hidden
   `.disabled-<name>`, which the host scan skips). The managed toolhost is local/ socket
@@ -700,21 +709,26 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   an unknown outcome. Windows `up`/`down` clean up a stale
   owned `limes-toolhost` (exact labels; foreign containers untouched). No MCP server-side
   MCP discovery is person-triggered only (no automatic/background discovery), and there is no secret reveal.
-- **Storage-layer debt (ADR 0037):** the **main** durable file/blob store still lives in this package
-  (`files`/`human_files`/`artifact_manifest`/`git`/`tools`/`secrets` writes/`skills`/`toolhost`) — moving
-  it to `console/durable` is the remaining Phase 2 work; the
-  journal/checkpoint/transcript read model and the Phase 3 file adapters (retention sweep, usage-ledger
-  read, MCP catalog writes, secret read/health) are in `console/durable`. `console/launcher` production
-  code has **0** direct `@db` references (it calls `console/repo`); production `console/core` is
-  filesystem-free and the layer gate prints 7 `ok` lines / 95 production files (core/durable off `@db`;
-  server/launcher 0/0). The Postgres seam and the target repository/runtime/durable ports for the remaining
-  file/store operations remain Phase 3. ADR 0037 Phase 4 is only a first vertical slice: the schema-v7
-  outbox and person-triggered reconciler live in `console/db`/`console/repo`/`console/server` and cover
-  derived MCP catalog projections only; other cross-store writes (including this package's file seeds,
-  uploads, workspaces, snapshot blobs, human files, Git seeds, skills and tool artifact directories) still
-  use explicit-boundary materialization with rollback-on-known-error, and pre-existing cross-store rollback
-  gaps outside the catalog projection (e.g. tool revoke removes the active directory before the DB revoke;
-  toolhost start/stop acts before persisting the row) remain and are not covered by the outbox. Outbox
+- **Storage-layer debt (ADR 0037):** the **remaining main** durable file/blob store still lives in this
+  package (`files` incl. `artifact_manifest`, `human_files`, `git`, `skills`, plus `toolhost` lifecycle)
+  — moving it to `console/durable` is the remaining Phase 2 work; wave 5 moved the console secret store
+  (`secrets.mbt`, read/write/delete/health) and the tool artifact store (`tools.mbt`, manifest validation
+  + candidates/active) to `console/durable`, and the package imports durable test-only
+  (`tools_active_nonempty`). The journal/checkpoint/transcript read model and the Phase 3 file adapters
+  (retention sweep, usage-ledger read, MCP catalog writes) are in `console/durable`. `console/launcher`
+  production code has **0** direct `@db` references (it calls `console/repo`); production `console/core`
+  is filesystem-free and the layer gate prints 7 `ok` lines / **94** production files (core/durable off
+  `@db`; server/launcher 0/0). Tool manifest validation now lives with the durable store rather than core
+  (target-placement debt). The Postgres seam and the target repository/runtime/durable ports for the
+  remaining file/store operations remain Phase 3. ADR 0037 Phase 4 is only a first vertical slice: the
+  schema-v7 outbox and person-triggered reconciler live in `console/db`/`console/repo`/`console/server`
+  and cover derived MCP catalog projections only; other cross-store writes (including this package's
+  file seeds, uploads, workspaces, snapshot blobs, human files, Git seeds, skill bytes, and the
+  durable-owned tool candidate/active directories) still use explicit-boundary materialization with
+  rollback-on-known-error, and pre-existing cross-store rollback gaps outside the catalog projection
+  (e.g. tool revoke removes the active directory before the DB revoke; toolhost start/stop acts before
+  persisting the row) remain and are not covered by the outbox; tool active dirs are **not
+  outbox-backed**. Outbox
   pruning, a UI and a background/automatic reconciler remain debt (startup is an existing explicit boundary
   that may resolve open refresh rows). Continuation stays person-triggered only (no auto-resume/retry/replay).
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure

@@ -4,7 +4,7 @@
 ///
 /// All endpoints live under `/api/`, use the single person bearer token (auth, 404/405 and
 /// the exact-path router live in `dispatch.mbt`/`routes.mbt`), and never render a secret
-/// value. Secret values are written only through `console/launcher/secrets.mbt`; this file
+/// value. Secret values are written only through `console/durable/secrets.mbt`; this file
 /// computes metadata (id, kind, label, SHA-256 fingerprint) and stores it via `console/repo`.
 /// Provider/MCP credential changes are audited as part of their own create/update actions;
 /// standalone secrets are audited as `secret_set`/`secret_delete`.
@@ -307,7 +307,7 @@ fn registry_parse_credential(
       None => Ok(CredentialInput::Keep)
       Some(@json.Json::Null) => Ok(CredentialInput::Clear)
       Some(@json.Json::String(value)) =>
-        if @launcher.is_secret_id(value) {
+        if @durable.is_secret_id(value) {
           Ok(CredentialInput::Reference(value))
         } else {
           Err(
@@ -350,8 +350,8 @@ fn registry_fresh_secret_id(home : String) -> Result[String, String] {
 
 ///|
 /// Resolve a credential input into the ref to store. `Inline` writes the secret file through
-/// the launcher and inserts its metadata row; `Reference` verifies the secret exists;
-/// `Clear` returns `None`; `Keep` returns `old_ref`.
+/// the durable secret store and inserts its metadata row; `Reference` verifies the secret
+/// exists; `Clear` returns `None`; `Keep` returns `old_ref`.
 async fn registry_resolve_credential(
   state : ServerState,
   kind : String,
@@ -386,7 +386,7 @@ async fn registry_resolve_credential(
       }
       let now = @launcher.now_seconds()
       let fingerprint = @launcher.sha256_hex(@utf8.encode(value))
-      match @launcher.secret_write(state.config.secrets_dir, id, value) {
+      match @durable.secret_write(state.config.secrets_dir, id, value) {
         Ok(_) => ()
         Err(error) => {
           @core.record(
@@ -423,7 +423,7 @@ async fn registry_resolve_credential(
           Ok({ ref: Some(id), created_id: Some(id), })
         }
         Err(error) => {
-          match @launcher.secret_delete(state.config.secrets_dir, id) {
+          match @durable.secret_delete(state.config.secrets_dir, id) {
             Ok(_) => ()
             Err(cleanup) =>
               eprintln(
@@ -462,7 +462,7 @@ async fn registry_cleanup_created_secret(
       }
       match @repo.delete_secret(state.config.home, id) {
         Ok(true) => {
-          match @launcher.secret_delete(state.config.secrets_dir, id) {
+          match @durable.secret_delete(state.config.secrets_dir, id) {
             Ok(_) => ()
             Err(error) =>
               eprintln(
@@ -2240,7 +2240,7 @@ async fn handle_secret_create(
   }
   let now = @launcher.now_seconds()
   let fingerprint = @launcher.sha256_hex(@utf8.encode(value))
-  match @launcher.secret_write(state.config.secrets_dir, id, value) {
+  match @durable.secret_write(state.config.secrets_dir, id, value) {
     Ok(_) => ()
     Err(error) => {
       @core.record(
@@ -2281,7 +2281,7 @@ async fn handle_secret_create(
       Ok(())
     }
     Err(error) => {
-      match @launcher.secret_delete(state.config.secrets_dir, id) {
+      match @durable.secret_delete(state.config.secrets_dir, id) {
         Ok(_) => ()
         Err(cleanup) =>
           eprintln(
@@ -2311,7 +2311,7 @@ async fn handle_secret_delete(
   id : String,
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
-  if !@launcher.is_secret_id(id) {
+  if !@durable.is_secret_id(id) {
     @core.record(
       home,
       who.user,
@@ -2377,7 +2377,7 @@ async fn handle_secret_delete(
   }
   match @repo.delete_secret(home, id) {
     Ok(true) => {
-      match @launcher.secret_delete(state.config.secrets_dir, id) {
+      match @durable.secret_delete(state.config.secrets_dir, id) {
         Ok(_) => ()
         Err(error) =>
           eprintln(

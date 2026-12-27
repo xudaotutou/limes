@@ -701,3 +701,14 @@ mutations; `console/repo/outbox.mbt` exposes read/mark/count use cases; `console
 `GET,HEAD /api/outbox`, the person-triggered `POST /api/outbox/reconcile`, explicit-boundary
 materialization and a startup report. Other cross-store writes, outbox pruning and automatic
 retry remain pending; the v1–v6 history above is unchanged.
+
+## Update 2026-12-28 — no schema change (wave 5)
+
+[ADR 0037](0037-durable-and-sqlite-layers.md) wave 5 moves the console secret store
+(read/write/delete/health) and the tool artifact store (manifest validation + candidates/active)
+from `console/launcher` to `console/durable`. Nothing in this ADR's DB schema, migrations,
+WAL/pragmas, backup set or single-writer rule changes; schema is still **v7** and no new table
+is added. The v4 ownership note above that named `console/launcher/tools.mbt` as the artifact
+store (and the later launcher secret-write ownership) is historical: `console/durable/tools.mbt`
+and `console/durable/secrets.mbt` are the current writers, with `console/server` calling
+`@durable` for those stores.
