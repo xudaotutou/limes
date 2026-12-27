@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1930 shell checks + 265 Rust tests + 813 MoonBit tests, all offline
+just check   # 1931 shell checks + 265 Rust tests + 813 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,9 +27,9 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1930** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1931** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines),
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the total to 1931 shell checks),
 **265** Rust tests, **813** MoonBit tests on main (wasm 116, js **111**, native **586**; console **524**
 = src 98, server 88, core 66, launcher 156, session 41, db 48, repo 0, durable 27), **111** UI js tests, **1,593**
 wire assertions, **149** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
@@ -545,11 +545,11 @@ before explicit start) and were not run in the local loop.
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
   closure on 2026-12-27 adds `console/durable` +13, `console/server` +2
-  (`durable_facts_wbtest.mbt`), and no shell count change (1930). Wave 3 (2026-12-27) adds
+  (`durable_facts_wbtest.mbt`), and no shell count change at wave 2 (1930). Wave 3 (2026-12-27) adds
   `console/durable` +14 (retention +6, usage-ledger +3, MCP-catalog +3, secret read/health +2)
   and `console/core` −7 (6 retention + 2 quota-file tests moved to durable, 1 FS secret test
   replaced by 2 port/validation tests), for +7 MoonBit net (813 total); the layer gate now
-  prints 7 `ok` lines. ADR 0035
+  prints 7 `ok` lines; with the new core `@fs`-free gate line the total is 1931 shell checks. ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -826,7 +826,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1930** shell checks in `just check`).
+  assertions (part of the **1931** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test
