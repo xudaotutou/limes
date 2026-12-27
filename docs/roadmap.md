@@ -8,8 +8,9 @@ they settled. Current track and next come first, then release history, then refu
 - **Current position:** [What is next](#what-is-next) — v0.21.2 (MCP Discover tools, on the
   person-console registries) shipped 2026-12-24; **post-release on main** (2026-12-25) adds
   schema-v6 audit detail/API, the K8s secret store + lease-only provider wiring, Proposals
-  alerts and secret-file health. Next track: security and evidence, with K8s toolhost/skills
-  as the explicit follow-up.
+  alerts and secret-file health; **storage layers** (2026-12-27) land ADR 0037 Phases 1–3 and
+  the Phase 4 first slice (schema-v7 outbox + MCP-catalog reconciler). Next track: security and
+  evidence, with K8s toolhost/skills as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
 - **Release history (oldest first):**
   [v0.6.0](#v060--one-runtime-and-async-imports) → [v0.16.0](#v0160--the-harness-is-a-choice-and-the-budget-is-the-trees) →
@@ -36,8 +37,9 @@ shipped** ([v0.21.0](#v0210--person-not-operator-console-managed-registries-secr
 [v0.21.1](#v0211--person-flow-closure-patch) added the pre-launch provider choice and audit
 fixes, and [v0.21.2](#v0212--mcp-tool-discovery) adds explicit **MCP Discover tools**
 (`initialize` → `tools/list`, JSON/SSE, paginated, saved to the server row): one principal
-(`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v6** with
-providers, MCP servers, skills, secret metadata and the toolhost singleton, a console-owned
+(`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v7** with
+providers, MCP servers, skills, secret metadata and the toolhost singleton (v7 adds the
+transactional outbox for derived MCP catalog projections), a console-owned
 secret store (values outside the DB; DB refs only), write-only secrets, Git-imported skills
 mounted at `/skills`, and a console-managed local `limes-toolhost` from the dedicated
 `ghcr.io/xudaotutou/limes-toolhost` image. The old operator-role files/envs
@@ -60,10 +62,18 @@ server/launcher direct `@db` to **0/0** (was 131/28; `@db` only in `console/db` 
 keeps policy/validation/records behind three composition-installed ports, while `console/durable`
 owns the file adapters — retention (`ephemeral/` only), usage-ledger read, derived MCP catalog
 writes and secret read/health (write/delete stays in `console/launcher`); the layer gate is now
-**7 `ok`** lines / **92** production files and the security gate allows durable writes only for
-retention and catalogs. Remaining: the main file-store split out of `console/launcher` (Phase 2),
-a journal UI, the target repository/runtime/durable ports and the Postgres seam (Phase 3), and
-the schema-v7 outbox/reconciler (Phase 4). **K8s toolhost
+**7 `ok`** lines / **95** production files and the security gate allows durable writes only for
+retention and catalogs. **Wave 4** adds the **Phase 4 first vertical slice**: schema **v7** with
+the transactional `outbox` table, same-transaction enqueue for six MCP/tool/toolhost facts, an
+explicit boundary that repairs a deleted/stale catalog, and the person-triggered
+`GET,HEAD /api/outbox` facts + `POST /api/outbox/reconcile` reconciler for **derived MCP catalog
+projections only**; a fresh home records one `toolhost` row marked done at startup, and startup is
+an existing explicit boundary that materializes the catalogs and may resolve open refresh rows,
+then warns about remaining pending/failed rows (no background loop, no automatic reconciler, no
+UI, rows never pruned). Remaining: the main file-store split out of `console/launcher` (Phase 2),
+a journal UI, the target repository/runtime/durable ports and the Postgres seam (Phase 3), and the
+rest of Phase 4 — outbox rows for other cross-store writes, outbox pruning/retention, a person UI
+and a background/automatic reconciler. **K8s toolhost
 lifecycle and skill delivery remain the platform follow-up**; a browser Audit view and narrow
 concurrency/real-runtime coverage are still open.
 
@@ -105,7 +115,7 @@ Linux, Windows/Kiri and macOS, the next main track is the
 - **SQLite Phase 2/3 are trigger-based, not scheduled** — only for a cross-session
   evidence/audit query single-writer `console.db` should not carry, a multi-writer/
   multi-replica need, a tamper-evidence requirement files cannot meet, or an HA requirement.
-  Until then `console.db` stays the single-node local WAL store (now schema v6); there is no
+  Until then `console.db` stays the single-node local WAL store (now schema v7); there is no
   DB service in the local-first path.
 - **Deferred, not in the next track:** PR creation/`gh`, SSH remotes, force push, a zip bundle,
   live project checkouts, multi-repository sessions, P3 connectors/object storage, automatic
@@ -1010,10 +1020,11 @@ read, MCP catalog writes and secret read/health into `console/durable` behind co
   `console/db` imports `moonbit-community/sqlite3`/names `@db` in production; `console/core`
   imports neither; direct `@db` counts in `console/server`/`console/launcher` are printed and
   fail if they rise above the recorded baseline (Phase 3 debt).
-- **Not implemented in wave 1 (now partly closed in wave 2 below):** the console journal/
+- **Not implemented in wave 1 (partly closed in wave 2 and wave 4 below):** the console journal/
   checkpoint read model (`console/durable`, now read-only + API), moving the file store out of
   `console/launcher` (still pending), the server/launcher `@db` burn-down (now 0/0 via
-  `console/repo`), the schema-v7 outbox and reconciler (still Phase 4). Console continuation is
+  `console/repo`), the schema-v7 outbox and reconciler (first slice in wave 4 below; the rest of
+  Phase 4 remains debt). Console continuation is
   person-triggered only; the host builds the briefing. `session.db`/`usage.db` and Postgres
   remain ADR 0032 Phase 2/3.
 - **Verification:** host journal tests for `--resume <task>` and the no-journal legacy case; the
@@ -1045,15 +1056,17 @@ read, MCP catalog writes and secret read/health into `console/durable` behind co
   off both. Behavior unchanged
   (audit actions/detail, read API, projects, file facts, skills rollback, tool proposals,
   MCP discovery, provider/MCP/active-tool loading, toolhost status).
-- **Not implemented after wave 2 (wave 3 below closes core filesystem access):** file/blob-store
+- **Not implemented after wave 2 (wave 3 below closes core filesystem access; wave 4 adds the
+  Phase 4 first slice):** file/blob-store
   extraction out of `console/launcher`
   (Phase 2); a journal UI; core's remaining filesystem reads/writes (closed in wave 3: retention,
   usage-ledger read, MCP catalog writes and secret read/health move behind core ports); the
-  Postgres seam (Phase 3); the schema-v7 outbox and reconciler (Phase 4); K8s toolhost
+  Postgres seam (Phase 3); the schema-v7 outbox and reconciler (first slice in wave 4 below; the
+  rest of Phase 4 remains debt); K8s toolhost
   lifecycle/skill delivery (parked). The target rule is durable-first, but a crash between a DB row and
   a derived file can leave the projection missing/stale until the next explicit boundary;
-  today nothing auto-adopts/repairs/retries/resumes (a future outbox would retry only idempotent
-  host-owned storage writes, never task/tool/LLM calls). `session.db`/`usage.db` and Postgres remain
+  today nothing auto-adopts/repairs/retries/resumes (the wave-4 outbox would retry only the
+  idempotent host-owned MCP catalog write, never task/tool/LLM calls). `session.db`/`usage.db` and Postgres remain
   ADR 0032 Phase 2/3.
 - **Verification:** durable read-model tests (hash vectors, chain, checkpoint states, bound,
   read-only, no policy words, traversal-safe ids) and route tests (405/401/400/404/200, no
@@ -1098,12 +1111,117 @@ read, MCP catalog writes and secret read/health into `console/durable` behind co
   core/server lease/discovery path and is never logged, stored in DB or passed in argv; nothing
   writes the journal/checkpoint; `unknown` stays unknown.
 - **Still not implemented:** the main file/blob store remains in `console/launcher` (Phase 2
-  remainder); no journal UI (API only); no schema-v7 outbox or reconciler (Phase 4; durable-first
-  is the target rule, a crash between DB and a derived file can still leave it missing/stale
-  until the next explicit boundary, and nothing auto-adopts/repairs/retries/resumes); the
+  remainder); no journal UI (API only); the wave-4 first slice below covers only derived MCP
+  catalog projections — the rest of Phase 4 (outbox rows for other cross-store writes, outbox
+  pruning/retention, a person UI and a background/automatic reconciler) remains debt, and a crash between DB and a
+  derived non-catalog file can still leave it missing/stale until the next explicit boundary
+  (nothing auto-adopts/repairs/retries/resumes); the
   Postgres seam and target repository/runtime/durable ports for the remaining file/store operations
   remain Phase 3; `session.db`/`usage.db` remain ADR 0032 Phase 2; K8s toolhost
   lifecycle/skill delivery stay parked.
+
+### Wave 4 — Phase 4 first vertical slice: schema v7 outbox and MCP-catalog reconciler
+
+**2026-12-27.** [ADR 0037](adr/0037-durable-and-sqlite-layers.md), [mcp.md](mcp.md#derived-mcp-catalogs-outbox-and-reconciler-adr-0037-phase-4-first-slice),
+[operations](operations.md#console-state-store-sqlite-wal), [verification](verification.md). This is
+the **first vertical slice of Phase 4**, not the whole phase: only derived MCP catalog projections
+are outbox-backed; other cross-store writes, outbox pruning, a UI and a background/automatic
+reconciler remain debt.
+
+- **Schema v7 + same-transaction enqueue.** A new `outbox` table (`id`, `created_at`, `fact_kind`,
+  `fact_id`, `action`, `target`, `attempts`, `status` ∈ `pending`/`done`/`failed`, bounded
+  `last_error`, fixed `detail_json`) with `outbox_status_id(status, id)`; migration v6→v7 only
+  creates the table/index and preserves rows/triggers; a fresh DB ends at v7; v1–v6 migrate; an
+  older console refuses v7. One `refresh_mcp_catalogs` row (`target="mcp/catalogs"`) is enqueued
+  in the **same SQLite transaction** as each of six facts: `upsert_mcp_server`, `delete_mcp_server`
+  (only when a row was actually deleted), `set_mcp_server_allowlist`, `activate_tool`, `revoke_tool`
+  and `save_toolhost`. Upserts, allowlist re-sets and toolhost saves enqueue **conservatively**
+  even when the stored values are unchanged (materialization is idempotent, and deleted-catalog
+  repair relies on the row); a missing delete or a rolled-back DB transaction enqueues nothing; a
+  failed outbox insert rolls the fact back. Server-level compensation around a failed request can
+  leave a pending refresh row from an intermediate write when the net stored state is unchanged
+  (harmless and idempotent). `refresh_mcp_catalogs` with target `mcp/catalogs` is the only action
+  the console currently produces; arbitrary/unknown action rows exist only as manually seeded DB
+  rows/tests. `detail_json` is `{"reason":"<mutation>"}`; rows never carry secrets, credentials,
+  values, argv, host paths or user content beyond the fact id in its own column.
+- **Outbox facts and explicit boundary.** `pending` = enqueued, not yet attempted; `done`; `failed`
+  (last attempt failed); `open` = pending+failed. Every done/failed mark increments `attempts`;
+  `done` clears `last_error`; `failed` stores bounded factual text (≤1000 **code units**; may name
+  the failed catalog path, never a secret/credential/value/argv). Rows are **never deleted/pruned**
+  in this slice (no outbox retention yet). `refresh_mcp_registry` materializes the global and
+  per-session catalogs when the effective signature changed **or** an open `refresh_mcp_catalogs`
+  row exists, so an enqueued change always forces an actual idempotent write (and repairs a
+  deleted/stale catalog with an unchanged signature). Only after a successful materialization does
+  `state.mcp_signature` advance and do open action rows become done; a failed write warns and marks
+  open action rows failed with the factual error. The global and per-session catalog writes are
+  both attempted and their errors joined, so a partial failure can leave one new catalog file:
+  catalogs are non-authoritative, the signature stays old and the rows stay failed, and the next
+  explicit boundary or person reconcile repairs them (no atomic rollback across catalog files is
+  claimed). A failed open-row count conservatively materializes; DB mark failures warn only. With
+  unchanged signature and zero open rows there is no file I/O and no marking. `state.mcp` still
+  reflects the newly loaded effective control.
+- **API + reconciler (person-token only).** `GET,HEAD /api/outbox` returns facts newest-first:
+  `status` default `open` (`open|pending|failed|done|all`), `limit` default 50/max 200 (400
+  invalid), body `{summary:{pending,failed,done}, status, limit, rows:[{id,created_at,fact_kind,
+  fact_id,action,target,attempts,status,last_error,detail}]}`; `summary` always covers every status
+  and `detail` is parsed tolerantly (`{}` on empty/malformed). `POST /api/outbox/reconcile` is
+  strictly person-triggered: bounded open batch (`limit` default 20/max 100, 400 invalid) oldest
+  first (`id ASC`), grouped by **action** (the handler key; `target`/`fact_kind` are not part of it
+  today); `refresh_mcp_catalogs` materializes the catalogs once per batch; rows are marked
+  done/failed; unknown actions fail with the factual `no reconciler handler for outbox action
+  "<action>"` and remain failed for later passes; response is `200` facts `{processed, done, failed,
+  summary, results:[...]}` even when rows failed. Only **outbox-table** read/mark (and
+  summary/list) errors are `500` — an effective-control/registry load failure, catalog write
+  failure or unknown action is recorded as a failed fact with `200`. It is idempotent for the
+  produced action (a clean second pass returns `processed:0`); there is no head-of-line guarantee
+  for manually seeded unknown action rows. No audit row (25 actions unchanged), no model
+  route/prompt, no secrets; the reconciler changes no DB facts (MCP rows, allowlists, tools,
+  grants, toolhost rows, secrets, sessions), enablement, policy or launches and retries no
+  task/tool/LLM/session call. Both routes use exact-path routing, `Allow`, auth-before-404/405 and
+  the existing bearer token. There is no background loop, automatic reconciler or UI panel: startup
+  runs the existing explicit-boundary refresh, which materializes the catalogs and may resolve open
+  refresh rows (a failed write marks them failed; a later startup with the blocker gone marks them
+  done — the restart test pins attempts 1→2), afterwards prints a warning only when pending+failed
+  > 0, and never calls `POST /api/outbox/reconcile`. A fresh home records one `toolhost` row at
+  startup (`save_toolhost`), which startup refresh marks done — the baseline is one `done` row.
+- **Freehand.** Outbox/reconciler is host-owned storage maintenance only: `pending`/`failed`/`done`,
+  `attempts` and bounded `last_error` are facts; no advice, ranking, auto-resolution or retry
+  classification; the startup warning is factual. No outbox row or `last_error` is exposed through
+  a model route, prompt, tool, capability or catalog; the outbox API is person-token only and adds
+  no new mount. Locally the agent gets `<home>` read-only at `/state`; `console.db` is `0600` on
+  that bind, so its readability follows the existing uid/permissions and mount boundary (ADR 0032),
+  not an outbox-specific gate. `last_error` is bounded factual text (≤1000 code units) with no
+  secret/credential/value/argv, may name the failed catalog path, and is visible only to the
+  person-token API/console log. The reconciler writes only the derived MCP catalogs (never
+  authority; the gateway lease/policy stays authoritative), never changes facts/grants/
+  enablement/policy/sessions/toolhost state/launches, never reads the journal/checkpoint, and
+  never auto-adopts/repairs/resumes/retries a task, tool call, LLM request or session. Startup may
+  run the existing explicit-boundary catalog refresh and resolve open refresh rows; there is no
+  background loop or automatic reconciler.
+- **Verification.** MoonBit **831** (console **542** = src 98, server **95**, core 66, launcher
+  156, session 41, db **57**, repo **2**, durable 27; wasm 116 / js 111 / native 604); shell
+  checks **1931** unchanged; layer gate 7 `ok` lines / **95** production files / 8 manifests
+  (new `console/db/outbox.mbt`, `console/repo/outbox.mbt`, `console/server/outbox.mbt`); 37 ADRs;
+  25 audit actions; 20 interfaces; 43 golden cases. Wave-4 tests: db +9 (`outbox_wbtest.mbt`:
+  fresh v7, v6→v7 migration, six enqueue sites, rollback both ways, filters/counts/mark/limits),
+  repo +2 (`outbox_wbtest.mbt`: constants/mapping/filtering/counts and mark-by-id), server +7
+  (`outbox_wbtest.mbt`: routes/Allow/auth, GET validation/facts, explicit boundary + deleted-
+  catalog repair, failed-write fact then reconcile repair, bounded/idempotent/reconcile-unchanged-
+  facts, detail parsing and unknown-action message, and a restart test showing the startup
+  explicit boundary resolves a failed refresh row once the blocker is gone). `console/repo` now
+  has its own tests; the old "repo has no tests of its own" claim no longer holds.
+- **Still pending, stated honestly:** the rest of Phase 4 — outbox rows for the other cross-store
+  writes (file seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills
+  staging/index, tool artifact/candidate/active directories), outbox pruning/retention, a person
+  UI for outbox/reconciler, and a background/automatic reconciler (none today; startup/explicit
+  boundaries may materialize idempotent catalogs). Pre-existing cross-store rollback gaps outside
+  the catalog projection (e.g. tool revoke removes the active directory before the DB revoke;
+  toolhost start/stop acts before persisting the row) remain and are not covered by the outbox.
+  The main file/blob store still lives in `console/launcher` (Phase 2 remainder); target
+  repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
+  (Phase 3); a journal/checkpoint UI (API only); `session.db`/`usage.db` (ADR 0032 Phase 2) and
+  Postgres (ADR 0032 Phase 3); K8s toolhost lifecycle/skill delivery (parked). Only MCP catalog
+  projections are outbox-backed; nothing else claims durable-first/outbox coverage yet.
 
 ## v0.21.2 — MCP tool discovery
 

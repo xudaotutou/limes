@@ -528,6 +528,9 @@ pub fn get_tool_build(
 ///     must be present/non-empty; for `scope="shared"` `session_id` is cleared to NULL.
 ///
 /// The caller appends the `tool_granted`/`tool_activated` control events afterwards.
+/// The same transaction enqueues one `refresh_mcp_catalogs` outbox row
+/// (`fact_kind="tool"`, `fact_id=id`, `created_at=ts`); a failed outbox insert rolls the
+/// activation and grant back.
 pub fn activate_tool(
   home : String,
   id : String,
@@ -625,6 +628,14 @@ pub fn activate_tool(
         Err(error) => return Err(prefix + error)
         Ok(_) => ()
       }
+      match
+        enqueue_outbox_conn(
+          conn, ts, outbox_fact_kind_tool, id, outbox_action_refresh_mcp_catalogs,
+          outbox_target_mcp_catalogs, "activate_tool",
+        ) {
+        Err(error) => return Err(prefix + error)
+        Ok(_) => ()
+      }
       Ok(())
     })
   })
@@ -673,7 +684,9 @@ pub fn reject_tool(
 ///|
 /// Revoke an active tool (`active` → `revoked`): sets the tool's `revoked_at=ts` and the
 /// tool's live grant's `revoked_at=ts` in one transaction (removing the active artifact
-/// directory is the caller's job). Any other state is an error.
+/// directory is the caller's job). Any other state is an error. The same transaction
+/// enqueues one `refresh_mcp_catalogs` outbox row (`fact_kind="tool"`, `fact_id=id`,
+/// `created_at=ts`); a failed outbox insert rolls the revocation back.
 pub fn revoke_tool(
   home : String,
   id : String,
@@ -711,6 +724,14 @@ pub fn revoke_tool(
           conn,
           "UPDATE capability_grants SET revoked_at = ? WHERE tool_id = ? AND revoked_at IS NULL",
           [Bind::Int(ts), Bind::Text(id)],
+        ) {
+        Err(error) => return Err(prefix + error)
+        Ok(_) => ()
+      }
+      match
+        enqueue_outbox_conn(
+          conn, ts, outbox_fact_kind_tool, id, outbox_action_refresh_mcp_catalogs,
+          outbox_target_mcp_catalogs, "revoke_tool",
         ) {
         Err(error) => return Err(prefix + error)
         Ok(_) => ()

@@ -12,6 +12,8 @@
 ///
 /// All public entry points are home-based like `tools.mbt`: they open (and if needed
 /// create/migrate) `<home>/console.db`, run the read or transaction, and close it.
+/// MCP server writes/deletes/allowlists and the toolhost singleton enqueue a
+/// `refresh_mcp_catalogs` outbox row in the same transaction as the fact (see `outbox.mbt`).
 
 ///|
 let provider_columns_sql : String = "name, base_url, style, api_tags_json, anthropic_version, credential_ref, is_default, enabled, created_at, updated_at"
@@ -758,6 +760,9 @@ pub fn get_mcp_server(
 /// Insert or update one MCP server and return the stored row. Existing rows keep their
 /// `created_at`. `credential_ref` must name an existing secret row or be `None` (foreign
 /// key); the allowlist rows are managed separately with `set_mcp_server_allowlist`.
+///
+/// The write and its `refresh_mcp_catalogs` outbox row share one transaction, so a failed
+/// outbox insert rolls the server write back (and a failed write enqueues nothing).
 pub fn upsert_mcp_server(
   home : String,
   row : McpServerRow,
@@ -767,55 +772,75 @@ pub fn upsert_mcp_server(
     return Err(prefix + "MCP server name must not be empty")
   }
   with_control_db(home, prefix, conn => {
-    let existing = match get_mcp_server_conn(conn, row.name) {
-      Err(error) => return Err(prefix + error)
-      Ok(value) => value
-    }
-    let created_at = match existing {
-      Some(old) => old.created_at
-      None => row.created_at
-    }
-    let stored : McpServerRow = { ..row, created_at, }
-    match existing {
-      None =>
+    match
+      in_transaction(conn, prefix, () => {
+        let existing = match get_mcp_server_conn(conn, row.name) {
+          Err(error) => return Err(prefix + error)
+          Ok(value) => value
+        }
+        let created_at = match existing {
+          Some(old) => old.created_at
+          None => row.created_at
+        }
+        let stored : McpServerRow = { ..row, created_at, }
+        match existing {
+          None =>
+            match
+              run_write(
+                conn,
+                "INSERT INTO mcp_servers(name, url, auth_header, credential_ref, tools_json, artifact_json, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                  Bind::Text(stored.name),
+                  Bind::Text(stored.url),
+                  Bind::Text(stored.auth_header),
+                  bind_opt(stored.credential_ref),
+                  Bind::Text(stored.tools_json),
+                  bind_opt(stored.artifact_json),
+                  Bind::Int(if stored.enabled { 1L } else { 0L }),
+                  Bind::Int(stored.created_at),
+                  Bind::Int(stored.updated_at),
+                ],
+              ) {
+              Err(error) => return Err(prefix + error)
+              Ok(_) => ()
+            }
+          Some(_) =>
+            match
+              run_write(
+                conn,
+                "UPDATE mcp_servers SET url = ?, auth_header = ?, credential_ref = ?, tools_json = ?, artifact_json = ?, enabled = ?, updated_at = ? WHERE name = ?",
+                [
+                  Bind::Text(stored.url),
+                  Bind::Text(stored.auth_header),
+                  bind_opt(stored.credential_ref),
+                  Bind::Text(stored.tools_json),
+                  bind_opt(stored.artifact_json),
+                  Bind::Int(if stored.enabled { 1L } else { 0L }),
+                  Bind::Int(stored.updated_at),
+                  Bind::Text(stored.name),
+                ],
+              ) {
+              Err(error) => return Err(prefix + error)
+              Ok(_) => ()
+            }
+        }
         match
-          run_write(
+          enqueue_outbox_conn(
             conn,
-            "INSERT INTO mcp_servers(name, url, auth_header, credential_ref, tools_json, artifact_json, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [
-              Bind::Text(stored.name),
-              Bind::Text(stored.url),
-              Bind::Text(stored.auth_header),
-              bind_opt(stored.credential_ref),
-              Bind::Text(stored.tools_json),
-              bind_opt(stored.artifact_json),
-              Bind::Int(if stored.enabled { 1L } else { 0L }),
-              Bind::Int(stored.created_at),
-              Bind::Int(stored.updated_at),
-            ],
+            stored.updated_at,
+            outbox_fact_kind_mcp_server,
+            stored.name,
+            outbox_action_refresh_mcp_catalogs,
+            outbox_target_mcp_catalogs,
+            "upsert_mcp_server",
           ) {
           Err(error) => return Err(prefix + error)
           Ok(_) => ()
         }
-      Some(_) =>
-        match
-          run_write(
-            conn,
-            "UPDATE mcp_servers SET url = ?, auth_header = ?, credential_ref = ?, tools_json = ?, artifact_json = ?, enabled = ?, updated_at = ? WHERE name = ?",
-            [
-              Bind::Text(stored.url),
-              Bind::Text(stored.auth_header),
-              bind_opt(stored.credential_ref),
-              Bind::Text(stored.tools_json),
-              bind_opt(stored.artifact_json),
-              Bind::Int(if stored.enabled { 1L } else { 0L }),
-              Bind::Int(stored.updated_at),
-              Bind::Text(stored.name),
-            ],
-          ) {
-          Err(error) => return Err(prefix + error)
-          Ok(_) => ()
-        }
+        Ok(())
+      }) {
+      Err(error) => return Err(error)
+      Ok(_) => ()
     }
     match get_mcp_server_conn(conn, row.name) {
       Ok(Some(saved)) => Ok(saved)
@@ -827,24 +852,50 @@ pub fn upsert_mcp_server(
 
 ///|
 /// Delete an MCP server. Its `mcp_server_sessions` allowlist rows are removed by the
-/// cascade. Returns `false` when it was already missing.
+/// cascade. Returns `false` when it was already missing (and enqueues nothing). A real
+/// delete and its `refresh_mcp_catalogs` outbox row share one transaction.
 pub fn delete_mcp_server(home : String, name : String) -> Result[Bool, String] {
   let prefix = "could not delete MCP server: "
   with_control_db(home, prefix, conn => {
-    let existing = match get_mcp_server_conn(conn, name) {
-      Err(error) => return Err(prefix + error)
-      Ok(value) => value
-    }
-    match existing {
-      None => Ok(false)
-      Some(_) =>
-        match
-          run_write(conn, "DELETE FROM mcp_servers WHERE name = ?", [
-            Bind::Text(name),
-          ]) {
-          Err(error) => Err(prefix + error)
-          Ok(_) => Ok(true)
+    // The existence check and the delete+enqueue run in the same transaction, so a
+    // concurrent delete cannot enqueue a row for a fact this call did not remove.
+    let mut deleted = false
+    match
+      in_transaction(conn, prefix, () => {
+        let existing = match get_mcp_server_conn(conn, name) {
+          Err(error) => return Err(prefix + error)
+          Ok(value) => value
         }
+        match existing {
+          None => Ok(())
+          Some(_) => {
+            match
+              run_write(conn, "DELETE FROM mcp_servers WHERE name = ?", [
+                Bind::Text(name),
+              ]) {
+              Err(error) => return Err(prefix + error)
+              Ok(_) => ()
+            }
+            match
+              enqueue_outbox_conn(
+                conn,
+                outbox_now_seconds(),
+                outbox_fact_kind_mcp_server,
+                name,
+                outbox_action_refresh_mcp_catalogs,
+                outbox_target_mcp_catalogs,
+                "delete_mcp_server",
+              ) {
+              Err(error) => return Err(prefix + error)
+              Ok(_) => ()
+            }
+            deleted = true
+            Ok(())
+          }
+        }
+      }) {
+      Err(error) => Err(error)
+      Ok(_) => Ok(deleted)
     }
   })
 }
@@ -902,7 +953,8 @@ pub fn list_mcp_server_sessions(
 /// Replace one server's allowlist in one transaction. `None` or an empty array clears every
 /// row (all sessions become allowed again); otherwise the server's old rows are deleted and
 /// the unique, non-empty session ids are inserted (duplicates collapse to one row, sorted
-/// for a stable order). The server must exist (foreign key).
+/// for a stable order). The server must exist (foreign key). The same transaction enqueues
+/// one `refresh_mcp_catalogs` outbox row (`fact_kind="mcp_server"`, `fact_id=server`).
 pub fn set_mcp_server_allowlist(
   home : String,
   server : String,
@@ -910,15 +962,6 @@ pub fn set_mcp_server_allowlist(
 ) -> Result[Unit, String] {
   let prefix = "could not save the MCP server allowlist: "
   with_control_db(home, prefix, conn => {
-    let existing = match get_mcp_server_conn(conn, server) {
-      Err(error) => return Err(prefix + error)
-      Ok(value) => value
-    }
-    match existing {
-      None =>
-        return Err(prefix + "MCP server \"" + server + "\" does not exist")
-      Some(_) => ()
-    }
     let unique : Array[String] = []
     match sessions {
       None => ()
@@ -941,6 +984,17 @@ pub fn set_mcp_server_allowlist(
     }
     unique.sort_by(fn(left, right) { left.compare(right) })
     in_transaction(conn, prefix, () => {
+      // Check existence inside the transaction so the allowlist replace + outbox enqueue
+      // commit or roll back as one unit.
+      let existing = match get_mcp_server_conn(conn, server) {
+        Err(error) => return Err(prefix + error)
+        Ok(value) => value
+      }
+      match existing {
+        None =>
+          return Err(prefix + "MCP server \"" + server + "\" does not exist")
+        Some(_) => ()
+      }
       match
         run_write(conn, "DELETE FROM mcp_server_sessions WHERE server = ?", [
           Bind::Text(server),
@@ -958,6 +1012,19 @@ pub fn set_mcp_server_allowlist(
           Err(error) => return Err(prefix + error)
           Ok(_) => ()
         }
+      }
+      match
+        enqueue_outbox_conn(
+          conn,
+          outbox_now_seconds(),
+          outbox_fact_kind_mcp_server,
+          server,
+          outbox_action_refresh_mcp_catalogs,
+          outbox_target_mcp_catalogs,
+          "set_mcp_server_allowlist",
+        ) {
+        Err(error) => return Err(prefix + error)
+        Ok(_) => ()
       }
       Ok(())
     })
@@ -1384,7 +1451,9 @@ pub fn get_toolhost(home : String) -> Result[ToolhostRow?, String] {
 
 ///|
 /// Insert or replace the singleton toolhost row (`id = 1`) and return the stored row.
-/// `mode` must be `"managed"` or `"external"` (schema CHECK).
+/// `mode` must be `"managed"` or `"external"` (schema CHECK). The write and its
+/// `refresh_mcp_catalogs` outbox row (`fact_kind="toolhost"`, `fact_id="singleton"`) share
+/// one transaction.
 pub fn save_toolhost(
   home : String,
   row : ToolhostRow,
@@ -1400,25 +1469,45 @@ pub fn save_toolhost(
   }
   with_control_db(home, prefix, conn => {
     match
-      run_write(
-        conn,
-        "INSERT OR REPLACE INTO toolhost(id, mode, url, image, status, detail, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?)",
-        [
-          Bind::Text(row.mode),
-          Bind::Text(row.url),
-          Bind::Text(row.image),
-          Bind::Text(row.status),
-          Bind::Text(row.detail),
-          Bind::Int(row.updated_at),
-        ],
-      ) {
-      Err(error) => Err(prefix + error)
-      Ok(_) =>
-        match query_toolhost_conn(conn) {
-          Ok(Some(saved)) => Ok(saved)
-          Ok(None) => Err(prefix + "the toolhost row disappeared")
-          Err(error) => Err(prefix + error)
+      in_transaction(conn, prefix, () => {
+        match
+          run_write(
+            conn,
+            "INSERT OR REPLACE INTO toolhost(id, mode, url, image, status, detail, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?)",
+            [
+              Bind::Text(row.mode),
+              Bind::Text(row.url),
+              Bind::Text(row.image),
+              Bind::Text(row.status),
+              Bind::Text(row.detail),
+              Bind::Int(row.updated_at),
+            ],
+          ) {
+          Err(error) => return Err(prefix + error)
+          Ok(_) => ()
         }
+        match
+          enqueue_outbox_conn(
+            conn,
+            row.updated_at,
+            outbox_fact_kind_toolhost,
+            "singleton",
+            outbox_action_refresh_mcp_catalogs,
+            outbox_target_mcp_catalogs,
+            "save_toolhost",
+          ) {
+          Err(error) => return Err(prefix + error)
+          Ok(_) => ()
+        }
+        Ok(())
+      }) {
+      Err(error) => return Err(error)
+      Ok(_) => ()
+    }
+    match query_toolhost_conn(conn) {
+      Ok(Some(saved)) => Ok(saved)
+      Ok(None) => Err(prefix + "the toolhost row disappeared")
+      Err(error) => Err(prefix + error)
     }
   })
 }

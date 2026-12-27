@@ -689,3 +689,15 @@ tests.
 
 [ADR 0036](0036-console-audit-detail.md) adds `console_audit.detail` (schema **v6**): a v5 DB
 migrates on open in one transaction; fresh DBs end at v6; older consoles refuse a v6 DB.
+
+## Update 2026-12-27 — schema v7 (outbox)
+
+[ADR 0037](0037-durable-and-sqlite-layers.md) wave 4 adds the transactional **outbox** table
+and its `(status, id)` index as **schema v7** (first vertical slice of ADR 0037 Phase 4): a v6
+DB migrates on open in one transaction (table/index only; all existing rows and triggers are
+preserved); fresh DBs end at v7; older consoles refuse a v7 DB. `console/db` enqueues a
+`refresh_mcp_catalogs` row inside the same transaction as the six MCP/tool/toolhost fact
+mutations; `console/repo/outbox.mbt` exposes read/mark/count use cases; `console/server` owns
+`GET,HEAD /api/outbox`, the person-triggered `POST /api/outbox/reconcile`, explicit-boundary
+materialization and a startup report. Other cross-store writes, outbox pruning and automatic
+retry remain pending; the v1–v6 history above is unchanged.

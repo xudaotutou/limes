@@ -1,5 +1,5 @@
 ///|
-/// The console's SQLite control-plane store (`<home>/console.db`, schema v6).
+/// The console's SQLite control-plane store (`<home>/console.db`, schema v7).
 ///
 /// Phase 1 moved the structured control-plane evidence out of loose JSON/JSONL files:
 /// launch records (including stop-marked copies), the console audit trail, and the host
@@ -9,7 +9,8 @@
 /// P1b (schema v3) adds the Git source columns (`sources.url/ref/commit`), the `repo`
 /// file-session mode, and `projects` (persistent repository/instructions records). Schema v4
 /// adds tool sedimentation; v5 adds the ADR 0035 person registries; v6 adds
-/// `console_audit.detail`, the JSON object identifying what a registry action targeted.
+/// `console_audit.detail`, the JSON object identifying what a registry action targeted;
+/// v7 adds the ADR 0037 Phase 4 transactional `outbox` for derived MCP catalog projections.
 /// Artifact snapshot bytes, repo seeds, session records, the gateway usage ledger,
 /// config/keys and MCP files stay files. See ADR 0032 and the P1a/P1b contracts.
 ///
@@ -131,9 +132,9 @@ fn open_raw(path : String) -> Result[@sqlite3.Connection, String] {
 ///|
 /// Open (creating if needed) the control-plane database at `<home>/console.db`: create
 /// `<home>` recursively, verify WAL is actually active, migrate the schema to the current
-/// version (v6; a fresh DB runs v1→v2→v3→v4→v5→v6, and an older DB runs only the remaining
-/// steps), and run the one-time legacy import. Any failure closes the handle and returns a
-/// clear error.
+/// version (v7; a fresh DB runs v1→v2→v3→v4→v5→v6→v7, and an older DB runs only the
+/// remaining steps), and run the one-time legacy import. Any failure closes the handle and
+/// returns a clear error.
 pub fn open_control_db(home : String) -> Result[ControlDb, String] {
   match ensure_dir_all(home) {
     Err(error) => return Err("could not create " + home + ": " + error)

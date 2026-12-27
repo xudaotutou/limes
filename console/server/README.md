@@ -15,7 +15,17 @@ and the durable secret read port (`install_durable_secret_read_port()`, mapping
 `@durable.secret_read_sync`/`secret_health` onto core's `SecretReadPort`) — `console/durable` imports no
 core, so the server does the mapping; `mcp_registry.mbt` loads provider/MCP/active-tool
 records over `console/repo` and maps them to core records, and `durable_facts.mbt` exposes the
-read-only `console/durable` facts as `GET /api/sessions/{id}/journal`. Retention handlers use
+read-only `console/durable` facts as `GET /api/sessions/{id}/journal`. `outbox.mbt` exposes the
+ADR 0037 Phase 4 derived-projection outbox facts (`GET,HEAD /api/outbox`) and the strictly
+person-triggered reconciler (`POST /api/outbox/reconcile`); `mcp_registry.mbt` materializes the
+derived catalogs at explicit boundaries when the effective control signature changed **or** an
+open `refresh_mcp_catalogs` outbox row exists (the signature advances only after a successful
+materialization; the global and per-session writes are both attempted and joined, so a partial
+failure may leave one new file and the rows stay failed, repaired at the next boundary), marks the
+open action rows done/failed through `console/repo` (DB mark failures warn only), and
+`initialize_registries` runs the startup explicit-boundary refresh (which can materialize the
+catalogs and resolve open refresh rows) before warning when pending+failed rows remain. There is no
+background loop or automatic reconciler, and it never calls `POST /api/outbox/reconcile`. Retention handlers use
 `@durable` (`candidates`/`prune`/`log_report`/`cutoff_for`/`EPHEMERAL_DIR`/`now_seconds`) and
 `enforce_spend_quota` composes `@durable.read_usage_ledger` with `@core.sum_spend_text`; the MCP registry,
 discovery and registry handlers keep calling core methods/`secret_*`, which route through the installed
@@ -24,8 +34,10 @@ ports. Its DB writes are P1b project CRUD:
 (audited through `console/core`), Phase 1 tool sedimentation: tool/build/grant/control-event
 rows for `/mcp` and `/api/tool-proposals` through `console/repo`, ADR 0035 person registry
 rows through `console/repo` for `/api/providers`, `/api/mcp-servers`, `/api/secrets`,
-`/api/skills`, `/api/toolhost` (`registries.mbt`), and the schema-v6 audit read API
-`GET,HEAD /api/audit` (`audit.mbt`), with artifact files written by
+`/api/skills`, `/api/toolhost` (`registries.mbt`), the schema-v6 audit read API
+`GET,HEAD /api/audit` (`audit.mbt`), and the outbox read/reconcile routes (`outbox.mbt`;
+outbox enqueue stays in `console/db` inside the fact's transaction and transitions go through
+`console/repo`), with artifact files written by
 `console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`, the
 retention sweep and derived MCP catalogs by `console/durable/{retention,mcp_catalog}.mbt`, and the managed
 toolhost container by `console/launcher/toolhost.mbt` (the server writes no
@@ -96,7 +108,8 @@ app registers one app-level middleware that:
    (`/api/uploads`, `/api/uploads/{id}`, `/api/uploads/{id}/content`, `sessions/{id}/sources*`,
    `sessions/{id}/human-files`, `sessions/{id}/workspace*`, `sessions/{id}/diff`,
    `sessions/{id}/artifacts*`, `sessions/{id}/export/patch`, `sessions/{id}/push`),
-   `/api/projects`, `/api/projects/{id}`, `/api/host`, `/api/retention`, `/api/retention/prune`;
+   `/api/projects`, `/api/projects/{id}`, `/api/host`, `/api/retention`, `/api/retention/prune`,
+   `/api/outbox` (`GET,HEAD`), `/api/outbox/reconcile` (`POST`);
    everything else is the static catch-all `/{*path}` (GET/HEAD only);
 2. authenticates `/api/*` **before** method matching and before 404, using
    `@core.authenticate_request` on the raw path (`/api/health` and every path outside `/api/`
@@ -135,6 +148,8 @@ table.
 | POST | `/api/sessions/{id}/human-files` | `{upload_id}` → attach to a running session (`201 {file}`); 400 bad body/upload/path or files off, 404 scope, 409 not running or name/count conflict, 413 over-limit, 501 K8s human channel unreachable; audits `human_file` (ok true/false after the attempt; not audited for malformed body/files-off/scope/K8s-claim refusals) |
 | POST | `/api/sessions/{id}/stop` | socket launcher: Engine API `kill?signal=SIGUSR1` to the agent container (200, 409 when it is not running or the record is missing); legacy local: `@session.Session::request_stop` (`host.pid`); 501 for k8s; audited as `ACTION_STOP` |
 | GET, HEAD | `/api/audit` | schema-v6 audit read API (ADR 0036): newest-first `{"events":[{seq,ts,user,action,session,ok,detail:{...}}],"next_before":N\|null}`; `limit` default 100/max 500 (400 invalid), exclusive `before=SEQ` cursor; detail is the recorded target JSON object (`{}` for legacy/session rows); never a secret value |
+| GET, HEAD | `/api/outbox` | ADR 0037 Phase 4 derived-projection outbox facts (first slice): newest-first `{"summary":{pending,failed,done},"status":"...","limit":N,"rows":[{id,created_at,fact_kind,fact_id,action,target,attempts,status,last_error,detail:{...}}]}`; `status` default `open`, allowed `open`/`pending`/`failed`/`done`/`all` (400 invalid); `limit` default 50/max 200 (400 invalid); `summary` always covers every status; `detail` is parsed tolerantly (empty/malformed → `{}`); reads only, records no audit row, no model route; exact path, `Allow: GET,HEAD` |
+| POST | `/api/outbox/reconcile` | strictly person-triggered reconciler (ADR 0037 Phase 4 first slice): lists open rows oldest-first, groups by action (the handler key; `target`/`fact_kind` are not part of it), materializes the derived MCP catalogs once per batch for `refresh_mcp_catalogs`, marks those rows done/failed (unknown actions fail with the factual `no reconciler handler for outbox action "<action>"` and remain failed for later passes; no head-of-line guarantee for manually seeded unknown rows); `limit` default 20/max 100 (400 invalid); returns 200 facts `{"processed":N,"done":N,"failed":N,"summary":{...},"results":[{id,action,fact_kind,fact_id,status,last_error}]}` even when rows failed; only **outbox-table** read/mark/summary errors are 500, while an effective-control/registry load failure, catalog write failure or unknown action is a failed fact with 200; idempotent for the produced action (a clean second pass returns `processed:0`); no request body required and any body ignored; changes no DB facts, records no audit row, adds no model route/prompt, retries no task/tool/LLM/session call; `Allow: POST` |
 | GET, HEAD | `/api/tool-proposals` | Phase 1 tool sedimentation: all DB tools newest first `{"tools":[view...]}` |
 | GET, HEAD | `/api/tool-proposals/{id}` | one DB tool `{"tool":view}`; unknown id 404 |
 | POST | `/api/tool-proposals/{id}/grant` | body `{scope?:"session"\|"shared"}` (empty/`{}` = session); pending only; 200 `{"tool":view}`; 400 bad body/scope, 404 unknown, 409 not pending, 500 store/materialize failure (rollback to pending, no active dir); appends `tool_granted`/`tool_activated` control events |
@@ -244,6 +259,18 @@ rejected before the body).
   read/health 2). The composition's installed audit/catalog/secret ports and the `@durable`
   retention and spend-quota composition are exercised by the existing audit, catalog, registry,
   retention and quota tests; the server still writes no files.
+- `outbox_wbtest.mbt` (ADR 0037 Phase 4 first slice): exact route matching with `Allow:
+  GET,HEAD` for `/api/outbox` and `Allow: POST` for `/api/outbox/reconcile`, auth 401 before
+  404/405, `GET` default `open`/filters/limits/400s and the all-status summary, tolerant `detail`
+  parsing, an enqueued row forcing an explicit-boundary catalog write (including repairing a
+  deleted/stale catalog with an unchanged signature), a forced materialization failure marking
+  rows failed and a later reconcile repairing them, bounded/idempotent reconcile batches, the
+  unknown-action error text, and unchanged DB facts (MCP rows, allowlists, tools, toolhost,
+  audit) with no audit row; a **restart test** (`a startup explicit boundary resolves failed
+  catalog rows once the blocker is gone`) runs a failed startup with a blocking `<home>/mcp`
+  file, removes the blocker, starts a new process and asserts the startup explicit boundary
+  resolves the row (catalog exists, row done, `attempts` 1→2) without calling reconcile. Server
+  package total is **95** (was 88; +7 outbox tests, including the restart test).
 - `api_wbtest.mbt`: sessions list/detail/events/messages/stop with a fixture home; one
   token seeing every session and launch-only record (owner fields exposed, ownerless CLI
   sessions included, malformed ids 400, missing ids 404); create/quota/delete/message/audit
@@ -296,6 +323,34 @@ group.
   `kill?signal=SIGUSR1` request is unit-tested with a fake exchange, and legacy local
   SIGUSR1 delivery is the session package's contract. The server tests cover the 200/409/501
   handler wiring and the audit rows.
+- **Outbox/reconciler first slice only.** The outbox and reconciler cover derived MCP catalog
+  projections: `refresh_mcp_catalogs` rows enqueued in the DB transaction for MCP server,
+  allowlist, active-tool and toolhost mutations (upserts/allowlist re-sets/toolhost saves enqueue
+  conservatively even when values are unchanged; missing deletes/rolled-back transactions enqueue
+  nothing; a failed request can leave a pending row from an intermediate write, resolved at the
+  next boundary). Other cross-store writes (file seeds/uploads/workspaces/snapshot blobs, human
+  files, Git seeds, skills staging/index, tool artifact/candidate/active directories) still use
+  explicit-boundary materialization plus rollback-on-known-error without outbox rows; pre-existing
+  cross-store rollback gaps outside the catalog projection (e.g. tool revoke removes the active
+  directory before the DB revoke; toolhost start/stop acts before persisting the row) remain and
+  are not covered by the outbox. There is no outbox pruning/retention, no UI panel for
+  outbox/reconciler (API, startup explicit boundary + warning only), and no background loop or automatic reconciler:
+  the reconciler runs only on `POST /api/outbox/reconcile`; startup is an existing explicit
+  boundary that materializes the catalogs and may resolve open refresh rows, then reports
+  remaining unresolved rows as a warning. Unknown actions cannot currently be produced by this
+  console (DB tests cover arbitrary rows; this package's tests cover the message); an unknown
+  action is marked failed and remains failed for later passes, with no head-of-line guarantee for
+  manually seeded rows. The handler key is the action only (`target`/`fact_kind` are not part of
+  it). Outbox row transitions are facts and never change grants/enablement/policy/sessions/
+  toolhost state or retry a task/tool/LLM/session call; `last_error` is bounded factual text
+  (≤1000 code units; may name the failed catalog path, visible only through the person token and
+  the console log) and never holds a secret/credential/value/argv. No outbox row or `last_error`
+  is exposed through a model route, prompt, tool, capability or catalog; the outbox API is
+  person-token only and adds no new mount (locally the agent gets `<home>` read-only at `/state`;
+  `console.db` is `0600` there, so readability follows the existing uid/permissions and mount
+  boundary, ADR 0032). A partial global/session catalog write is possible (both are attempted and
+  errors joined); catalogs are non-authoritative and the signature/rows stay failed until the next
+  explicit boundary or reconcile repairs them.
 - **P1a/P1b/P1-tools scope.** Human files, the `outputs/artifacts.json` manifest, Projects, Git
   sources, patch export and push are not in the 43-case golden harness (they are covered by
   package/UI tests and the container smoke; `project_id` is omitted when absent so existing

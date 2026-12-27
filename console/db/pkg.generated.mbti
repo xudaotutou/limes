@@ -18,6 +18,8 @@ pub fn control_db_path(String) -> String
 
 pub fn count_live_tools(String) -> Result[Int64, String]
 
+pub fn count_open_outbox_action(String, String) -> Result[Int64, String]
+
 pub fn count_pending_tools(String) -> Result[Int64, String]
 
 pub fn current_launch_json(String, String) -> Result[String?, String]
@@ -70,6 +72,10 @@ pub fn list_mcp_server_sessions(String) -> Result[Array[(String, String)], Strin
 
 pub fn list_mcp_servers(String) -> Result[Array[McpServerRow], String]
 
+pub fn list_open_outbox(String, Int32) -> Result[Array[OutboxRow], String]
+
+pub fn list_outbox(String, String, Int32) -> Result[Array[OutboxRow], String]
+
 pub fn list_provider_sessions(String) -> Result[Array[(String, String)], String]
 
 pub fn list_providers(String) -> Result[Array[ProviderRow], String]
@@ -80,7 +86,21 @@ pub fn list_skills(String) -> Result[Array[SkillRow], String]
 
 pub fn list_tools(String) -> Result[Array[ToolRow], String]
 
+pub fn mark_open_outbox_done(String, String) -> Result[Int32, String]
+
+pub fn mark_open_outbox_failed(String, String, String) -> Result[Int32, String]
+
+pub fn mark_outbox_done(String, Array[Int64]) -> Result[Int32, String]
+
+pub fn mark_outbox_failed(String, Array[Int64], String) -> Result[Int32, String]
+
 pub fn open_control_db(String) -> Result[ControlDb, String]
+
+pub let outbox_action_refresh_mcp_catalogs : String
+
+pub fn outbox_counts(String) -> Result[OutboxCounts, String]
+
+pub let outbox_target_mcp_catalogs : String
 
 pub fn reject_tool(String, String, Int64) -> Result[Unit, String]
 
@@ -201,6 +221,25 @@ pub(all) struct McpServerRow {
   enabled : Bool
   created_at : Int64
   updated_at : Int64
+}
+
+pub(all) struct OutboxCounts {
+  pending : Int64
+  failed : Int64
+  done : Int64
+}
+
+pub(all) struct OutboxRow {
+  id : Int64
+  created_at : Int64
+  fact_kind : String
+  fact_id : String
+  action : String
+  target : String
+  attempts : Int64
+  status : String
+  last_error : String
+  detail_json : String
 }
 
 pub(all) struct ProjectRow {

@@ -269,6 +269,8 @@ async fn dispatch(
       }
       let outcome : Result[ApiReply, ApiError] = match route.kind {
         Audit => handle_audit(state, req)
+        Outbox => handle_outbox(state, req)
+        OutboxReconcile => handle_outbox_reconcile(state, req)
         Sessions =>
           if req.meth is @http.Post {
             handle_create(state, req, who)

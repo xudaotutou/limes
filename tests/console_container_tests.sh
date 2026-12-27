@@ -37,7 +37,7 @@
 #   database    the control-plane store: a legacy `launches.jsonl` + `console-audit.jsonl`
 #               seeded before the first start are imported once into `console.db` and renamed
 #               `.imported`; `console.db` is mode 0600, SQLite WAL (`journal_mode=wal`;
-#               `-wal`/`-shm` are transient sidecars), schema v6 (`file_sessions.mode` is
+#               `-wal`/`-shm` are transient sidecars), schema v7 (`file_sessions.mode` is
 #               files|empty|repo; `sources` has Git `url`/`ref`/`commit`; `human_files`,
 #               `artifacts.from` outputs|pinned|declared, `projects` and the ADR 0035
 #               `providers`/`mcp_servers`/`secrets`/`skills`/`toolhost` tables exist); `launches`,
@@ -51,7 +51,7 @@
 #               allow_shell) clones it, the mock agent edits `README.md` and adds `new-file.txt`;
 #               assertions cover the seed (incl. `.git`), `/work` read-only and agent env (no
 #               git token), `GET /sources` git entry (kind/url/commit/title, no download) and
-#               `GET /sources/<id>/content` 400, `user_version=6`/`projects` table/`repo` mode,
+#               `GET /sources/<id>/content` 400, `user_version=7`/`projects` table/`repo` mode,
 #               `GET /diff`, `GET/HEAD .../export/patch` (attachment `limes-<id>.patch`; a
 #               finished no-changes session has an empty host-written diff, so both answer
 #               200 with an empty body — 404 is only before the diff exists, e.g. while
@@ -1430,7 +1430,7 @@ def repo_finished():
     # DB v4: repo mode, git source rows, projects row (the kept one), launch project_id, audit.
     db = db_open_ro()
     try:
-        expect("repo-finished: PRAGMA user_version is 6 (schema v6)", db.execute("PRAGMA user_version").fetchone()[0], 6)
+        expect("repo-finished: PRAGMA user_version is 7 (schema v7)", db.execute("PRAGMA user_version").fetchone()[0], 7)
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         expect_true("repo-finished: schema has a projects table", "projects" in tables, "tables=%r" % (sorted(tables),))
         modes = dict(db.execute("SELECT session, mode FROM file_sessions").fetchall())
@@ -1692,14 +1692,14 @@ def db_base():
     db = db_open_ro()
     try:
         expect("db-base: PRAGMA journal_mode is wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-        expect("db-base: PRAGMA user_version is 6 (schema v6)", db.execute("PRAGMA user_version").fetchone()[0], 6)
+        expect("db-base: PRAGMA user_version is 7 (schema v7)", db.execute("PRAGMA user_version").fetchone()[0], 7)
         expect("db-base: PRAGMA integrity_check is ok", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files, projects, tools, tool_builds, capability_grants, control_events exist",
                     {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files", "projects", "tools", "tool_builds", "capability_grants", "control_events"} <= tables,
                     "tables=%r" % (sorted(tables),))
-        expect_true("db-base: schema v6 registry tables providers, provider_sessions, mcp_servers, mcp_server_sessions, skills, secrets, toolhost exist",
-                    {"providers", "provider_sessions", "mcp_servers", "mcp_server_sessions", "skills", "secrets", "toolhost"} <= tables,
+        expect_true("db-base: schema v7 registry/outbox tables providers, provider_sessions, mcp_servers, mcp_server_sessions, skills, secrets, toolhost, outbox exist",
+                    {"providers", "provider_sessions", "mcp_servers", "mcp_server_sessions", "skills", "secrets", "toolhost", "outbox"} <= tables,
                     "tables=%r" % (sorted(tables),))
         for table in ("providers", "provider_sessions", "mcp_servers", "mcp_server_sessions", "skills", "secrets"):
             expect("db-base: %s is empty before the person configures it" % table,

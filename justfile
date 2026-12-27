@@ -468,7 +468,7 @@ console: moon-console
 # executable. `just moon-check` checks the whole MoonBit workspace instead.
 # type-check the console packages
 console-check:
-    {{MOON}} check --deny-warn --target native console/src console/server console/core console/launcher console/session console/db
+    {{MOON}} check --deny-warn --target native console/src console/server console/core console/launcher console/session console/db console/repo console/durable
 
 # A debug executable for running the service by hand.
 # build a debug console binary
@@ -480,7 +480,7 @@ console-dev:
 # gateway, UI and console); this is the console-only inner loop.
 # run the console package tests
 console-test:
-    {{MOON}} test --target native --deny-warn console/src console/server console/core console/launcher console/session console/db
+    {{MOON}} test --target native --deny-warn console/src console/server console/core console/launcher console/session console/db console/repo console/durable
 
 # The shipping static Linux console binary (alias of moon-console-musl).
 # build the static Linux console binary

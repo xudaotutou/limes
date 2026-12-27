@@ -2,7 +2,7 @@
 //!
 //! The console is the only process that holds MCP credentials. A gateway asks it for a
 //! short-lived lease by server name; the agent only ever receives the catalog and the
-//! session capability token. The registry lives in `console.db` (schema v6): every row
+//! session capability token. The registry lives in `console.db` (schema v7; v6 audit detail): every row
 //! carries its URL, auth header, optional `credential_ref` naming a secret, tools and
 //! optional artifact metadata; a row with no `mcp_server_sessions` allowlist rows is
 //! allowed for every session. The secret value itself lives only in

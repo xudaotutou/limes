@@ -30,7 +30,7 @@
 #
 # State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
-#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v6:
+#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v7:
 #                            launches (append-only launch records; its `owner` field is the
 #                            single person attribution, ownerless CLI sessions show null),
 #                            console_audit (who asked for what), file_facts metadata
@@ -183,7 +183,7 @@
 #   A model can propose a validated Wasm tool from its session work copy through the
 #   `limes_control` MCP server (`tool.propose`, served by this console at POST /mcp; the
 #   gateway adds x-limes-session-id only for that control lease). The console validates the
-#   manifest/digest, stores the proposal in console.db (schema v6; the tool-sedimentation
+#   manifest/digest, stores the proposal in console.db (schema v7; the tool-sedimentation
 #   rows are tools, tool_builds, capability_grants, control_events) and keeps the candidate
 #   under /state/tools/candidates/<tl_id>/; nothing is auto-captured from ordinary commands.
 #
@@ -287,7 +287,7 @@
 #
 # What is deliberately single-replica
 #   The launch record, console audit log, file-facts metadata, human_files, projects and the
-#   ADR 0035 registry rows live in $LIMES_HOME/console.db (SQLite WAL, schema v6) on the
+#   ADR 0035 registry rows and the ADR 0037 outbox live in $LIMES_HOME/console.db (SQLite WAL, schema v7) on the
 #   console's own RWO volume; the secret values live in the console secret store on its own
 #   limes-console-secrets RWO PVC. Two
 #   consoles would each believe they own
@@ -338,7 +338,7 @@ roleRef:
 # No Secret object is defined in this manifest: create limes-console-token before applying it
 # (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
-# The console's own state: console.db (+ transient -wal/-shm), schema v6, for launches (the
+# The console's own state: console.db (+ transient -wal/-shm), schema v7, for launches (the
 # evidence a DELETE needs, and the authority for a session's owner), console audit (who asked
 # for what), file-facts metadata, human_files, projects, the tool-sedimentation rows
 # (tools, tool_builds, capability_grants, control_events) and the ADR 0035 person-managed

@@ -331,8 +331,9 @@ distro's ext4 and **refuses a Windows-drive state dir** before creating anything
 `--state-dir` (or `LIMES_HOME`) may be a WSL path (e.g. `/home/you/.limes` or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. A refused WAL fails
 startup with a clear error; there is no fallback journal mode. `console.db` (+ `-wal`/`-shm`)
-is `0600`, **schema v6** (older versions migrate on open with rows preserved; an older console
-refuses a newer DB, so back up before upgrading); schema, legacy import and backup rules are
+is `0600`, **schema v7** (older versions migrate on open with rows preserved; an older console
+refuses a newer DB, so back up before upgrading; v7 adds the ADR 0037 Phase 4 outbox for derived
+MCP catalog projections, restored with the DB); schema, legacy import and backup rules are
 [local-first](local-first.md#console-state-store-sqlite-wal). The agent's `/state` bind is
 read-only, so it cannot write the DB, `files/<session>/` snapshots or the human channel; human
 files live under `<home>/human/<session>/files/` (`0755`/`0644`, not secret), read-only at

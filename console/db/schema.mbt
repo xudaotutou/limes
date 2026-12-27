@@ -13,19 +13,22 @@
 ///         `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost`);
 ///   - 6 = audit target detail (`console_audit.detail TEXT NOT NULL DEFAULT ''`): registry
 ///         actions store a small JSON object identifying their target, never a secret
-///         value; existing rows get `''` (the read API reports `{}`).
+///         value; existing rows get `''` (the read API reports `{}`);
+///   - 7 = ADR 0037 Phase 4 transactional outbox (`outbox` table + `(status, id)` index):
+///         derived-projection work rows written in the same transaction as the registry or
+///         tool fact they describe, consumed by the explicit reconciler.
 ///
 /// `migrate_schema` applies every step from the file's version up to `schema_version` in
 /// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs
-/// v1 → v2 → v3 → v4 → v5 → v6, a v1 DB runs v2 then v3 then v4 then v5 then v6, a v2 DB
-/// runs v3 then v4 then v5 then v6, a v3 DB runs v3→v4 then v5 then v6, a v4 DB runs v4→v5
-/// then v6, a v5 DB runs only v6, and a DB written by a newer console is refused instead of
-/// guessed at. The v1 script is idempotent (`CREATE ... IF NOT EXISTS`), so a
-/// version-0 file with tables already present (a raw test fixture) is still brought to the
-/// current version.
+/// v1 → v2 → v3 → v4 → v5 → v6 → v7, a v1 DB runs v2 then v3 then v4 then v5 then v6 then
+/// v7, a v2 DB runs v3 then v4 then v5 then v6 then v7, a v3 DB runs v3→v4 then v5 then v6
+/// then v7, a v4 DB runs v4→v5 then v6 then v7, a v5 DB runs v6 then v7, a v6 DB runs only
+/// v7, and a DB written by a newer console is refused instead of guessed at. The v1 script
+/// is idempotent (`CREATE ... IF NOT EXISTS`), so a version-0 file with tables already
+/// present (a raw test fixture) is still brought to the current version.
 
 ///|
-let schema_version : Int64 = 6
+let schema_version : Int64 = 7
 
 ///|
 /// Schema v1, exactly the Phase 1 contract's tables, indexes and append-only triggers.
@@ -350,6 +353,34 @@ let schema_v6_sql : String =
   #|ALTER TABLE console_audit ADD COLUMN detail TEXT NOT NULL DEFAULT '';
 
 ///|
+/// Migration v6→v7 (ADR 0037 Phase 4 transactional outbox): add the `outbox` table and its
+/// `(status, id)` index. Existing tables, triggers and rows are untouched; the outbox starts
+/// empty. A row records one derived-projection fact change (fact kind/id, action, target,
+/// attempts, status, bounded last error and a small fixed JSON detail object; never a
+/// secret, value, argv, path or user content). Rows are written by the mutation's own
+/// transaction in `registry.mbt`/`tools.mbt` and consumed by the explicit reconciler.
+///
+/// Invariants enforced by the schema:
+///   - `status` is `pending`, `done` or `failed`;
+///   - `id` is an AUTOINCREMENT sequence, so open rows come out oldest-first (id ASC) and
+///     recent rows newest-first (id DESC);
+///   - the `(status, id)` index serves both open-row scans and status-filtered lists.
+let schema_v7_sql : String =
+  #|CREATE TABLE IF NOT EXISTS outbox (
+  #|  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  #|  created_at INTEGER NOT NULL,
+  #|  fact_kind TEXT NOT NULL,
+  #|  fact_id TEXT NOT NULL,
+  #|  action TEXT NOT NULL,
+  #|  target TEXT NOT NULL,
+  #|  attempts INTEGER NOT NULL DEFAULT 0,
+  #|  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','failed')),
+  #|  last_error TEXT NOT NULL DEFAULT '',
+  #|  detail_json TEXT NOT NULL DEFAULT '{}'
+  #|);
+  #|CREATE INDEX IF NOT EXISTS outbox_status_id ON outbox(status, id);
+
+///|
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
 /// on a filesystem that refuses it (NFS/RWX, a Windows DrvFs bind mount) `journal_mode`
 /// stays `delete` and this fails with a clear error instead of silently running rollback.
@@ -401,9 +432,9 @@ fn read_user_version(handle : @sqlite3.Connection) -> Result[Int64, String] {
 ///|
 /// Bring the database to `schema_version` inside one `BEGIN IMMEDIATE` transaction, so two
 /// processes opening a fresh home serialize and only one runs the migration. Every step is
-/// applied in order: v0 → v1 → v2 → v3 → v4 → v5 → v6. The final version is recorded only
-/// together with the whole migration, so a crash or error leaves the previous version and
-/// schema intact.
+/// applied in order: v0 → v1 → v2 → v3 → v4 → v5 → v6 → v7. The final version is recorded
+/// only together with the whole migration, so a crash or error leaves the previous version
+/// and schema intact.
 fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
   match exec_sql(handle, "BEGIN IMMEDIATE") {
     Err(error) =>
@@ -487,6 +518,15 @@ fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
       Err(error) => {
         let _ = exec_sql(handle, "ROLLBACK")
         return Err("could not migrate the schema from v5 to v6: " + error)
+      }
+      Ok(_) => ()
+    }
+  }
+  if version < 7 {
+    match exec_sql(handle, schema_v7_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not migrate the schema from v6 to v7: " + error)
       }
       Ok(_) => ()
     }

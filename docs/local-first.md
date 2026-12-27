@@ -4,7 +4,7 @@ The Limes console is the MoonBit control plane and browser UI: it reads the sess
 launcher. It is **single-person** — one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
 `LIMES_PERSON_LABEL` (default `person`) labels the person on owner, audit and gateway-ledger fields. Since v0.21.0 ([ADR
 0035](adr/0035-person-console-registries-and-toolhost.md)) the console owns the person-managed **Providers**, **MCP servers**, **Skills** and
-**Toolhost** registries in `console.db` schema v6, plus a console-owned secret store; it leases a provider or MCP credential only to a session
+**Toolhost** registries in `console.db` schema v7 (v7 adds the ADR 0037 Phase 4 outbox for derived MCP catalog projections), plus a console-owned secret store; it leases a provider or MCP credential only to a session
 gateway, and the value never enters the agent environment, argv, DB, audit or logs.
 
 Since 2026-12-20 the console server **always runs in a container** ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). "Local-first"
@@ -500,7 +500,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts and the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v7: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, the registry tables for providers/MCP servers/skills/secrets metadata/toolhost, and the v7 outbox for derived MCP catalog projections), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts and the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -574,9 +574,9 @@ session, takes deliverables out, saves chosen files to a local folder, exports a
 
 - **Sources** — uploads materialized under `<home>/workspaces/<session>/sources/<relpath>`, one Git repository cloned at
   `<home>/workspaces/<session>/` (`.git` included), or a **Project** (repo + person instructions); seed read-only to the agent; metadata in
-  `console.db` (`file_sessions`, `sources`, `projects`; schema v6; legacy `files/<session>/sources.json` imported once).
+  `console.db` (`file_sessions`, `sources`, `projects`; schema v7; legacy `files/<session>/sources.json` imported once).
 - **Human files** — attached to a **running** session on the human channel (`<home>/human/<session>/files/<relpath>`, read-only at
-  `/human/files/<relpath>`); not sources, no seed copy, no restart, no auto message; metadata in `console.db` (`human_files`, since schema v2; current v6). See [Human
+  `/human/files/<relpath>`); not sources, no seed copy, no restart, no auto message; metadata in `console.db` (`human_files`, since schema v2; current v7). See [Human
   files](#human-files-in-a-running-session-humanfiles).
 - **Workspace** — ephemeral copy `<home>/ephemeral/<session>/work` which the agent edits; `workspace.diff` sits next to it.
 - **Artifacts** — files under `outputs/` snapshotted once the session is not running, pinned workspace files (**Keep as output**), and model-declared
@@ -645,7 +645,7 @@ the grant.
 ### Projects
 
 A **Project** is a saved `{name, repo_url, ref?, instructions}` template: the repo to clone plus person-authored instructions. Projects are
-persistent console records (`console.db` `projects`, schema v6) managed via `/api/projects` (`GET/POST /api/projects`, `GET/PUT/DELETE
+persistent console records (`console.db` `projects`, schema v7) managed via `/api/projects` (`GET/POST /api/projects`, `GET/PUT/DELETE
 /api/projects/{id}`; bearer auth; exact routes; `Allow` `GET,POST` on the collection and `GET,PUT,DELETE` on an item). The **Projects** view lists,
 creates, deletes and uses projects; the UI has **no edit form** — full-replace `PUT` and item `GET` are API-only.
 
@@ -810,7 +810,7 @@ only**: there is no human-file content/preview/download route or UI control; the
   session Pod mounts its `<session>` subPath read-only at `/human`. Attaching needs `LIMES_LAUNCHER_HUMAN_PVC` and the same reachable-human-channel
   check as `POST /messages` (`501` when the launch record's `human_claim` is missing/mismatched; local/socket have no such check). The `human_files`
   rows are in `console.db` on the console's own PVC.
-- **Record and audit.** `console.db` (current schema v6) records `human_files` rows since v2 (`id` `hf_<24 hex>`, `session`, `name`, `bytes`, `sha256`, `created_at`,
+- **Record and audit.** `console.db` (current schema v7) records `human_files` rows since v2 (`id` `hf_<24 hex>`, `session`, `name`, `bytes`, `sha256`, `created_at`,
   unique per session+name); the seventh console audit action is `human_file`, recording success and failed attempts with the session id, never file
   bytes or tokens.
 
@@ -967,6 +967,8 @@ allowed only for upload content.
 | `POST /api/mcp-servers/{name}/discover` | Person-triggered discovery: bounded `initialize` → `tools/list` (JSON/SSE, pages) with the stored credential; saves tools → 200 `{server, discovered}`; 400 missing credential, 404 unknown, 409 concurrent URL/auth/credential change, 502 upstream/protocol, 500 credential-read/DB/save; failures keep the old tools; audits `mcp_server_update` (ok, including 404/DB-read false) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only plus `available`/`problem`; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target detail |
 | `GET,HEAD /api/audit` | Schema-v6 audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; events carry `detail` with the target name/id (`source:"discover"` for MCP discovery); never a secret value |
+| `GET,HEAD /api/outbox` | ADR 0037 Phase 4 derived-projection outbox facts (first slice, schema v7): newest-first `{summary:{pending,failed,done}, status, limit, rows:[{id,created_at,fact_kind,fact_id,action,target,attempts,status,last_error,detail}]}`; `status` default `open` (`open`/`pending`/`failed`/`done`/`all`), `limit` default 50/max 200 (400 invalid); `summary` covers every status; `detail` parsed tolerantly; reads only, no audit row, no model route |
+| `POST /api/outbox/reconcile` | Strictly person-triggered reconciler: bounded open-row batch (oldest first; `limit` default 20/max 100, 400 invalid), grouped by action (the handler key), materializes the derived MCP catalogs once per batch for `refresh_mcp_catalogs`, marks rows done/failed, unknown actions fail with the factual `no reconciler handler for outbox action "<action>"` and remain failed for later passes (no head-of-line guarantee for manually seeded rows); 200 facts `{processed, done, failed, summary, results:[…]}` even when rows failed — only outbox-table read/mark/summary errors are 500, while an effective-control/registry load failure, catalog write failure or unknown action is a failed fact with 200; idempotent for the produced action; no audit row, no fact/policy/enablement/grant/toolhost/session/launch change, no task/tool/LLM retry |
 | `GET /api/skills`; `POST /api/skills/import`; `PUT /api/skills/{name}`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}` (preflight + rollback; re-import replaces/re-enables); `PUT {enabled}` moves bytes between `<name>` and `.disabled-<name>`, returns `{skill}`; delete removes row + bytes atomically (staged, restore on DB failure); audits `skill_import`/`skill_update`/`skill_delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | Managed local toolhost / external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
 
@@ -980,12 +982,14 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
 
 ```text
 <home>/
-  console.db (+ -wal, -shm)           SQLite WAL (schema v6): launches, idempotency,
+  console.db (+ -wal, -shm)           SQLite WAL (schema v7): launches, idempotency,
                                       console_audit (25 actions), file_sessions/sources/artifacts
                                       metadata, human_files metadata, projects, tools/tool_builds/
                                       capability_grants/control_events, providers/provider_sessions,
                                       mcp_servers/mcp_server_sessions, skills, secrets metadata,
-                                      toolhost (host-owned, 0600; never secret values)
+                                      toolhost, outbox (ADR 0037 Phase 4 first slice: refresh_mcp_catalogs
+                                      rows for derived MCP catalog projections; never pruned yet)
+                                      (host-owned, 0600; never secret values)
   host-bridge.json                    local host bridge pid/state (P2; host-owned, 0600,
                                       {pid,url,origins,started_at}; never the token; no folder
                                       paths or grants; written by start/up, removed by down)
@@ -1094,7 +1098,8 @@ SQLite database, `<home>/console.db`, not in JSON/JSONL files:
 | repository seed bytes (P1b) | files: `<home>/workspaces/<session>/` including `.git` (not a DB blob; the source row records only URL/ref/resolved commit) |
 | tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the toolhost) |
 | person registries (ADR 0035) | `console.db` → `providers` (+ `provider_sessions`), `mcp_servers` (+ `mcp_server_sessions`), `skills` (metadata + commit + manifest SHA-256), `secrets` (metadata + fingerprint only), singleton `toolhost`; secret values are files in the console secret store `<secrets_dir>/<sec_…>` (local `/config/secrets`); imported skill bytes are files under `<home>/skills/<name>/` (enabled) and hidden `<home>/skills/.disabled-<name>/` (disabled) |
-| MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived from DB `mcp_servers` + active DB tools + `limes_control`; written by `console/durable/mcp_catalog.mbt` behind core's `McpCatalogSink`; the gateway's lease/policy is authoritative) |
+| MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived from DB `mcp_servers` + active DB tools + `limes_control`; written by `console/durable/mcp_catalog.mbt` behind core's `McpCatalogSink`; the gateway's lease/policy is authoritative); outbox-backed since wave 4 (an open `refresh_mcp_catalogs` row forces an actual idempotent write) |
+| derived-projection outbox rows (ADR 0037 Phase 4 first slice) | `console.db` → `outbox` (schema v7; `fact_kind`/`fact_id`, `action`/`target`, `attempts`, `status` pending/done/failed, bounded `last_error`, fixed `detail_json`; never a secret/credential/value/argv; rows are not deleted/pruned yet); read through `GET,HEAD /api/outbox`, consumed by `POST /api/outbox/reconcile` and the explicit MCP/tool/toolhost boundaries; **only** derived MCP catalog projections are outbox-backed so far |
 | provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` by default); read/health through core's `SecretReadPort` → `console/durable/secrets.mbt`, written/deleted only by `console/launcher/secrets.mbt`; DB/audit/catalogs hold only `credential_ref` ids |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
@@ -1109,12 +1114,13 @@ filesystem that refuses WAL is a clear error, no fallback), `synchronous=FULL`, 
 attach, project rows created/updated/deleted, Git source rows saved once, tool proposals/builds/grants/control events written transactionally (one
 live name, unique `(name, version)`, one live grant per tool, scope/session checks), and registry rows created/updated/deleted with foreign keys
 (`credential_ref` → `secrets(id)` `ON DELETE RESTRICT`, one default provider via a partial unique index, per-session overrides/allowlists
-`ON DELETE CASCADE`, singleton `toolhost`). Schema is `PRAGMA user_version = 6`: **v2** added `human_files` and widened `artifacts.from` to
+`ON DELETE CASCADE`, singleton `toolhost`, and the schema-v7 outbox). Schema is `PRAGMA user_version = 7`: **v2** added `human_files` and widened `artifacts.from` to
 `declared`; **v3** added nullable `sources.url/ref/commit`, rebuilt `file_sessions` for mode `repo`, and created `projects`; **v4** added `tools`,
 `tool_builds`, `capability_grants`, `control_events`; **v5** adds `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`,
 `secrets` and `toolhost`; **v6** (ADR 0036) adds `console_audit.detail` (`TEXT NOT NULL DEFAULT ''`; existing rows `''`, append-only triggers kept) and
-`GET,HEAD /api/audit` reads it. A v1–v5 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
-tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v6; an older console refuses a v6 DB (no downgrade).
+`GET,HEAD /api/audit` reads it; **v7** (ADR 0037 Phase 4 first slice) adds the `outbox` table and its `(status, id)` index (existing tables/rows/triggers
+untouched; outbox starts empty; never pruned yet). A v1–v6 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
+tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v7; an older console refuses a v7 DB (no downgrade).
 `request_id` is not unique (stop copies repeat it; replay uses the newest row). Per-table schema: [operations: Console state
 store](operations.md#console-state-store-sqlite-wal).
 
@@ -1133,19 +1139,45 @@ the managed toolhost's `tools/state/idempotency.json`).
   [API routes](#api-routes)). **Still pending:** the **main** file/blob store still lives in `console/launcher` and there is no journal UI.
 - **Phase 3 repository layer (2026-12-27):** `console/repo` owns control-plane persistence and domain records; `console/server` and
   `console/launcher` have **0** direct `@db` references (was 131/28), and `@db` appears only in `console/db` and `console/repo`;
-  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **92** production files / 8 manifests) gates this with 0/0
+  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **95** production files / 8 manifests after wave 4's
+  three outbox files; 92 at wave 3) gates this with 0/0
   ceilings, keeps core/durable off both and enforces core's no-`@fs` rule.
 - **Phase 3 core filesystem closure (2026-12-27):** production `console/core` is filesystem-free (policy/validation/records + the three
   ports); `console/durable` owns the file adapters and imports no core — `retention.mbt` (only old `ephemeral/` copies; startup/timer via
   `console/src` and the API), `usage_ledger.mbt` (read; core keeps the pure sum; server composes), `mcp_catalog.mbt` (`<home>/mcp`
   catalogs through the port) and `secrets.mbt` (read/health through the port; write/delete stays in `console/launcher`). The security gate
   allows durable writes only for `retention.mbt` and `mcp_catalog.mbt`.
-- **Still debt:** there is no outbox table (schema v7) or reconciler, so a crash between a DB row and a derived file (for example a
-  catalog) can leave the projection missing/stale until the next explicit boundary; the Postgres seam (and the target
-  repository/runtime/durable ports for the remaining file/store operations) remains Phase 3/ADR 0032. The target rule is durable-first (write the
-  owning fact, then the derived projection); outbox/reconcile is
-  Phase 4, so today the explicit write order/rollback is what holds. A journal/checkpoint is reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never auto-repaired,
-  auto-resumed or retried. Catalog writes and retention are explicit-boundary durable maintenance, not policy/advice/auto-retry; the secret
+- **Phase 4 first vertical slice (2026-12-27, wave 4):** schema **v7** adds the `outbox` table and the explicit, person-triggered reconciler
+  for **derived MCP catalog projections only**. MCP server, allowlist, active-tool and toolhost mutations enqueue one `refresh_mcp_catalogs`
+  row in the same SQLite transaction as the fact (upserts, allowlist re-sets and toolhost saves enqueue conservatively even when stored
+  values are unchanged; missing deletes or rolled-back transactions enqueue nothing; a failed server request can leave a pending row from an
+  intermediate write, resolved at the next boundary); explicit boundaries materialize the catalogs when the effective control changes **or**
+  an open row exists (an enqueued change always gets an actual idempotent write; the global and per-session writes are both attempted and
+  joined, so a partial failure is possible — catalogs are non-authoritative and the next boundary or person reconcile repairs them; no
+  atomic rollback across catalog files is claimed). `GET,HEAD /api/outbox` exposes the facts and `POST /api/outbox/reconcile` drains a
+  bounded open batch (`refresh_mcp_catalogs` materialized once; unknown actions fail with a factual message and remain failed for later
+  passes; only outbox-table read/mark/summary errors are `500`, while an effective-control/registry load failure, catalog write failure or
+  unknown action is a failed fact with `200`; idempotent for the produced action). A fresh home records one `toolhost` row at startup which
+  startup refresh marks done; startup is an existing explicit boundary that materializes the catalogs and may resolve open refresh rows (a
+  failed row becomes failed; a later startup with the blocker gone marks it done), then reports remaining pending/failed rows by a
+  **warning only**. There is no background loop, no automatic reconciler and no UI panel. Rows are never deleted/pruned. The reconciler
+  writes only derived catalogs and changes no DB facts, grants, enablement, policy, sessions, toolhost state or launches; it never retries
+  a task, tool call, LLM request or session, never reads the journal/checkpoint and never auto-adopts/repairs/resumes. No outbox row or
+  `last_error` is exposed through a model route, prompt, tool, capability or catalog; the outbox API is person-token only and adds no new
+  mount — locally the agent gets `<home>` read-only at `/state`, and `console.db` is `0600` there, so its readability follows the existing
+  uid/permissions and mount boundary (ADR 0032); `last_error` is bounded factual text (≤1000 code units) that may name the failed catalog
+  path, never a secret/credential/value/argv, and is visible only to the person-token API/console log. Details:
+  [mcp.md](mcp.md#derived-mcp-catalogs-outbox-and-reconciler-adr-0037-phase-4-first-slice),
+  [operations](operations.md#console-state-store-sqlite-wal), [verification](verification.md).
+- **Still debt (Phase 4 remainder and beyond):** only MCP catalog projections are outbox-backed; other cross-store writes (file seeds/uploads/
+  workspaces/snapshot blobs, human files, Git seeds, skills staging/index, tool artifact/candidate/active directories) still use
+  explicit-boundary materialization plus rollback-on-known-error without outbox rows, and pre-existing cross-store rollback gaps outside the
+  catalog projection (e.g. tool revoke removes the active directory before the DB revoke; toolhost start/stop acts before persisting the row)
+  remain and are not covered by the outbox. There is no outbox pruning/retention, no UI panel for outbox/reconciler (API, startup explicit boundary + warning
+  only), and no background/automatic reconciler (startup/explicit boundaries may materialize idempotent catalogs). The Postgres seam (and
+  the target repository/runtime/durable ports for the remaining file/store operations) remains Phase 3/ADR 0032. A journal/checkpoint is
+  reported as facts (`verified`/`stale`/`missing`/`invalid`, `unknown` starts) and never auto-repaired,
+  auto-resumed or retried. Catalog writes and retention are explicit-boundary durable maintenance, not policy/advice/automatic retry; the secret
   read side returns bytes only to the core/server lease/discovery path and never logs, stores in DB or passes them in argv; nothing writes
   the journal/checkpoint.
 
@@ -1190,7 +1222,9 @@ up together with the secret store and the rest of the state:
   reads as `available:false`/warnings, never invented).
   **The console secret store (`<config>/secrets`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
   `credential_ref` ids, so a DB restore without the secret store leaves providers/MCP servers without credentials (they fail leases clearly; they are
-  not silently recreated; the APIs/UI report the missing file and leases/discovery refuse it). Per-session catalogs regenerate. On K8s:
+  not silently recreated; the APIs/UI report the missing file and leases/discovery refuse it). Per-session catalogs regenerate. The schema-v7
+  `outbox` rows are part of `console.db` and need no separate backup item; restore them with the DB (they are durable-projection facts, never
+  task/tool history, and are not pruned yet). On K8s:
   DB/snapshots/`tools/`/`skills/`/catalogs on `limes-console-state`, secret values on `limes-console-secrets`, human
   files/`project.md` on `limes-human-channels`, repo seeds/session records on the shared session-records claim — back all of them up together. Pushed
   branches live in the remote; `git.token` is a separate secret. See [operations](operations.md#console-state-store-sqlite-wal).
@@ -1212,7 +1246,7 @@ up together with the secret store and the rest of the state:
 - `the console secret directory is empty; set LIMES_CONSOLE_SECRETS_DIR …` / `refusing to use the console secret directory …`: the secrets dir is
   unset, a symlink or not a directory. On the local path `start` sets `/config/secrets`; for `serve` set `LIMES_CONSOLE_SECRETS_DIR` (or let it
   default to `<home>.secrets`); restore the real directory (do not symlink it).
-- `the database schema version 7 is newer than this console supports (v6)`: the DB was migrated by a newer console. No automatic downgrade; restore
+- `the database schema version 8 is newer than this console supports (v7)`: the DB was migrated by a newer console. No automatic downgrade; restore
   the pre-upgrade backup, or let the newer console open the older DB after taking a backup.
 - **Git/push/project/human/declared failures:** see [Repository sources](#repository-sources-git-p1b),
   [Export/push](#export-a-patch-and-push-a-branch), [Projects](#projects), [Human files](#human-files-in-a-running-session-humanfiles) and [declared
@@ -1493,7 +1527,7 @@ policy. Full mount/write detail: [architecture](architecture.md#where-things-run
 ```sh
 just moon-check             # type-check the six-module MoonBit workspace
 just moon-test              # kernel, gateway, UI and console package tests
-just console-test           # console packages' tests only
+just console-test           # tests for all eight console packages (incl. console/repo and console/durable)
 just moon-console-smoke     # loopback smoke: fail-closed, port 0, auth-before-404, static, body limit, SIGTERM
 just moon-console-golden    # 43-case black-box contract against committed golden transcripts
 just bridge-test            # P2: built Linux bridge binary E2E with a scripted picker (part of just check)

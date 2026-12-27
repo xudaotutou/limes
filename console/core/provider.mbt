@@ -1,7 +1,7 @@
 //! LLM provider control plane for the single-person console (ADR 0035).
 //!
 //! The console is the source of truth for which model endpoint a session may use and for
-//! that provider's credential. Providers live in `console.db` (schema v6): metadata,
+//! that provider's credential. Providers live in `console.db` (schema v7; v6 audit detail): metadata,
 //! per-session overrides and a `credential_ref` naming a secret; the secret value itself
 //! lives only in `<secrets_dir>/<credential_ref>`. A session gateway leases one provider by
 //! session id; the lease is the only place the plaintext key leaves the console, and it

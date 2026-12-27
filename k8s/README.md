@@ -7,7 +7,7 @@ overlays set images, endpoint and storage wiring; no Secret or key is written in
 Storage is single-node only (multi-node needs RWX — [Session storage](#session-storage-single-node-hostpath)).
 Installed, it enables file sources (`GET /api/host` reports `files: true`; default
 `deploy/console.yaml` leaves them off — [Files and outputs](#files-and-outputs-file-sources)).
-`console.db` (SQLite WAL, schema v6), snapshots, tool artifacts, imported skills and catalogs
+`console.db` (SQLite WAL, schema v7), snapshots, tool artifacts, imported skills and catalogs
 live on the console's own `limes-console-state` PVC, not the shared claim ([Control-plane
 database](#control-plane-database-consoledb), [Tool sedimentation](#tool-sedimentation-phase-1-adr-0033)).
 The console-owned **secret store** lives on its own `limes-console-secrets` RWO PVC, mounted at
@@ -363,7 +363,7 @@ lifecycle: [operations](../docs/operations.md#local-host-bridge)):
   uploads, one Git repo/clone or a Project, the shared session-storage claim, the human claim
   and `limes-console-state`.
 - **No bridge DB/audit change.** The bridge adds no table, column, migration, audit action or
-  Service; `console.db` is schema v6 since ADR 0036 [v5 since ADR 0035] and its 25 audit actions are unchanged by
+  Service; `console.db` is schema v7 since ADR 0037 wave 4 [v6 audit detail since ADR 0036; v5 since ADR 0035] and its 25 audit actions are unchanged by
   P2. The container smoke asserts `host_bridge: null` where no bridge exists (K8s/`serve`) and
   the local lifecycle only on `start`/`down`.
 
@@ -383,12 +383,13 @@ on `session-records` and not in a session Pod:
 | `human_files` | human files attached to a running session: `id` (`hf_…`), `session`, `name`, `bytes`, `sha256`, `created_at`; the bytes live under `<home>/human/<session>/files/<relpath>` on the human-channels claim |
 | `projects` | persistent Projects: `id` (`prj_…`), `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`; a session created from a project carries `project_id` in its launch record (no FK), and the instructions are written to `<home>/human/<session>/project.md` on the human-channels claim |
 | `tools`, `tool_builds`, `capability_grants`, `control_events` | Phase 1 tool sedimentation (ADR 0033): proposed tools (`tl_…`, status `pending`/`active`/`rejected`/`revoked`, scope `session`/`shared`), their build/validation records, capability grants (`auto` for empty permissions, `person` for a person grant; a v4→v5 migration rewrites legacy `operator` rows) and the append-only control-event log (`tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked`). Candidate artifacts live under `<home>/tools/candidates/<tl_id>/` and materialized active artifacts under `<home>/tools/active/<name>/` on `limes-console-state` |
-| `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost` | ADR 0035 person registries (schema v6): provider metadata + per-session overrides, MCP server metadata/optional tools/artifact/allowlists, Git-imported skill metadata, secret **metadata only** (id/kind/label/fingerprint; values are not in the DB), and the toolhost singleton; all rows are in `console.db` on `limes-console-state`; secret values are on `limes-console-secrets` |
+| `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost` | ADR 0035 person registries (schema v5/v6): provider metadata + per-session overrides, MCP server metadata/optional tools/artifact/allowlists, Git-imported skill metadata, secret **metadata only** (id/kind/label/fingerprint; values are not in the DB), and the toolhost singleton; all rows are in `console.db` on `limes-console-state`; secret values are on `limes-console-secrets` |
+| `outbox` | ADR 0037 Phase 4 first slice (schema v7): derived-projection work rows (`refresh_mcp_catalogs`) written in the same transaction as the six MCP/tool/toolhost facts; `id`, `created_at`, `fact_kind`, `fact_id`, `action`, `target`, `attempts`, `status` (`pending`/`done`/`failed`), bounded `last_error` (no secret value; may name the failed catalog path), fixed `detail_json`; `(status,id)` index; rows are not pruned yet; `GET,HEAD /api/outbox` facts and person-triggered `POST /api/outbox/reconcile` (no auto retry, no audit row, no model route); rows live in `console.db` on `limes-console-state` and need no extra PVC/manifest |
 
 Secret values live in the console secret store (`LIMES_CONSOLE_SECRETS_DIR=/config/secrets`
 on its own `limes-console-secrets` PVC; one 0600 file per secret, console container only, never
 mounted into session Pods). The console writes and reads registry credentials there; the
-schema-v6 DB holds metadata/`credential_ref` only. Imported skill bytes live under
+schema-v7 DB holds metadata/`credential_ref` only. Imported skill bytes live under
 `<home>/skills/` (host-owned); the manifests' skills ConfigMap path is unchanged.
 
 Full schemas, write ownership and walkthrough:
@@ -399,16 +400,21 @@ open of a fresh DB imports them once and renames each `<name>.imported` (malform
 skipped); after that they are inert, new sessions write no JSON facts, and `files/<session>/`
 still holds snapshot bytes on `limes-console-state`.
 
-**Schema v6 and migration.** A fresh database ends at `PRAGMA user_version = 6`. An older one
+**Schema v7 and migration.** A fresh database ends at `PRAGMA user_version = 7`. An older one
 migrates in place on first open: v1→v2 adds `human_files` and widens `artifacts.from` to
 `declared`; v2→v3 adds nullable `sources.url`/`ref`/`commit`, rebuilds `file_sessions` to allow
 `repo`, and creates `projects`; v3→v4 adds `tools`, `tool_builds`, `capability_grants` and
 `control_events` (with the append-only trigger); v4→v5 adds the seven ADR 0035 registry tables
 empty (rows, candidates/active artifacts and snapshot blobs are preserved; there is no import
 from the removed file registries); v5→v6 adds `console_audit.detail` (ADR 0036), preserving
-existing rows with `''`. An older console refuses a newer v2/v3/v4/v5/v6 database, so back it
-up before downgrading (a v0.21.2 console refuses a v6 DB). No manual step: the first console start against the existing
-`limes-console-state` PVC migrates it.
+existing rows with `''`; v6→v7 adds the `outbox` table/index (ADR 0037 wave 4), preserving all
+rows/triggers. An older console refuses a newer v2/v3/v4/v5/v6/v7 database, so back it up
+before downgrading (a v0.21.2 console refuses a v7 DB; a v0.21.2 console running on a v6 DB
+migrates it to v7 on first start, which is forward-only). No manual step: the first console
+start against the existing `limes-console-state` PVC migrates it. Outbox rows live in
+`console.db`, so they are backed up/restored with it; a restored pending/failed row is reported
+at startup as a warning and retried only by the person (`POST /api/outbox/reconcile`) or the
+next explicit boundary, never silently.
 
 The DB is created 0600 with `journal_mode=WAL` (open fails clearly if WAL is refused),
 `synchronous=FULL`, `busy_timeout=5000`. **WAL needs a local POSIX filesystem**: the
@@ -439,7 +445,7 @@ does not back them up.
 A model can propose a validated Wasm tool from its session work copy through the
 `limes_control` MCP server (`tool.propose`, served by the console at `POST /mcp`; the gateway
 adds `x-limes-session-id` only for that control lease). The console validates manifest/digest,
-records the proposal in `console.db` schema v6 and keeps the candidate under
+records the proposal in `console.db` schema v7 and keeps the candidate under
 `/state/tools/candidates/<tl_id>/`; nothing is captured from ordinary commands. Pure-compute
 tools (full permission grammar empty: empty/absent `fs`/`net`/`env.from_host` arrays, empty or
 absent `env.set`, `process.spawn` false, no unknown keys; forge emits the full empty object)
@@ -578,8 +584,8 @@ component for a multi-node RWX swap):
 
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no Secrets access),
-`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v6 with
-`-wal`/`-shm`, artifact snapshots under `files/<session>/artifacts/`, tool artifacts under
+`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v7 with
+`-wal`/`-shm`, including outbox rows, artifact snapshots under `files/<session>/artifacts/`, tool artifacts under
 `tools/candidates/` + `tools/active/`, imported `skills/`, MCP catalogs, disposable workspaces),
 `PersistentVolumeClaim/limes-console-secrets` (1Gi `ReadWriteOnce` — the console secret store
 at `/config/secrets`), the

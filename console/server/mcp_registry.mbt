@@ -148,16 +148,97 @@ fn mcp_control_signature(control : @core.McpControl) -> String {
 }
 
 ///|
-/// Write the global catalog and every per-session catalog from the current effective
-/// control; failures are warnings (discovery data must not fail a request).
-fn write_mcp_catalogs(state : ServerState, control : @core.McpControl) -> Unit {
+/// Load the effective MCP control (configured servers + active DB tools + control server)
+/// from `<home>/console.db`. The returned error text is factual and already names the
+/// failed step; `refresh_mcp_registry` adds the "keeping the last good state" advice.
+fn load_effective_mcp_control(
+  state : ServerState,
+) -> Result[@core.McpControl, String] {
+  let config = state.config
+  let base = match load_mcp_control(config.home, config.secrets_dir) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(
+        "could not read the MCP registry from console.db (" + error + ")",
+      )
+  }
+  let active_tools = match load_active_tools(config.home) {
+    Ok(value) => value
+    Err(error) =>
+      return Err("could not build the effective MCP control (" + error + ")")
+  }
+  match
+    base.with_dynamic(
+      active_tools,
+      served_toolhost_url(state),
+      config.tool_proposals,
+      config.console_self_url,
+    ) {
+    Ok(value) => Ok(value)
+    Err(error) =>
+      Err("could not build the effective MCP control (" + error + ")")
+  }
+}
+
+///|
+/// Write the global catalog and every per-session catalog from the effective control.
+/// Returns `Ok(())` only when both writes succeed; the individual error texts are preserved
+/// and joined with `"; "` when both fail. Discovery data must not fail a request, so
+/// callers warn and record the failure as an outbox fact instead.
+fn materialize_mcp_catalogs(
+  state : ServerState,
+  control : @core.McpControl,
+) -> Result[Unit, String] {
+  let errors : Array[String] = []
   match control.write_catalog(state.config.home) {
     Ok(_) => ()
-    Err(error) => eprintln("limes-console: warning: " + error)
+    Err(error) => errors.push(error)
   }
   match control.write_all_session_catalogs(state.config.home) {
     Ok(_) => ()
-    Err(error) => eprintln("limes-console: warning: " + error)
+    Err(error) => errors.push(error)
+  }
+  if errors.length() == 0 {
+    Ok(())
+  } else {
+    Err(errors.join("; "))
+  }
+}
+
+///|
+/// Mark the open `refresh_mcp_catalogs` outbox rows done after a successful materialization.
+/// A DB marking failure is a warning only: the derived catalog write already succeeded and
+/// must not be turned into a request failure.
+fn mark_refresh_outbox_done(state : ServerState, action : String) -> Unit {
+  match @repo.mark_open_outbox_done(state.config.home, action) {
+    Ok(_) => ()
+    Err(error) =>
+      eprintln(
+        "limes-console: warning: could not mark open outbox rows for action " +
+        rust_quote(action) +
+        " done: " +
+        error,
+      )
+  }
+}
+
+///|
+/// Mark the open `refresh_mcp_catalogs` outbox rows failed after a failed materialization,
+/// recording the factual error. A DB marking failure is a warning only.
+fn mark_refresh_outbox_failed(
+  state : ServerState,
+  action : String,
+  failure : String,
+) -> Unit {
+  match @repo.mark_open_outbox_failed(state.config.home, action, failure) {
+    Ok(_) => ()
+    Err(error) =>
+      eprintln(
+        "limes-console: warning: could not mark open outbox rows for action " +
+        rust_quote(action) +
+        " failed: " +
+        error,
+      )
   }
 }
 
@@ -179,45 +260,23 @@ fn write_session_catalog_best_effort(
 
 ///|
 /// Rebuild the effective MCP control from `console.db` (configured servers + active DB
-/// tools + control server). A changed effective control rewrites the global and
-/// per-session catalogs; a DB read failure keeps the last good state and reports a warning.
+/// tools + control server) and materialize the derived catalogs at an explicit boundary.
+///
+/// A changed effective control, or any open `refresh_mcp_catalogs` outbox row, rewrites the
+/// global and per-session catalogs (an enqueued row always gets an actual idempotent write,
+/// even when the signature is unchanged, so a deleted or stale catalog file is repaired).
+/// When there are no open rows and the signature is unchanged, no file I/O happens and
+/// nothing is marked. `state.mcp` always reflects the newly loaded effective control; the
+/// catalog signature advances only after a successful materialization, so a failed write is
+/// retried at the next explicit boundary. A DB read or build failure keeps the last good
+/// state and reports a warning. Outbox marking is a best effort warning; it never turns a
+/// successful catalog write into a request failure.
 fn refresh_mcp_registry(state : ServerState) -> Unit {
-  let config = state.config
-  let base = match load_mcp_control(config.home, config.secrets_dir) {
+  let effective = match load_effective_mcp_control(state) {
     Ok(value) => value
     Err(error) => {
       eprintln(
-        "limes-console: warning: could not read the MCP registry from console.db (" +
-        error +
-        "); keeping the last good state",
-      )
-      return
-    }
-  }
-  let active_tools = match load_active_tools(config.home) {
-    Ok(value) => value
-    Err(error) => {
-      eprintln(
-        "limes-console: warning: could not build the effective MCP control (" +
-        error +
-        "); keeping the last good state",
-      )
-      return
-    }
-  }
-  let effective = match
-    base.with_dynamic(
-      active_tools,
-      served_toolhost_url(state),
-      config.tool_proposals,
-      config.console_self_url,
-    ) {
-    Ok(value) => value
-    Err(error) => {
-      eprintln(
-        "limes-console: warning: could not build the effective MCP control (" +
-        error +
-        "); keeping the last good state",
+        "limes-console: warning: " + error + "; keeping the last good state",
       )
       return
     }
@@ -227,10 +286,37 @@ fn refresh_mcp_registry(state : ServerState) -> Unit {
     Some(seen) if seen == signature => false
     _ => true
   }
+  let action = @repo.outbox_action_refresh_mcp_catalogs
+  let mut open_rows : Int64 = 0L
+  let mut counted = true
+  match @repo.count_open_outbox_action(state.config.home, action) {
+    Ok(value) => open_rows = value
+    Err(error) => {
+      counted = false
+      eprintln(
+        "limes-console: warning: could not count open outbox rows for outbox action " +
+        rust_quote(action) +
+        ": " +
+        error,
+      )
+    }
+  }
   state.mcp = effective
-  if changed {
-    state.mcp_signature = Some(signature)
-    write_mcp_catalogs(state, state.mcp)
+  // Skip file I/O only when the signature is unchanged AND the open-row count succeeded and
+  // is zero. If the count itself failed, materialize (idempotent) instead of marking rows
+  // done without a write.
+  if !changed && counted && open_rows == 0L {
+    return
+  }
+  match materialize_mcp_catalogs(state, effective) {
+    Ok(_) => {
+      state.mcp_signature = Some(signature)
+      mark_refresh_outbox_done(state, action)
+    }
+    Err(error) => {
+      eprintln("limes-console: warning: " + error)
+      mark_refresh_outbox_failed(state, action, error)
+    }
   }
 }
 
@@ -332,4 +418,7 @@ async fn initialize_registries(state : ServerState) -> Unit {
       )
   }
   refresh_mcp_registry(state)
+  // Startup reports unresolved derived-projection outbox rows as a warning; it never
+  // retries them (reconciliation is strictly the person-triggered POST /api/outbox/reconcile).
+  report_outbox_startup(state)
 }

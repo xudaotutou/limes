@@ -25,6 +25,21 @@ Modules and the records they own:
 - `discovery.mbt` — `McpDiscoveryTarget`/`McpDiscoverySave` and the guarded save of discovered
   MCP tools (re-reads the server and refuses a concurrent transport/credential change);
 - `loaders.mbt` — `ToolhostStateRecord`, active-tool loaders and the narrow toolhost-state read;
+- `outbox.mbt` — `OutboxEntry`/`OutboxCounts` and the ADR 0037 Phase 4 outbox read/mark/count use
+  cases: `list_outbox` (newest first, status filter `all`/`open`/`pending`/`failed`/`done`),
+  `list_open_outbox` (open rows oldest first, reconciler order), `outbox_counts`,
+  `count_open_outbox_action` (the explicit-boundary force-write check), `mark_open_outbox_done`/
+  `failed` by **action** (the handler key; `target`/`fact_kind` are not part of it) and
+  `mark_outbox_done`/`failed` by id, plus the `refresh_mcp_catalogs`/`mcp/catalogs` constants.
+  There is **no enqueue API** here: rows are written by `console/db` inside the fact's own SQLite
+  transaction. `refresh_mcp_catalogs` with target `mcp/catalogs` is the only action the console
+  currently produces; arbitrary/unknown actions exist only as manually seeded DB rows/tests.
+  Enqueue is conservative for upserts/allowlist re-sets/toolhost saves even when stored values are
+  unchanged (idempotent materialization; deleted-catalog repair relies on the row); missing
+  deletes/rolled-back transactions enqueue nothing, and a failed server request can leave a
+  pending row from an intermediate write (net unchanged, resolved at the next boundary).
+  `last_error` is bounded at 1000 code units, may name the failed catalog path, and holds no
+  secret/credential/value/argv;
 - `repo.mbt` — package marker only.
 
 Status: **implemented**. `console/server` and `console/launcher` production code has **0**
@@ -32,7 +47,10 @@ direct `@db` references (was 131/28); `@db`/`limes/console/db` appear only in `c
 `console/repo` (server/launcher manifests keep `console/db` only in `for "wbtest"` blocks).
 `scripts/check-console-layers.sh` holds the 0/0 ceilings and keeps `console/core` and
 `console/durable` off both. Behavior is unchanged; tests changed only where record types
-moved, and there are no repo-specific tests (covered through server/launcher/db tests).
+moved. `console/repo` now has its own tests — `outbox_wbtest.mbt` (2): the agreed constants and
+mapping/filtering/counting of enqueued rows, and marking by id affecting only listed non-done
+rows (empty ids return 0). The remaining repo functions are covered through
+server/launcher/db tests.
 
 Rules:
 
@@ -42,7 +60,21 @@ Rules:
 - no task/model policy or HTTP/domain validation (those stay in core/server/launcher); only
   persistence mapping and consistency guards (for example the guarded MCP-discovery save);
 - Freehand: persistence and consistency guards only — no advice, ranking, retry/replay/resume
-  or auto-adopt/repair decision is made here; the repository never invents task facts;
+  or auto-adopt/repair decision is made here; the repository never invents task facts. Outbox
+  rows are queue facts (`pending`/`done`/`failed`, `attempts`, bounded `last_error`): marking a
+  row done/failed is not retrying, and the repository never decides when to reconcile (startup is
+  an existing explicit boundary in `console/server`; the person triggers `POST
+  /api/outbox/reconcile`; there is no background loop or automatic reconciler). No outbox row or
+  `last_error` is exposed through a model route, prompt, tool, capability or catalog; the outbox
+  API is person-token only, adds no new mount, and the repository has no model-facing surface. Locally the agent gets
+  `<home>` read-only at `/state`; `console.db` is `0600` there, so readability follows the existing
+  uid/permissions and mount boundary (ADR 0032);
 - return domain/repo records, not `@db.*Row` values;
 - a use case that touches both SQLite and durable files is coordinated by composition/core (the
-  repository does the DB half; durable-first/outbox is ADR 0037 Phase 4, not implemented).
+  repository does the DB half; `console/server` does the derived-file half). Wave 4 adds the
+  schema-v7 outbox for derived MCP catalog projections: the repository exposes only read/mark/
+  count use cases and the server's explicit-boundary materialization (including startup) +
+  person-triggered reconciler consume them (the server advances the signature/rows; the
+  repository only maps and transitions facts); pre-existing cross-store rollback gaps outside the
+  catalog projection, and the rest of ADR 0037 Phase 4 (outbox rows for other cross-store writes,
+  outbox pruning, UI, background/automatic reconciler) remain debt.

@@ -6,7 +6,8 @@
 /// itself, in raw (still percent-encoded) form, and only percent-decodes route parameters
 /// afterwards. The rules mirror axum 0.8:
 ///
-/// - `/api/health`, `/api/audit`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`,
+/// - `/api/health`, `/api/audit`, `/api/outbox` (GET,HEAD), `/api/outbox/reconcile`
+///   (POST only), `/api/sessions`, `/api/sessions/{id}`, `/api/tools`,
 ///   `/api/host`, `/api/projects`, `/api/projects/{id}`, `/api/tool-proposals` and its
 ///   `{id}[/grant|/reject|/revoke]` routes, `/api/uploads`, the registry routes
 ///   (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`
@@ -53,6 +54,8 @@ priv enum RouteKind {
   Host
   Retention
   RetentionPrune
+  Outbox
+  OutboxReconcile
   Tools
   Providers
   ProviderDetail
@@ -308,6 +311,12 @@ fn match_route(raw_path : String) -> RouteMatch {
   }
   if raw_path == "/api/retention/prune" {
     return route_match(RetentionPrune, "POST")
+  }
+  if raw_path == "/api/outbox" {
+    return route_match(Outbox, "GET,HEAD")
+  }
+  if raw_path == "/api/outbox/reconcile" {
+    return route_match(OutboxReconcile, "POST")
   }
   if raw_path == "/api/tools" {
     return route_match(Tools, "GET,HEAD")

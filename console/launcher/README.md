@@ -706,10 +706,17 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   journal/checkpoint/transcript read model and the Phase 3 file adapters (retention sweep, usage-ledger
   read, MCP catalog writes, secret read/health) are in `console/durable`. `console/launcher` production
   code has **0** direct `@db` references (it calls `console/repo`); production `console/core` is
-  filesystem-free and the layer gate prints 7 `ok` lines / 92 production files (core/durable off `@db`;
+  filesystem-free and the layer gate prints 7 `ok` lines / 95 production files (core/durable off `@db`;
   server/launcher 0/0). The Postgres seam and the target repository/runtime/durable ports for the remaining
-  file/store operations remain Phase 3; the schema-v7 outbox/reconciler remain Phase 4; continuation
-  stays person-triggered only (no auto-resume/retry/replay).
+  file/store operations remain Phase 3. ADR 0037 Phase 4 is only a first vertical slice: the schema-v7
+  outbox and person-triggered reconciler live in `console/db`/`console/repo`/`console/server` and cover
+  derived MCP catalog projections only; other cross-store writes (including this package's file seeds,
+  uploads, workspaces, snapshot blobs, human files, Git seeds, skills and tool artifact directories) still
+  use explicit-boundary materialization with rollback-on-known-error, and pre-existing cross-store rollback
+  gaps outside the catalog projection (e.g. tool revoke removes the active directory before the DB revoke;
+  toolhost start/stop acts before persisting the row) remain and are not covered by the outbox. Outbox
+  pruning, a UI and a background/automatic reconciler remain debt (startup is an existing explicit boundary
+  that may resolve open refresh rows). Continuation stays person-triggered only (no auto-resume/retry/replay).
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real

@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1931 shell checks + 265 Rust tests + 813 MoonBit tests, all offline
+just check   # 1931 shell checks + 265 Rust tests + 831 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -29,9 +29,9 @@ below say what each suite covers, not how many lines it prints.
 
 **Totals on main (post-v0.21.2):** **1931** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the total to 1931 shell checks),
-**265** Rust tests, **813** MoonBit tests on main (wasm 116, js **111**, native **586**; console **524**
-= src 98, server 88, core 66, launcher 156, session 41, db 48, repo 0, durable 27), **111** UI js tests, **1,593**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the total to 1931 shell checks; wave 4 adds no shell check or gate line),
+**265** Rust tests, **831** MoonBit tests on main (wasm 116, js **111**, native **604**; console **542**
+= src 98, server **95**, core 66, launcher 156, session 41, db **57**, repo **2**, durable 27), **111** UI js tests, **1,593**
 wire assertions, **149** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
 149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
@@ -39,7 +39,9 @@ image, container smoke (**817** container assertions, CI-only) and release-image
 `/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills, the
 `limes-console-secrets` PVC and schema v6) and ADR 0037 (the managed toolhost's `/state`
 bind, `LIMES_TOOLHOST_STATE`, `User: 1000:1000`, `0700` state dir/owner, and no `tools/state`
-before explicit start) and were not run in the local loop.
+before explicit start); wave 4 also bumps the smoke's schema assertions to `user_version=7`
+and adds the schema-v7 outbox table to its expected table set. The local loop does not run the
+Docker smoke; the offline suites above are the wave-4 evidence and CI `packaging` runs it.
 
 **On this page:** [Offline suites](#offline-suites) · [CI and release jobs](#ci-and-release-jobs) ·
 [The local host bridge (P2)](#the-local-host-bridge-p2) ·
@@ -213,8 +215,8 @@ before explicit start) and were not run in the local loop.
   files/git/tool/MCP tests, with tests updated only where record types moved).
   **Wave 3 — core filesystem closure:** production `console/core` is now filesystem-free
   (`@fs` only in core test files; `moonbitlang/x/fs` is a test-only import), and
-  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **92** production
-  files / 8 manifests) adds core's no-`@fs` rule while allowing `@db`/`limes/console/db` only
+  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **95** production
+  files / 8 manifests after wave 4's three outbox files; 92 at wave 3) adds core's no-`@fs` rule while allowing `@db`/`limes/console/db` only
   in `console/db` and `console/repo` (plus server/launcher test-only manifest blocks), keeping
   core and durable off both, and holding the server/launcher direct-`@db` ceilings at **0/0**
   (was 131/28). Core keeps policy/validation/records and three composition-installed ports
@@ -238,12 +240,15 @@ before explicit start) and were not run in the local loop.
   core file-write allow-list entries and now checks retention-only-ephemeral on
   `console/durable/retention.mbt`. Core tests drop retention and quota-file cases and test
   the secret port with a fake plus filesystem-free validation (core 73→66, durable 13→27;
-  MoonBit total 813). No writes go to journal/checkpoint; catalog/retention writes are
-  explicit-boundary durable maintenance (not policy, advice or auto-retry), and `unknown`
-  stays unknown. No test exercises an outbox or reconciler: they do not exist (Phase 4); the
-  main file store remains in `console/launcher` (Phase 2 remainder), the target
-  repository/runtime/durable ports for the remaining operations and the Postgres seam remain
-  Phase 3, and there is no journal UI.
+  MoonBit total 813 at wave 3). **Wave 4** adds the outbox/reconciler first slice described
+  below (+18 tests: db +9, repo +2, server +7; no shell count change), raising the MoonBit
+  total to 831. No writes go to journal/checkpoint; catalog/retention writes are
+  explicit-boundary durable maintenance (catalogs also driven by open outbox rows and the
+  person-triggered reconciler), not policy, advice or automatic retry, and `unknown` stays
+  unknown. Only MCP catalog projections are outbox-backed: other cross-store writes still use
+  explicit-boundary materialization + rollback-on-known-error, the main file store remains in
+  `console/launcher` (Phase 2 remainder), the target repository/runtime/durable ports for the
+  remaining operations and the Postgres seam remain Phase 3, and there is no journal UI.
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -312,7 +317,7 @@ before explicit start) and were not run in the local loop.
   and K8s deploy tests cover the K8s secret PVC, lease-only validation and ignored-key warning.
 - **Model-proposed tool sedimentation (ADR 0033 Phase 1)**: `console/db` tests cover schema
   v4 (tables, columns, indexes, CHECKs, foreign keys, append-only `control_events` triggers),
-  fresh-v6 creation, v1–v5→v6 migrations preserving rows and refusing newer versions, the
+  fresh-v7 creation, v1–v6→v7 migrations preserving rows and refusing newer versions, the
   tool/build/grant/event APIs, one-live-name / one-row-per-`(name, version)` / one-live-grant
   constraints, status transitions (`pending`→`active`/`rejected`, `active`→`revoked`), counts,
   grant revoke and failure atomicity; the ADR 0035 `console/db/registry` tests cover the seven
@@ -367,7 +372,9 @@ before explicit start) and were not run in the local loop.
   status and the console stays healthy) and the empty person registries with the printed
   token. The console starts the managed `limes-toolhost` container when `LIMES_TOOLHOST_IMAGE`
   is present (labels, network, `/tools` read-only, no host port, fixed command) and records
-  the managed toolhost row; schema v6 registry tables exist. A session created through the
+  the managed toolhost row; schema registry/outbox tables exist and the CI-only smoke asserts
+  `user_version=7` (schema v6 detail; v7 outbox; see
+  [What is not run locally](#what-is-not-run-locally)). A session created through the
   API gets agent + gateway containers on `limes-console-net` sharing a network namespace with
   session labels, gateway console-lease env, agent `LIMES_MCP_CATALOG=...`,
   `LIMES_MCP_SESSION_TOKEN` and the `/skills` mount (never the provider key or secret store);
@@ -444,10 +451,10 @@ before explicit start) and were not run in the local loop.
   [What is not run locally](#what-is-not-run-locally). Golden stays 43 (`project_id` omitted
   when absent; tool-first `local_create_idempotent` keeps `fsWrite: false`, `allow_shell` off);
   P2 is in [The local host bridge (P2)](#the-local-host-bridge-p2).
-- **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
+- **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4 + ADR 0037 wave 4 outbox v7: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
   `console/db` tests run through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1;
   native+wasm; transitive `moonbitlang/async`, declared 0.22.7, resolved 0.22.11) and cover
-  schema v1–v6/`user_version`, the `meta` flag, WAL verification (a refused WAL is a
+  schema v1–v7/`user_version`, the `meta` flag, WAL verification (a refused WAL is a
   clear error, never a silent fallback), append-only triggers on `launches`/`console_audit`,
   launch append/current/all/find-by-`request_id`/log ordering (repeated `request_id` from stop
   copies, newest-row replay), audit order and `ok` encoding, transactional
@@ -457,8 +464,16 @@ before explicit start) and were not run in the local loop.
   `artifacts.from` accepts `declared`; `human_files`), v2→v3 (nullable Git columns,
   `mode='repo'`, `projects`; v3→v4 adds `tools`/`tool_builds`/`capability_grants`/`control_events`
   empty; v4→v5 adds the seven ADR 0035 registry tables empty; v5→v6 adds `console_audit.detail`
-  with rows/append-only triggers preserved; fresh DB ends at v6; newer schema refused and
-  untouched), tool/build/grant/event APIs and status/constraints (append-only
+  with rows/append-only triggers preserved; v6→v7 adds the `outbox` table and `(status, id)`
+  index only, with rows/triggers preserved and the outbox starting empty; fresh DB ends at v7;
+  newer schema (e.g. v8) refused and untouched), the schema-v7 outbox
+  (`console/db/outbox_wbtest.mbt`: fresh DB v7 with the table/defaults/CHECK/`(status,id)` index,
+  v6→v7 migration keeping pre-existing rows, the six enqueue sites writing one pending
+  `refresh_mcp_catalogs` row each with a timestamp and fixed `{"reason":"<mutation>"}`
+  detail, a failed outbox insert rolling every mutation back, a failed/missing mutation leaving
+  no row, filters/order/limits/open-list/counts/`count_open_outbox_action`, and mark by open
+  action or ids touching only non-done rows, incrementing `attempts`, clearing `last_error` on
+  done and bounding it at 1000 code units on failed), tool/build/grant/event APIs and status/constraints (append-only
   `control_events`, one-live-name/grant), the registry APIs (providers/default/overrides,
   MCP servers/tools/allowlists, skills, secret metadata/refs, toolhost singleton, foreign-key
   and delete-refusal rules), and the legacy import (torn/malformed skipped, `.imported` rename +
@@ -483,6 +498,29 @@ before explicit start) and were not run in the local loop.
   (`console.db` own PVC; human files/`project.md` human claim; repo seeds shared claim; `git`
   in the console image). Not covered here: see
   [What is not run locally](#what-is-not-run-locally).
+- **Derived-projection outbox, facts API and reconciler (ADR 0037 Phase 4 first slice)**:
+  the schema-v7 outbox is tested at three layers. `console/db/outbox_wbtest.mbt` (9 tests —
+  db 48→57) covers the table/migration/enqueue/rollback/filters/mark behaviour listed above,
+  including conservative enqueue for an unchanged allowlist re-set, missing/failed deletes
+  leaving no row, and the `last_error` bound in code units. `console/repo/outbox_wbtest.mbt`
+  (2 tests — repo 0→2, the package's first tests) covers the agreed action/target constants and
+  mapping/filtering/counting of enqueued rows, and mark-by-id affecting only listed non-done
+  rows (empty ids return 0). `console/server/outbox_wbtest.mbt` (7 tests — server 88→95) covers
+  exact routes (`Allow: GET,HEAD` for `/api/outbox`, `Allow: POST` for
+  `/api/outbox/reconcile`, trailing-slash/sibling/query paths fall to static), auth 401 before
+  405/404, GET defaults (`open`, limit 50), every status filter, 400s for bad status/limit and
+  limit clamping to 200, a fresh home's one done `toolhost` baseline row, tolerant `detail`
+  parsing and the unknown-action error text, an explicit boundary marking the refresh row done
+  and repairing a deleted catalog on an unchanged signature, a forced catalog-write failure
+  leaving a failed row with the factual error (not a log line) while the MCP mutation still
+  succeeds and a later reconcile repairing it (catalog recreated, attempts incremented,
+  `last_error` cleared), bounded batches in id order, an idempotent clean second pass
+  (`processed:0`), read-side `GET /api/tools` doing no file I/O with zero open rows, unchanged
+  MCP/allowlist/tool/toolhost/audit facts with no audit row, and a **restart test** where a
+  failed startup row is resolved by the next startup's explicit boundary once the blocker is
+  gone (catalog exists, row done, `attempts` 1→2, no reconcile call). No audit action, golden
+  case, shell check or model route is added; startup's existing explicit boundary is not a
+  background/automatic reconciler, and unknown actions remain failed for later passes.
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
   writes nothing, `LIMES_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
@@ -532,16 +570,20 @@ before explicit start) and were not run in the local loop.
   the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
   `db`, `repo`, `durable`) cover the API, token authentication, session reader, launcher, the
-  SQLite store, the repository layer (`repo` has no tests of its own; its behavior is covered
-  through server/launcher and db tests), the durable read model and file adapters (`durable`:
+  SQLite store, the repository layer (`repo` now has its own tests, 2 in `outbox_wbtest.mbt`;
+  the rest is covered through server/launcher and db tests), the durable read model and file adapters (`durable`:
   journal/checkpoint/transcript facts, retention, usage-ledger read, MCP catalog sink, secret
   read/health), the P2 host
   bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 813** = wasm 116 + js **111** + native **586** (console **524** =
-  src 98, server 88, core 66, launcher 156, session 41, db 48, repo 0, durable 27; gateway 54;
-  forge 8). ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
+  **MoonBit totals on main: 831** = wasm 116 + js **111** + native **604** (console **542** =
+  src 98, server **95**, core 66, launcher 156, session 41, db **57**, repo **2**, durable 27; gateway 54;
+  forge 8). **Wave 4 (2026-12-27)** adds **18**: `console/db` +9 (`outbox_wbtest.mbt`),
+  `console/repo` +2 (`outbox_wbtest.mbt` — the package's first tests), `console/server` +7
+  (`outbox_wbtest.mbt`, including the startup explicit-boundary restart test), with no shell
+  count change; the wave-3 figure of 813 above remains the
+  wave-3 accounting. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
   closure on 2026-12-27 adds `console/durable` +13, `console/server` +2
@@ -601,10 +643,16 @@ before explicit start) and were not run in the local loop.
   three composition-installed core ports (audit sink, `McpCatalogSink`, `SecretReadPort` —
   core keeps policy/validation/records and its production code is filesystem-free), and the
   GET-only `GET /api/sessions/{id}/journal` route (401/405/400/404/200, `available:false`, no
-  audit, no writes), and `scripts/check-console-layers.sh` (only `console/db` imports SQLite;
-  `@db` confined to `console/db` and `console/repo`; core and durable off both; production
-  core uses no `@fs`; server/launcher `@db` **0/0**; 7 `ok` lines, 92 production files / 8
-  manifests);
+  audit, no writes), the outbox facts/reconciler routes (`GET,HEAD /api/outbox`,
+  `POST /api/outbox/reconcile`: auth/Allow/exact-path, facts/validation, explicit-boundary
+  marking + deleted-catalog repair, failed-write fact then reconcile repair, bounded/idempotent
+  batches, unchanged facts, no audit row, restart/startup explicit-boundary resolution; failed
+  registry-load/catalog-write facts are `200`, only outbox-table read/mark/summary errors are
+  `500`), and `scripts/check-console-layers.sh` (only
+  `console/db` imports SQLite; `@db` confined to `console/db` and `console/repo`; core and
+  durable off both; production core uses no `@fs`; server/launcher `@db` **0/0**; 7 `ok` lines,
+  **95** production files / 8 manifests — wave 4 adds `console/db/outbox.mbt`,
+  `console/repo/outbox.mbt`, `console/server/outbox.mbt`);
   with fake runtimes/Engine exchange, the
   launcher's argv, labels, rollback and stop, the gateway-only local audit mount and refusal
   rules, the root-console ownership spec (root-only assertions skip when not root), the
@@ -931,4 +979,18 @@ the current source was exercised through the real console and gateway:
   delete/overwrite; PR/`gh`, SSH remotes, force push, zip bundles, live project checkouts,
   multi-repo/GitHub App flows, the MCP `record_artifact` call form, a tool-first
   workspace-files capability, P3 connectors, Phase 2 `session.db`/`usage.db` and Phase 3
-  Postgres/multi-node/HA are future.
+  Postgres/multi-node/HA are future. ADR 0037 Phase 4 is only a first vertical slice: only
+  derived MCP catalog projections are outbox-backed, so a crash between another cross-store DB
+  row and its derived file can still leave it missing/stale until the next explicit boundary;
+  pre-existing rollback gaps outside the catalog projection (e.g. tool revoke removes the active
+  directory before the DB revoke; toolhost start/stop acts before persisting the row) remain;
+  outbox rows are never pruned yet; there is no outbox/reconciler UI and no background/automatic
+  reconciler (startup is an existing explicit boundary that materializes the catalogs and may
+  resolve open refresh rows, then warns about the rest); the console currently enqueues only
+  `refresh_mcp_catalogs` with target `mcp/catalogs`, and unknown action rows (manually seeded)
+  fail factually and remain failed for later passes with no head-of-line guarantee; the
+  handler key is the action only. The global and per-session catalog writes are both attempted and
+  joined, so a partial failure can leave one new file: catalogs are non-authoritative and the
+  signature/rows stay failed until the next boundary/reconcile repairs them (no atomic rollback
+  across catalog files is claimed). The CI-only container smoke asserts `user_version=7` and the
+  outbox table (updated for wave 4; run by CI `packaging`).

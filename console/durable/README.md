@@ -67,7 +67,15 @@ two lives here; `console/server` installs both durable-backed ports in `build_st
   catalog and session directories. Core owns the catalog shape, enable rule, session-id
   validation and rewrite set; `console/server` maps this value onto core's `McpCatalogSink`.
   These are the only durable writes besides retention; they are discovery data (the gateway's
-  lease/policy remains authoritative).
+  lease/policy remains authoritative). Wave 4 makes this derived catalog store outbox-backed:
+  `console/server` materializes the files at explicit boundaries (including startup) when
+  effective control changes or an open `refresh_mcp_catalogs` outbox row exists (so an enqueued
+  change always gets an actual idempotent write), and its person-triggered reconciler retries
+  only this catalog write. The global and per-session writes are both attempted by the server;
+  a partial failure (one file written, the other not) is possible, catalogs are non-authoritative,
+  and the server leaves its signature unadvanced and rows failed so the next boundary/reconcile
+  repairs — the adapter never claims atomic rollback across catalog files. The adapter itself
+  still only performs the write through core's port; it holds no outbox logic, DB, or retry loop.
 - **Secret read/health (`secrets.mbt`, 2 tests).** `secret_read_sync`/`secret_health` read the
   console secret store's value files without following symlinks, refusing non-regular files and
   never putting the value or a filesystem path in an error sentence. `console/server` installs
@@ -83,14 +91,23 @@ The **main** file/blob store is **still in `console/launcher`** (`files.mbt`,
 repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
 are Phase 3 debt. The read
 model projects journal/checkpoint/transcript only; it does not project the gateway usage ledger
-or the toolhost idempotency state, and there is no browser journal UI yet (API only). There is
-no schema-v7 outbox or reconciler (Phase 4).
+or the toolhost idempotency state, and there is no browser journal UI yet (API only). ADR 0037
+Phase 4 is only a **first vertical slice**: the schema-v7 outbox and explicit person-triggered
+reconciler cover derived MCP catalog projections only. Other cross-store writes (file
+seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills staging/index, tool
+artifact/candidate/active directories) still use explicit-boundary materialization plus
+rollback-on-known-error without outbox rows; there is no outbox pruning/retention, no UI panel
+for outbox/reconciler (API, startup explicit boundary + warning only) and no background loop or automatic
+reconciler: startup is an existing explicit boundary (in `console/server`) that may materialize
+the idempotent catalogs and resolve open refresh rows, then warns about the rest; the person
+triggers `POST /api/outbox/reconcile`, and nothing retries a task/tool/LLM/session call.
 
 ## Rules
 
 - core keeps the policy/validation/records; this package owns only the file adapters and the
-  read model; catalog/retention writes are explicit-boundary durable maintenance, not policy,
-  advice, auto-repair or auto-retry;
+  read model; catalog/retention writes are explicit-boundary durable maintenance (catalog
+  writes also driven by open outbox rows and the person-triggered reconciler), not policy,
+  advice, auto-repair or automatic retry;
 - durable facts are facts: no retry, replay, auto-resume, auto-enable/disable/grant,
   auto-adopt, repair or policy/advice wording (ADR 0037 Freehand check); a stale checkpoint or
   an unknown start is displayed as a fact and never acted on;

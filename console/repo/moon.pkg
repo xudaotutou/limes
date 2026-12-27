@@ -3,6 +3,11 @@ import {
   "limes/console/core",
 }
 
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/x/fs",
+} for "wbtest"
+
 supported_targets = "native"
 
 warnings = "-reserved_keyword"
