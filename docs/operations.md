@@ -544,9 +544,16 @@ call `@repo` and have **0** direct `@db` references (was 131/28); `@db` appears 
 files and no launch/file-fact rows directly — its DB writes are project rows (`/api/projects`), tool/build/grant/control-event rows
 (`/api/tool-proposals`, `/mcp`) and person registry rows (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`)
 through `console/repo` → `console/db`, with artifact files written by `console/launcher/tools.mbt`, secret/skill bytes by
-`console/launcher/{secrets,skills}.mbt`, and the managed toolhost container by `console/launcher/toolhost.mbt`. `console/core` production code
-imports no `console/db`: it owns domain records (`ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`) and an audit sink port installed by the
-server (`repo.audit_sink()`), so the same append-only `console_audit` rows (detail included) are still written through `console/db`. The
+`console/launcher/{secrets,skills}.mbt`, the retention sweep and derived MCP catalogs by
+`console/durable/{retention,mcp_catalog}.mbt`, and the managed toolhost container by
+`console/launcher/toolhost.mbt`. `console/core` production code imports no `console/db` and does
+no filesystem I/O: it owns domain records (`ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`),
+the pure quota sum and secret-id validation, an audit sink port installed by the server
+(`repo.audit_sink()`), and the `McpCatalogSink`/`SecretReadPort` ports installed by
+`console/server`'s `build_state`; the same append-only `console_audit` rows (detail included) are
+still written through `console/db`, catalog file I/O and secret read/health live in
+`console/durable` (which imports no core), and secret write/delete stays in
+`console/launcher/secrets.mbt`. The
 toolhost reads `<home>/tools/active` and its own state under `<home>/tools/state/idempotency.json`, writes only that state, and never reads or writes `console.db`. The DB
 is host-owned and outside the agent's write reach (local `/state` read-only; on K8s on the console's own PVC); it is not encrypted and has no per-user
 ACLs — the token holder can read every row, and backups must be protected like session records and the audit ledger. `DELETE`/stop/rollback errors and
@@ -559,20 +566,31 @@ checkpoint, warnings}`). The newest 200 valid events are returned (`events_trunc
 journal. The hash chain is `verified`/`broken`/`absent`/`unreadable`; a checkpoint is `verified` (a lagging checkpoint with a matching digest
 stays verified with `events_after_checkpoint`), `stale` (digest mismatch or `journalSeq` ahead of the journal), `missing` or `invalid`. The
 route writes nothing, repairs nothing, records no audit row and returns no token; `unknown` starts and stale checkpoints are facts, never
-advice or a retry signal. There is no browser view for the facts yet.
+advice or a retry signal. There is no browser view for the facts yet. The same package also
+holds the Phase 3 file adapters — `retention.mbt` (ephemeral-only sweep), `usage_ledger.mbt`
+(usage-ledger read; core keeps the pure sum), `mcp_catalog.mbt` (catalog writes through core's
+`McpCatalogSink`) and `secrets.mbt` (read/health through core's `SecretReadPort`) — while the
+journal/checkpoint/transcript read model remains read-only; the `console/durable` package
+imports no core.
 
 **Storage layers and remaining debt (ADR 0037).** [ADR 0037](adr/0037-durable-and-sqlite-layers.md) sets the **target** layering
 (interfaces → core/ports → durable adapter `console/durable`, repository layer `console/repo`, SQLite adapter `console/db`, runtime adapter
-`console/launcher`) and one writer per fact; today only the audit sink is a core-held port, while `console/server` calls `console/repo`/`console/durable` and `console/launcher` calls `console/repo`
+`console/launcher`) and one writer per fact; core now holds three composition-installed ports
+(`ConsoleAuditSink`, `McpCatalogSink`, `SecretReadPort`) and does no filesystem I/O, while `console/server` calls `console/repo`/`console/durable` and `console/launcher` calls `console/repo`
 directly (target vs implemented diagram in [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane)). The matrix is in
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane). Implemented: Phase 1 (core off `@db` with domain
 records + audit sink port; console continuation via host `--resume`; managed toolhost `tools/state` mount); Phase 2 read model
 (`console/durable` + read-only `GET /api/sessions/{id}/journal`, described above); Phase 3 repository layer (`console/repo`; server/launcher
-direct `@db` **0/0**, `@db` only in `console/db` and `console/repo`, 6 `ok` gate lines). Not implemented / debt: the file store still lives
-in `console/launcher` and there is no journal UI (Phase 2 remainder); core's remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and
-the Postgres seam remain Phase 3/ADR 0032; no schema-v7 outbox or reconciler (Phase 4) — durable-first is the target rule, and today's
-explicit ordering/rollback is what holds while a crash between a DB row and a derived file can still leave the projection missing/stale
-until the next explicit boundary. Console continuation is person-triggered only;
+direct `@db` **0/0**, `@db` only in `console/db` and `console/repo`) and core filesystem closure (production core filesystem-free;
+retention, usage-ledger read, MCP catalog writes and secret read/health in `console/durable` behind core ports; the layer gate's **7** `ok`
+lines / **92** production files / 8 manifests add core's no-`@fs` rule). Not implemented / debt: the **main** file/blob store still lives
+in `console/launcher` and there is no journal UI (Phase 2 remainder); the target repository/runtime/durable ports for the remaining file/store
+operations and the Postgres seam remain Phase 3/ADR 0032; no schema-v7 outbox or reconciler (Phase 4) — durable-first is the target rule,
+and today's explicit ordering/rollback is what holds while a crash between a DB row and a derived file (for example an MCP catalog) can
+still leave the projection missing/stale until the next explicit boundary; nothing auto-adopts, auto-repairs, auto-retries or auto-resumes,
+and `unknown` stays unknown. Catalog writes and retention are explicit-boundary durable maintenance, not policy/advice/auto-retry; the secret
+read side returns bytes only to the core/server lease/discovery path and never logs, stores in DB or passes them in argv; nothing writes
+the journal/checkpoint. Console continuation is person-triggered only;
 no auto-resume/retry/replay; a missing-journal legacy session runs the new task and states that no journal exists; empty `--resume` with no
 journal still errors. `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate.
 
@@ -585,7 +603,7 @@ secret store leaves providers/MCP servers without credentials (clear lease failu
 snapshots, `tools/` and catalogs on `limes-console-state`; human bytes/`project.md` on `limes-human-channels`; repo seeds/session records on the
 shared claim. Pushed branches live in the remote; `git.token` is a separate secret.
 
-**Retention, quotas and deletion.** Quotas and retention inputs come from `launches`; the audit view from `console_audit`. The **Retention** view shows the report (`GET /api/retention`) and runs the two-step confirmed prune (`POST /api/retention/prune`); the same endpoints are the automation path. Retention prunes only
+**Retention, quotas and deletion.** Quotas and retention inputs come from `launches`; the audit view from `console_audit`. The **Retention** view shows the report (`GET /api/retention`) and runs the two-step confirmed prune (`POST /api/retention/prune`); the same endpoints are the automation path. The sweep lives in `console/durable/retention.mbt` (startup/timer from `console/src` and the API handlers). Retention prunes only
 `ephemeral/`. `DELETE /api/sessions/{id}` removes containers/Pods and keeps files and DB rows; `DELETE /api/projects/{id}` removes only the project
 row; staging is TTL-swept; sources, repo seeds, artifacts and human files are not pruned. Tool proposals/builds/grants/control events are not pruned
 in Phase 1 (reject/revoke keeps rows and candidate artifacts; revoke removes the active directory); quotas cap 200 live and 64 pending. Automated DB

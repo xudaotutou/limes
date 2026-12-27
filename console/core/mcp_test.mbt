@@ -37,6 +37,10 @@ fn mcp_allow(
 
 ///|
 test "mcp control: leases a credential, applies the per-server allowlist and renders policy" {
+  // The secret read goes through core's composition-installed `SecretReadPort`; core tests
+  // install the file-backed test port (production installs `console/durable` in the server).
+  install_test_secret_read_port()
+  defer @core.clear_secret_read_port()
   let root = temp_dir("mcp-control")
   let secrets = root + "/secrets"
   @fs.create_dir(secrets)
@@ -112,6 +116,8 @@ test "mcp control: leases a credential, applies the per-server allowlist and ren
 
 ///|
 test "mcp control: a missing credential file and an unset credential fail closed" {
+  install_test_secret_read_port()
+  defer @core.clear_secret_read_port()
   let root = temp_dir("mcp-missing")
   let secrets = root + "/secrets"
   @fs.create_dir(secrets)

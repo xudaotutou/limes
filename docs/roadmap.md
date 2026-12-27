@@ -53,11 +53,17 @@ delete). **Storage layers (2026-12-27, [ADR 0037](adr/0037-durable-and-sqlite-la
 Phase 1 makes console continuation use the host's explicit `--resume` briefing, gives the
 managed toolhost a durable `<home>/tools/state` mount/env, takes `console/core` off `console/db`
 (domain records + audit sink port) and adds the `scripts/check-console-layers.sh` gate; the
-same-day wave-2 closure adds the read-only `console/durable` model + `GET /api/sessions/{id}/journal`
+same-day wave-2 closure adds the `console/durable` read model + `GET /api/sessions/{id}/journal`
 (facts only, no UI, no decisions) and the `console/repo` repository layer, driving
 server/launcher direct `@db` to **0/0** (was 131/28; `@db` only in `console/db` and `console/repo`).
-Remaining: file-store split out of `console/launcher`, a journal UI, core's remaining
-filesystem reads/writes + the Postgres seam, and the schema-v7 outbox/reconciler (Phase 4). **K8s toolhost
+**Wave 3** closes core's filesystem access: production `console/core` is filesystem-free and
+keeps policy/validation/records behind three composition-installed ports, while `console/durable`
+owns the file adapters — retention (`ephemeral/` only), usage-ledger read, derived MCP catalog
+writes and secret read/health (write/delete stays in `console/launcher`); the layer gate is now
+**7 `ok`** lines / **92** production files and the security gate allows durable writes only for
+retention and catalogs. Remaining: the main file-store split out of `console/launcher` (Phase 2),
+a journal UI, the target repository/runtime/durable ports and the Postgres seam (Phase 3), and
+the schema-v7 outbox/reconciler (Phase 4). **K8s toolhost
 lifecycle and skill delivery remain the platform follow-up**; a browser Audit view and narrow
 concurrency/real-runtime coverage are still open.
 
@@ -931,8 +937,10 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
 - **Secret-file health and one read validation.** `GET /api/secrets` adds `available`/`problem`;
   provider/MCP views add `credential_health`; the UI shows "set (value file missing)" and
   "value file: missing" instead of claiming "set" after a DB-only restore. Provider/MCP leases,
-  MCP discovery and the health checks share `console/core/secrets.mbt` (id shape, no symlink,
-  regular file); errors never include a value or a path.
+  MCP discovery and the health checks share the core secret read path (id shape, no symlink,
+  regular file); errors never include a value or a path. (Since wave 3 the read/health file I/O
+  is `console/durable/secrets.mbt` behind core's `SecretReadPort`; core's `secrets.mbt` keeps the
+  pure id shape and the port.)
 - **Skills lifecycle and atomicity.** `PUT /api/skills/{name} {enabled}` disables by moving the
   bytes to the hidden `.disabled-<name>` directory the host scan skips (enable moves them
   back); a re-import replaces/re-enables; **Update** prefills the import form. Multi-skill
@@ -971,10 +979,12 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane),
 [limitations](limitations.md), [verification](verification.md).
 
-The storage-layering decision shipped in two waves on main; it adds no DB, schema version or WIT
+The storage-layering decision shipped in three waves on main; it adds no DB, schema version or WIT
 import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt measurable;
 **wave 2 (Phase 2 read model + Phase 3 repository layer)** adds `console/durable` with
-`GET /api/sessions/{id}/journal` and `console/repo`, closing the direct-`@db` debt.
+`GET /api/sessions/{id}/journal` and `console/repo`, closing the direct-`@db` debt;
+**wave 3** makes production `console/core` filesystem-free and moves retention, the usage-ledger
+read, MCP catalog writes and secret read/health into `console/durable` behind core ports.
 
 ### Wave 1 — Phase 1
 
@@ -1024,18 +1034,21 @@ import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt
   `{session, available, events, summary, checkpoint, warnings}`. It writes nothing, repairs
   nothing, records no audit row, returns no token, has no model route/prompt and no advice/
   recommendation wording; a stale checkpoint or unknown start is a fact. **MoonBit tests +15**
-  (durable +13, server +2; 806 total). No browser UI; API only.
+  (durable +13, server +2; 806 total at wave 2, 813 after wave 3). No browser UI; API only.
 - **`console/repo` repository layer (Phase 3).** Domain records and persistence use cases for the
   control plane; `console/server` and `console/launcher` call `@repo`, so their production
   direct `@db` is **0/0** (was 131/28). `@db`/`limes/console/db` now appear only in `console/db`
   and `console/repo` (server/launcher keep `console/db` only in test-only manifest blocks);
   `repo.audit_sink()` backs core's audit port; row mapping is private to repo/db. The layer gate
-  (`scripts/check-console-layers.sh`, 6 `ok` lines, 88 production files / 8 manifests) holds
-  the server/launcher ceilings at 0/0 and keeps core and durable off both. Behavior unchanged
+  (`scripts/check-console-layers.sh`, 6 `ok` lines / 88 production files at wave 2; **7** /
+  **92** after wave 3 below) holds the server/launcher ceilings at 0/0 and keeps core and durable
+  off both. Behavior unchanged
   (audit actions/detail, read API, projects, file facts, skills rollback, tool proposals,
   MCP discovery, provider/MCP/active-tool loading, toolhost status).
-- **Not implemented, stated honestly:** file/blob-store extraction out of `console/launcher`
-  (Phase 2); a journal UI; core's remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and the
+- **Not implemented after wave 2 (wave 3 below closes core filesystem access):** file/blob-store
+  extraction out of `console/launcher`
+  (Phase 2); a journal UI; core's remaining filesystem reads/writes (closed in wave 3: retention,
+  usage-ledger read, MCP catalog writes and secret read/health move behind core ports); the
   Postgres seam (Phase 3); the schema-v7 outbox and reconciler (Phase 4); K8s toolhost
   lifecycle/skill delivery (parked). The target rule is durable-first, but a crash between a DB row and
   a derived file can leave the projection missing/stale until the next explicit boundary;
@@ -1046,6 +1059,51 @@ import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt
   read-only, no policy words, traversal-safe ids) and route tests (405/401/400/404/200, no
   audit, no writes); existing server/launcher/db tests updated only where records moved;
   layer gate. Current totals: [verification](verification.md).
+
+### Wave 3 — core filesystem closure
+
+- **Production `console/core` is filesystem-free (Phase 3 remainder).** `@fs` appears only in
+  core test files and `moonbitlang/x/fs` is a test-only import; core keeps policy, validation
+  and records behind three composition-installed ports: `ConsoleAuditSink` (existing),
+  `McpCatalogSink` (`write_catalog`/`write_session_catalog`/`list_session_ids`; install/clear)
+  and `SecretReadPort` (`read`/`health`; install/clear), plus pure `secret_id_is_valid`.
+  `quota.mbt` keeps only pure `sum_spend`/`sum_spend_text`; the retention module and the FS
+  helpers (`lstat_kind`/`create_dir_all`/`remove_entry`) are gone from core.
+- **`console/durable` owns the file adapters (no core import).** `retention.mbt` is the moved
+  sweep (only `<home>/ephemeral/*`, never `sessions/`; `EPHEMERAL_DIR`, `DAY_SECONDS`,
+  `RETENTION_INTERVAL_SECS`, `cutoff_for`, `candidates`, `prune`, `log_report`,
+  `run_periodically`, `now_seconds`, `utf8_byte_compare`); `usage_ledger.mbt` is the file read
+  (`read_usage_ledger`; missing = empty; Rust-style errors; invalid UTF-8 reported, not lossy);
+  `mcp_catalog.mbt` writes `<home>/mcp/catalog.json` + `<home>/mcp/catalogs/<session>.json` and
+  returns the raw candidate list (`mcp_catalog_sink()`); `secrets.mbt` is the read/health side
+  (`secret_read_sync`/`secret_health`; read-only). Only `console/launcher/secrets.mbt` writes or
+  deletes secret values.
+- **Composition and gates.** `console/server`'s `build_state` installs the audit sink, the
+  durable MCP catalog sink and the durable secret read port (mapping durable fields onto the
+  core ports; durable imports no core); its retention handlers use `@durable`,
+  `enforce_spend_quota` composes `@durable.read_usage_ledger` + `@core.sum_spend_text`, and
+  `mcp_registry`/`mcp_discovery`/`registries` keep calling core methods/`secret_*` through the
+  installed ports; `console/src/main` uses `@durable.run_periodically`. The layer gate
+  (`scripts/check-console-layers.sh`) adds core's no-`@fs` rule, now prints **7** `ok` lines and
+  walks **92** production files / 8 manifests (server/launcher `@db` still **0/0**); the
+  security gate allows durable writes only for `retention.mbt` and `mcp_catalog.mbt` and checks
+  retention-only-ephemeral on the durable module.
+- **Verification.** Durable tests: retention 6, usage ledger 3, MCP catalog 3, secret read/health
+  2 (+14; durable 27 total); core −7 (6 retention + 2 quota-file tests moved, 1 FS secret test
+  replaced by 2 port/validation tests; core 66 total); MoonBit 813 total. The rest of the
+  durable read model (13) and the journal route tests (2 server) are unchanged.
+- **Freehand.** Core keeps the policy/validation/records; durable owns only the file adapters
+  and read model. Catalog writes and retention are explicit-boundary durable maintenance, not
+  policy, advice, auto-repair or auto-retry; the secret read returns bytes only to the
+  core/server lease/discovery path and is never logged, stored in DB or passed in argv; nothing
+  writes the journal/checkpoint; `unknown` stays unknown.
+- **Still not implemented:** the main file/blob store remains in `console/launcher` (Phase 2
+  remainder); no journal UI (API only); no schema-v7 outbox or reconciler (Phase 4; durable-first
+  is the target rule, a crash between DB and a derived file can still leave it missing/stale
+  until the next explicit boundary, and nothing auto-adopts/repairs/retries/resumes); the
+  Postgres seam and target repository/runtime/durable ports for the remaining file/store operations
+  remain Phase 3; `session.db`/`usage.db` remain ADR 0032 Phase 2; K8s toolhost
+  lifecycle/skill delivery stay parked.
 
 ## v0.21.2 — MCP tool discovery
 

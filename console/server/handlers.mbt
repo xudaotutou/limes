@@ -1832,8 +1832,8 @@ fn handle_tools(state : ServerState) -> Result[ApiReply, ApiError] {
 /// `GET /api/retention` — what the next sweep would remove.
 fn handle_retention(state : ServerState) -> Result[ApiReply, ApiError] {
   let days = state.config.retention_days
-  let now = @core.now_seconds()
-  let candidates = @core.candidates(state.config.home, days, now)
+  let now = @durable.now_seconds()
+  let candidates = @durable.candidates(state.config.home, days, now)
   let items : Array[@json.Json] = []
   for candidate in candidates {
     items.push(
@@ -1846,13 +1846,13 @@ fn handle_retention(state : ServerState) -> Result[ApiReply, ApiError] {
       }),
     )
   }
-  let root = @core.join_path(state.config.home, @core.EPHEMERAL_DIR)
+  let root = @core.join_path(state.config.home, @durable.EPHEMERAL_DIR)
   Ok(
     reply(
       200,
       Json::object({
         "candidates": Json::array(items),
-        "cutoff": json_u64(@core.cutoff_for(days, now)),
+        "cutoff": json_u64(@durable.cutoff_for(days, now)),
         "days": json_u64(days),
         "enabled": json_bool(days > 0UL),
         "root": Json::string(root),
@@ -1865,9 +1865,9 @@ fn handle_retention(state : ServerState) -> Result[ApiReply, ApiError] {
 /// `POST /api/retention/prune` — run the sweep now.
 fn handle_retention_prune(state : ServerState) -> Result[ApiReply, ApiError] {
   let days = state.config.retention_days
-  let now = @core.now_seconds()
-  let report = @core.prune(state.config.home, days, now)
-  @core.log_report(report)
+  let now = @durable.now_seconds()
+  let report = @durable.prune(state.config.home, days, now)
+  @durable.log_report(report)
   Ok(
     reply(
       200,

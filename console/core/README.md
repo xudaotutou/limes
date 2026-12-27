@@ -1,16 +1,21 @@
 # console/core
 
-The framework-free core of the MoonBit console: startup configuration, session-id
-validation, single-person bearer-token authentication, the console's own audit trail port
-(25 actions; the SQLite `console_audit` rows are written by the sink `console/server`
-installs), provider/MCP control over core records and the console secret store, the
-per-owner spend quota reader and retention of disposable `ephemeral/` workspace copies.
+The framework-free, **filesystem-free** core of the MoonBit console: startup configuration,
+session-id validation, single-person bearer-token authentication, the console's own audit
+trail port (25 actions; the SQLite `console_audit` rows are written by the sink
+`console/server` installs), provider/MCP control over core records and the console secret
+store, the catalog shape/enable rule/rewrite set, the pure per-owner spend summation and the
+secret-id shape.
 
-It has no MoonBack dependency, no socket code and **no `console/db` import** (ADR 0037):
-audit writes go through the composition-installed `ConsoleAuditSink` port, and the server
+It has no MoonBack dependency, no socket code, **no `console/db` import and no filesystem I/O
+in production** (ADR 0037): `@fs` is a test-only import. Core keeps policy, validation and
+records behind three composition-installed ports: `ConsoleAuditSink`, `McpCatalogSink` (the
+`<home>/mcp` catalogs) and `SecretReadPort` (the secret store's read/health side). The server
 maps `console/repo` records onto core `ProviderRecord`/`McpServerRecord`/`ActiveToolRecord`
-values. `console/server` maps HTTP requests onto these functions and installs the
-repository-backed audit sink (`repo.audit_sink()`); `console/launcher` and `console/src`
+values; `console/server` maps HTTP requests onto these functions and installs the
+repository-backed audit sink (`repo.audit_sink()`) plus the durable catalog sink and secret
+read port; `console/durable` owns the file adapters (retention, usage-ledger read, MCP
+catalogs, secret read/health) and imports no core; `console/launcher` and `console/src`
 consume the configuration. The port
 follows the earlier Rust console's rules and error text, with the intentional differences
 listed under "Differences from Rust".
@@ -22,8 +27,9 @@ person on owner and audit fields. There are no per-user identities, roles, alter
 authentication modes or JWT/SSO support. Owner fields are attribution, not access control.
 
 The one non-negotiable rule lives in config: **no token, no process**. `console/core` itself
-names no secret value; `provider.mbt`/`mcp.mbt` resolve a `credential_ref` from the console
-secret store only to build an internal lease, and config parses the secret-store path
+names no secret value; `provider.mbt`/`mcp.mbt` resolve a `credential_ref` through the
+composition-installed `SecretReadPort` (the file read is `console/durable/secrets.mbt`) only
+to build an internal lease, and config parses the secret-store path
 (`LIMES_CONSOLE_SECRETS_DIR`), the toolhost settings and (K8s/legacy only) the *path* of a
 gateway key file / the *name* of a K8s Secret (`LauncherSettings.provider_key_file` /
 `key_secret`).
@@ -35,10 +41,14 @@ gateway key file / the *name* of a K8s Secret (`LauncherSettings.provider_key_fi
 
 Tests are black-box (`*_test.mbt`) and entirely offline: config defaults/refusals for every
 `LIMES_*` variable (including the removed auth variables being ignored), id traversal rules,
-the shared-token identity and user-name rules, public paths and 401s, and
-audit/quota/retention behaviour on throwaway directories under `/tmp`; audit tests exercise
-the sink port with an in-memory sink and the no-sink path (the SQLite rows are covered by
-`console/server/audit_sink_wbtest.mbt` and `console/db` tests).
+the shared-token identity and user-name rules, public paths and 401s, audit behaviour with an
+in-memory sink and the no-sink path (the SQLite rows are covered by
+`console/server/audit_sink_wbtest.mbt` and `console/db` tests), the pure quota summation,
+secret-id shape validation and the `SecretReadPort` (fake-port delegation and missing-port
+behaviour), and the `McpCatalogSink` port (an in-memory sink plus no-sink failure). Core tests
+may use the test-only `@fs` import to build small fixtures; the file-backed retention,
+usage-ledger, catalog and secret tests live in `console/durable`. The layer gate checks that
+production core stays filesystem-free.
 
 ## Public API
 
@@ -96,8 +106,9 @@ secrets.
   `LAUNCHER_STATE_PVC_VAR`, `LAUNCHER_AUDIT_PVC_VAR`, `LAUNCHER_HUMAN_PVC_VAR`,
   `LAUNCHER_USER_VAR`, `LAUNCHER_SELINUX_VAR`, `LAUNCHER_PULL_VAR`,
   `PROVIDER_KEY_FILE_VAR`, `MAX_SESSIONS_VAR`, `MAX_SPEND_VAR`,
-  `RETENTION_DAYS_VAR`, `AUDIT_FILE_VAR`, `DEFAULT_*`, `api_styles`,
-  `RETENTION_INTERVAL_SECS` (6 h).
+  `RETENTION_DAYS_VAR`, `AUDIT_FILE_VAR`, `DEFAULT_*`, `api_styles`.
+  `RETENTION_DAYS_VAR` stays in config; `EPHEMERAL_DIR`, `DAY_SECONDS` and
+  `RETENTION_INTERVAL_SECS` (6 h) moved to `console/durable` with the sweep.
 - Removed variables are ignored, never read and never refused: `LIMES_CONSOLE_AUTH`,
   `LIMES_CONSOLE_USER_HEADER`, `LIMES_CONSOLE_PROXY_SECRET`,
   `LIMES_CONSOLE_PROXY_SECRET_HEADER`, `LIMES_CONSOLE_ADMIN_USER`,
@@ -207,40 +218,44 @@ error messages mirror `console/launcher/config.mbt`.
   `"owner": "<owner>"` count; `cost_usd` must be a finite positive number (negative
   corrections clamp to zero, `null`/non-number lines are skipped); malformed lines are
   skipped.
-- `spend_usd_for_owner(path, owner) -> Result[Double, String]`: a missing ledger (or a
-  broken symlink) is `Ok(0.0)`, as Rust's `ErrorKind::NotFound` is. Any other read failure
-  is `Err` carrying the Rust `std::io::Error` display text `<strerror> (os error
-  <errno>)` — for example `Is a directory (os error 21)` when the ledger path is a
-  directory, which is what the API's `could not read the usage ledger <path> to check the
-  spend quota: {error}` prefix expects. The read is strict UTF-8: invalid bytes report
-  `stream did not contain valid UTF-8`, exactly like Rust's `fs::read_to_string` (a
-  lossy read would have counted a corrupt ledger instead of surfacing it).
+- The file read moved to `console/durable/usage_ledger.mbt` (`read_usage_ledger`: a missing
+  ledger — including a broken symlink — reads as empty; unreadable paths carry Rust
+  `std::io::Error` display text `<strerror> (os error <errno>)`, e.g. `Is a directory (os
+  error 21)`; strict UTF-8, invalid bytes report `stream did not contain valid UTF-8`,
+  never a lossy read). `console/server` composes it with `sum_spend_text` for
+  `LIMES_MAX_SPEND_USD_PER_OWNER`; core no longer touches the ledger file.
 
-### Retention (`retention.mbt`)
+### Ports (`mcp_catalog.mbt`, `secrets.mbt`)
 
-- `EPHEMERAL_DIR` (`ephemeral`), `DAY_SECONDS`, `cutoff_for(days, now)` (saturating).
-- `PruneCandidate { session, path, last_modified, age_days, bytes }` (path is always
-  `ephemeral/<session>`; `bytes` is apparent bytes under the tree, 0 for a symlink).
-  Candidates are ordered by session name in **UTF-8 byte order**, matching Rust's
-  `String::cmp` via `utf8_byte_compare` (MoonBit's `String::compare` is shortlex, which
-  would put `old-run` before `old-empty`).
-- `PruneReport { days, cutoff, removed, bytes_freed, errors }` (`bytes_freed` is mutable;
-  the others are read-only for consumers).
-- `candidates(home, days, now) -> Array[PruneCandidate]` (sorted by session name in
-  UTF-8 byte order, like Rust's `String::cmp`; `days == 0` or a missing `ephemeral/`
-  yields empty; hidden entries ignored; symlinks are never traversed; age is the newest
-  modification under the entry).
-- `prune(home, days, now) -> PruneReport` removes only entries candidates reports, builds
-  every path below `<home>/ephemeral`, re-checks that each entry name is a plain component,
-  unlinks a symlink instead of following it, and reports one entry's failure without
-  stopping the sweep. `sessions/` is never read, changed or removed.
-- `log_report(report)` prints one line per sweep; `run_periodically(home, days)` prunes now
-  and then every `RETENTION_INTERVAL_SECS`, logging each sweep.
-- JSON shapes for the API: `GET /api/retention` returns `{days, enabled, cutoff, root,
-  candidates}` where `root = home + "/" + EPHEMERAL_DIR` and each candidate has fields
-  `session, path, last_modified, age_days, bytes`; `POST /api/retention/prune` returns the
-  `PruneReport` fields `days, cutoff, removed, bytes_freed, errors` (Rust field order).
-  The server builds the JSON from these public fields.
+- `McpCatalogSink { write_catalog : (String, @json.Json) -> Result[Unit, String],
+  write_session_catalog : (String, String, @json.Json) -> Result[Unit, String],
+  list_session_ids : (String) -> Array[String] }` — installed at composition
+  (`install_mcp_catalog_sink`; `clear_mcp_catalog_sink` for tests). `McpControl`'s
+  `write_catalog` / `write_session_catalog` / `write_all_session_catalogs` keep the enable
+  rule, session-id validation, dedupe and UTF-8 sort, then delegate the file I/O and raw
+  candidate listing to the sink; without an installed sink they fail predictably.
+  `console/server` installs `@durable.mcp_catalog_sink()` (mapped field-for-field onto this
+  port; durable imports no core).
+- `SecretReadPort { read : (String, String) -> Result[String, String],
+  health : (String, String) -> String }` — installed by the server
+  (`install_secret_read_port`; `clear_secret_read_port` for tests). `secret_health` keeps the
+  pure `no-dir`/`invalid-id` short-circuits and delegates the rest (stable strings: `ok`,
+  `missing`, `symlink`, `not-regular`, `invalid-id`, `no-dir`, `unavailable` without a
+  port); `secret_read_sync` delegates the value read (predictable error without a port).
+  `console/server` installs `@durable.secret_read_sync`/`secret_health`. The server's
+  `mcp_registry`/`mcp_discovery`/`registries` keep calling core's methods/`secret_*`, which
+  now route through the installed ports.
+- `secret_id_is_valid(id)` is the pure `sec_` + 24 lower-case hex shape; the read/health
+  file I/O lives in `console/durable/secrets.mbt` (write/delete stays in
+  `console/launcher/secrets.mbt`), and values are never logged, stored in the DB or passed
+  in argv.
+- Retention is no longer in core: the sweep (`EPHEMERAL_DIR`, `DAY_SECONDS`,
+  `RETENTION_INTERVAL_SECS`, `PruneCandidate`, `PruneReport`, `cutoff_for`, `candidates`,
+  `prune`, `log_report`, `run_periodically`, `now_seconds`, `utf8_byte_compare`) lives in
+  `console/durable/retention.mbt` and is driven by the server's retention handlers and
+  `console/src/main`. The FS helpers (`lstat_kind`, `create_dir_all`, `remove_entry`) moved
+  with it; `internal.mbt` keeps only the pure helpers (`now_seconds`,
+  `utf8_byte_compare`, `debug_quote`, `join_path`, `dirname`).
 
 ## Differences from Rust
 
@@ -269,24 +284,20 @@ error messages mirror `console/launcher/config.mbt`.
 
 ## Known gaps / notes
 
-- `spend_usd_for_owner` decides "missing" with `@fs.path_exists` (a path removed between
-  the check and the read is re-checked after the error and still reads as zero spend).
-  Directory and OS error text is rebuilt from `@os_error.OsError`'s `raw_code~` and the
-  platform strerror that `@os_error` renders (`<strerror> (os error <errno>)`); the
-  `Is a directory (os error 21)` contract is pinned on Unix in `quota_test.mbt`. On
-  Windows the directory message comes from the same OS error table Rust uses, but is not
-  exercised on this Linux host.
+- The usage-ledger file semantics that used to live in `quota.mbt` — missing vs unreadable,
+  Rust-style `<strerror> (os error <errno>)` text, `Is a directory (os error 21)` pinned on
+  Unix, strict UTF-8 — now live in `console/durable/usage_ledger.mbt` and its tests; core only
+  keeps the pure sum. Core still exports the pure helpers (`now_seconds`,
+  `utf8_byte_compare`, `join_path`, `dirname`, `debug_quote`) for adapters/tests.
 - Audit appends rely on the single-threaded event loop and one synchronous append per line
   rather than a Rust-style mutex; `O_APPEND` still makes a second process's line appends
   atomic.
-- Retention scans `read_dir` recursively; non-UTF-8 entry names are lossily replaced by
-  `moonbitlang/x/fs` and then skipped if they contain separators/hidden prefixes, which is
-  strictly safer than treating them as entries.
-- `run_periodically` is provided for the binary's background sweep; the server's
-  `POST /api/retention/prune` should call `prune` + `log_report` directly.
-- String ordering that is part of the output contract uses `utf8_byte_compare` (Rust
-  `String::cmp` / UTF-8 byte order): retention candidates and, through them,
-  `PruneReport.removed` / `errors` and `log_report`. MoonBit's `String::compare` is
-  shortlex (length-first), so it must not be used for any ordering a client can observe.
-  Core has no other observable String ordering: quota sums follow ledger line order, audit
-  writes one line per action, and config/auth only test equality.
+- Retention's `read_dir` recursion and its non-UTF-8 entry handling live in
+  `console/durable/retention.mbt`; core no longer reads or writes the filesystem.
+- String ordering that is part of the output contract uses UTF-8 byte order (Rust
+  `String::cmp`): retention candidates and, through them, `PruneReport.removed` / `errors`
+  and `log_report` in `console/durable/retention.mbt`, which carries its own
+  `utf8_byte_compare` (MoonBit's `String::compare` is shortlex/length-first, so it must not
+  be used for any ordering a client can observe). Core has no other observable String
+  ordering: quota sums follow ledger line order, audit writes one line per action, and
+  config/auth only test equality.

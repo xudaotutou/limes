@@ -2,7 +2,10 @@
 //
 // The console may decide *who may spend and how much* (platform authority, ADR 0006) but the
 // amount itself is the gateway's evidence — usage.jsonl, written outside the sandbox, not
-// meta.json (docs/audit.md). This module is the console's read-only side of that contract:
+// meta.json (docs/audit.md). This module owns the pure summation over the ledger's text; the
+// file read lives in `console/durable/usage_ledger.mbt` (ADR 0037: core's remaining
+// filesystem reads move to the durable layer), and the server composes
+// `@durable.read_usage_ledger` with `sum_spend_text`:
 //
 // - The file is LIMES_AUDIT_FILE, or $LIMES_HOME/audit/usage.jsonl when the variable is
 //   unset — the same variable the gateway writes with.
@@ -69,59 +72,4 @@ pub fn sum_spend_text(text : String, owner : String) -> Double {
     lines.push(line.to_owned())
   }
   sum_spend(lines.iter(), owner)
-}
-
-///|
-/// The Rust `std::io::Error` text for an OS error: `<strerror> (os error <errno>)`.
-///
-/// `@os_error.OsError::to_string` renders `<context>: <strerror>` (x/fs uses contexts like
-/// `read` and `open <path>`); the strerror is everything after the last `": "`. Non-OS
-/// errors (for example a decode failure from the read) keep their own message.
-fn rust_style_os_error(error : Error) -> String {
-  match error {
-    @os_error.OsError(_, raw_code~, ..) => {
-      let rendered = error.to_string()
-      let text = match rendered.rev_find(": ") {
-        Some(index) => rendered[index + 2:rendered.length()].to_owned()
-        None => rendered
-      }
-      text + " (os error " + raw_code.to_string() + ")"
-    }
-    _ => error.to_string()
-  }
-}
-
-///|
-/// The total USD attributed to owner in the ledger at path.
-///
-/// A missing file is 0.0 (a fresh deployment, or a console that is not pointed at the
-/// gateway's ledger). An unreadable file is an error: that is an operational problem the
-/// caller should see, not silently "no spend", and its text is the Rust `std::io::Error`
-/// display the API's `could not read the usage ledger <path> to check the spend quota: {error}`
-/// prefix expects: `<strerror> (os error <errno>)`, e.g. `Is a directory (os error 21)`
-/// for a directory ledger. Invalid UTF-8 reports `stream did not contain valid UTF-8`,
-/// exactly as Rust's `fs::read_to_string` does.
-pub fn spend_usd_for_owner(
-  path : String,
-  owner : String,
-) -> Result[Double, String] {
-  // A missing path (including a broken symlink) is zero spend, as Rust's
-  // ErrorKind::NotFound is.
-  if !@fs.path_exists(path) {
-    return Ok(0.0)
-  }
-  let bytes = @fs.read_file(path) catch {
-    error => {
-      // A file removed between the existence check and the read is still "missing" rather
-      // than an operational error.
-      if !@fs.path_exists(path) {
-        return Ok(0.0)
-      }
-      return Err(rust_style_os_error(error))
-    }
-  }
-  let text = @utf8.decode(bytes, ignore_bom=false) catch {
-    _ => return Err("stream did not contain valid UTF-8")
-  }
-  Ok(sum_spend_text(text, owner))
 }

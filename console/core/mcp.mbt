@@ -452,9 +452,11 @@ pub fn McpControl::catalog_json(
 }
 
 ///|
-/// Write the default catalog under `<home>/mcp/catalog.json`. Session containers mount the
-/// console home read-only at `/state`, so no new bind mount or secret is involved. The
-/// catalog is discovery data only; the gateway's per-session policy remains authoritative.
+/// Write the default catalog under `<home>/mcp/catalog.json` through the installed
+/// `McpCatalogSink` (`console/server` installs `console/durable` at composition time; tests
+/// may install an in-memory sink). Session containers mount the console home read-only at
+/// `/state`, so no new bind mount or secret is involved. The catalog is discovery data only;
+/// the gateway's per-session policy remains authoritative.
 pub fn McpControl::write_catalog(
   self : McpControl,
   home : String,
@@ -462,18 +464,11 @@ pub fn McpControl::write_catalog(
   if !self.enabled {
     return Ok(())
   }
-  let dir = home + "/mcp"
-  match create_dir_all(dir) {
-    Ok(_) => ()
-    Err(error) =>
-      return Err("cannot create the MCP catalog directory: " + error)
+  let sink = match require_mcp_catalog_sink() {
+    Ok(sink) => sink
+    Err(error) => return Err(error)
   }
-  let path = dir + "/catalog.json"
-  @fs.write_string_to_file(path, self.catalog_json("").stringify()) catch {
-    @fs.IOError(message) =>
-      return Err("cannot write the MCP catalog: " + message)
-  }
-  Ok(())
+  (sink.write_catalog)(home, self.catalog_json(""))
 }
 
 ///|
@@ -645,9 +640,11 @@ pub fn McpControl::with_dynamic(
 
 ///|
 /// Write the per-session catalog `<home>/mcp/catalogs/<session>.json` (same shape as
-/// `policy_json(session)`). Called before a session launches, on control changes for the
-/// existing sessions, and on demand from the gateway's policy/lease request. Discovery
-/// data only; the gateway's per-session policy remains authoritative.
+/// `policy_json(session)`) through the installed `McpCatalogSink`. The session id is
+/// validated before any write; the sink owns the file I/O and error text. Called before a
+/// session launches, on control changes for the existing sessions, and on demand from the
+/// gateway's policy/lease request. Discovery data only; the gateway's per-session policy
+/// remains authoritative.
 pub fn McpControl::write_session_catalog(
   self : McpControl,
   home : String,
@@ -666,30 +663,19 @@ pub fn McpControl::write_session_catalog(
       )
     Ok(_) => ()
   }
-  let dir = home + "/mcp/catalogs"
-  match create_dir_all(dir) {
-    Ok(_) => ()
-    Err(error) =>
-      return Err("cannot create the MCP catalog directory: " + error)
+  let sink = match require_mcp_catalog_sink() {
+    Ok(sink) => sink
+    Err(error) => return Err(error)
   }
-  let path = dir + "/" + session_id + ".json"
-  @fs.write_string_to_file(path, self.catalog_json(session_id).stringify()) catch {
-    @fs.IOError(message) =>
-      return Err(
-        "cannot write the MCP catalog for session " +
-        debug_quote(session_id) +
-        ": " +
-        message,
-      )
-  }
-  Ok(())
+  (sink.write_session_catalog)(home, session_id, self.catalog_json(session_id))
 }
 
 ///|
 /// Rewrite the per-session catalogs for every session that exists in `<home>/sessions/`
-/// plus every catalog file already under `<home>/mcp/catalogs/`. Used after a control
-/// change (server/provider/MCP mutation, tool grant/reject/revoke, toolhost lifecycle) and
-/// at startup.
+/// plus every catalog file already under `<home>/mcp/catalogs/`. The sink returns the raw
+/// candidate names; core validates them, sorts in UTF-8 byte order and dedupes before
+/// writing each catalog. Used after a control change (server/provider/MCP mutation, tool
+/// grant/reject/revoke, toolhost lifecycle) and at startup.
 pub fn McpControl::write_all_session_catalogs(
   self : McpControl,
   home : String,
@@ -697,29 +683,12 @@ pub fn McpControl::write_all_session_catalogs(
   if !self.enabled {
     return Ok(())
   }
+  let sink = match require_mcp_catalog_sink() {
+    Ok(sink) => sink
+    Err(error) => return Err(error)
+  }
   let sessions : Array[String] = []
-  let catalog_dir = home + "/mcp/catalogs"
-  let catalog_entries : Array[String] = match lstat_kind(catalog_dir) {
-    Some(@fs.Directory) =>
-      (@fs.read_dir(catalog_dir) catch { @fs.IOError(_) => [] }).to_owned()
-    _ => []
-  }
-  for name in catalog_entries {
-    if name.has_suffix(".json") {
-      let id = name[:name.length() - 5].to_owned()
-      match validate_session_id(id) {
-        Ok(_) => sessions.push(id)
-        Err(_) => ()
-      }
-    }
-  }
-  let sessions_dir = home + "/sessions"
-  let session_entries : Array[String] = match lstat_kind(sessions_dir) {
-    Some(@fs.Directory) =>
-      (@fs.read_dir(sessions_dir) catch { @fs.IOError(_) => [] }).to_owned()
-    _ => []
-  }
-  for name in session_entries {
+  for name in (sink.list_session_ids)(home) {
     match validate_session_id(name) {
       Ok(_) => sessions.push(name)
       Err(_) => ()

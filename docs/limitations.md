@@ -649,7 +649,8 @@ picker path is unproven live. Limits and boundaries:
     argv or session env. The DB and secret store must be backed up and protected together: a DB restored
     without the store leaves providers/MCP servers without credentials, which the APIs/UI now report
     (`credential_health` / `available=false` / `problem`) and lease and discovery calls refuse through the
-    shared `console/core/secrets.mbt` validation (id shape, no symlink, regular file). There is no DB
+    shared core secret read validation (`SecretReadPort`; file I/O in `console/durable/secrets.mbt`; id shape,
+    no symlink, regular file). There is no DB
     encryption. A metadata row is not deleted automatically when its value file disappears; deleting the
     secret or fixing/restoring the file is a person action.
   - **Schema migration to v6.** `user_version = 2` added `human_files` and `artifacts.from = 'declared'`;
@@ -681,25 +682,34 @@ picker path is unproven live. Limits and boundaries:
     [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md); the static musl link was 8,702,400 bytes at v0.20.0
     (`not a dynamic executable`). `just moon-console-musl` and console images must keep building; future
     migrations are forward-only.
-  - **Storage layers: Phase 1 + Phase 2 read model + Phase 3 repository layer, with explicit remaining debt
-    ([ADR 0037](adr/0037-durable-and-sqlite-layers.md)).** `console/core` production code imports no
-    `console/db` (core domain records + an audit sink port installed at composition); `console/repo` owns
-    control-plane persistence and domain records, so `console/server`/`console/launcher` have **0** direct
-    `@db` references (was 131/28) and `@db` appears only in `console/db` and `console/repo`. The layer gate
-    `scripts/check-console-layers.sh` (6 `ok` lines, 88 production files / 8 manifests) enforces this with
-    0/0 ceilings and keeps core and durable off both. **`console/durable` is a read-only model only:** it
-    projects the host journal/checkpoint/transcript (hash chain, summary, unknown starts, waits, checkpoint
-    `verified`/`stale`/`missing`/`invalid`, warnings) behind `GET /api/sessions/{id}/journal`; it does not
-    write or repair the journal/checkpoint, project the gateway usage ledger or toolhost idempotency state, and has no
-    browser UI (API-only). The **file store still lives in `console/launcher`**; moving it to `console/durable`
-    is the remaining Phase 2 work. `console/core`'s remaining filesystem reads/writes (quota, retention, secret-store reads, MCP catalog writes) and
-    the Postgres seam remain Phase 3/ADR 0032. Console continuation passes `--resume` and the host builds the
+  - **Storage layers: Phase 1 + Phase 2 read model + Phase 3 repository layer and core filesystem closure,
+    with explicit remaining debt ([ADR 0037](adr/0037-durable-and-sqlite-layers.md)).** `console/core`
+    production code imports no `console/db` and does no filesystem I/O (`@fs` is test-only in core); core keeps
+    policy/validation/records and three composition-installed ports (`ConsoleAuditSink`, `McpCatalogSink`,
+    `SecretReadPort`). `console/repo` owns control-plane persistence and domain records, so
+    `console/server`/`console/launcher` have **0** direct `@db` references (was 131/28) and `@db` appears only in
+    `console/db` and `console/repo`. The layer gate `scripts/check-console-layers.sh` (7 `ok` lines, 92
+    production files / 8 manifests) enforces this with 0/0 ceilings, keeps core and durable off both, and adds
+    core's no-`@fs` rule; the security gate allows durable writes only for `retention.mbt` and `mcp_catalog.mbt`.
+    **`console/durable` owns the file adapters and read model but not the main file store:** it projects the
+    host journal/checkpoint/transcript (hash chain, summary, unknown starts, waits, checkpoint
+    `verified`/`stale`/`missing`/`invalid`, warnings) behind `GET /api/sessions/{id}/journal`; it runs the
+    moved retention sweep (`ephemeral/` only), the usage-ledger read (core keeps the pure sum), the derived
+    MCP catalog writes (behind core's port, `<home>/mcp` only) and the secret read/health side (behind core's
+    port; write/delete stays in `console/launcher`). It does not write or repair the journal/checkpoint, project
+    the gateway usage ledger or toolhost idempotency state into the read model, and has no browser UI
+    (API-only). The **main file/blob store (uploads, sources, workspaces, snapshots, Git, tools, skills, human
+    files and secret writes) still lives in `console/launcher`**; moving it out is the remaining Phase 2 work.
+    The target repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
+    are retained Phase 3 debt/ADR 0032. Console continuation
+    passes `--resume` and the host builds the
     factual briefing; K8s/local legacy continuation is unsupported. There is **no schema-v7 outbox and no
     reconciler** (Phase 4): the target rule is durable-first, but a crash between a DB row and a derived file (for
     example an MCP catalog) can leave the projection missing/stale until the next explicit boundary; today nothing
     auto-adopts, auto-repairs, auto-resumes or auto-retries a projection, task, tool or LLM call, and
     `unknown` stays unknown (a future outbox would retry only idempotent host-owned storage writes, never
     task/tool/LLM calls). A stale checkpoint or unknown start is reported as a fact, never a retry signal.
+    Catalog writes and retention are explicit-boundary durable maintenance, not policy/advice/auto-retry.
     `session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (Phase 3) remain separate. A backup set adds
     `<home>/tools/state/` with `tools/`; the read model adds no backup item (journal/checkpoint/transcript are
     the existing `sessions/<id>/` files); restore is a person action and never auto-runs reconcile, adopt or

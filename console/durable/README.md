@@ -1,9 +1,11 @@
-# console/durable — durable read model and file-store home (ADR 0037)
+# console/durable — durable read model, file adapters and file-store home (ADR 0037)
 
-Read-only durable facts for the console (Phase 2 of [ADR 0037](../../docs/adr/0037-durable-and-sqlite-layers.md)),
-plus the target home for the console's durable file/blob store.
+Durable facts and file adapters for the console (Phase 2 read model + Phase 3 core-filesystem
+closure of [ADR 0037](../../docs/adr/0037-durable-and-sqlite-layers.md)), plus the target home
+for the console's remaining file/blob store. It imports no `console/core`; the server maps its
+catalog and secret-read operations onto core's ports at composition time.
 
-## Implemented: read-only facts model + `GET /api/sessions/{id}/journal`
+## Read-only facts model + `GET /api/sessions/{id}/journal`
 
 `sha256.mbt` + `journal.mbt` (13 tests) read the host-owned files under
 `<home>/sessions/<id>/`:
@@ -41,21 +43,59 @@ directory without `meta.json` is still readable. The route writes nothing, repai
 records **no audit row**, returns no token and has no model route or prompt. Raw event objects
 are returned as read (`ts`/`seq`/`kind`/`data`/`prev`/`hash`/`v`, integer spelling preserved).
 
+## File adapters (Phase 3 core filesystem closure)
+
+Core keeps policy, validation and records and holds three composition-installed ports
+(`ConsoleAuditSink`, `McpCatalogSink`, `SecretReadPort`). The filesystem work behind the latter
+two lives here; `console/server` installs both durable-backed ports in `build_state`.
+
+- **Retention (`retention.mbt`, 6 tests).** The moved sweep: `EPHEMERAL_DIR`, `DAY_SECONDS`,
+  `RETENTION_INTERVAL_SECS`, `PruneCandidate`, `PruneReport`, `cutoff_for`, `candidates`,
+  `prune`, `log_report`, `run_periodically`, `now_seconds`, `utf8_byte_compare`. It removes
+  only `<home>/ephemeral/*` (never reads or removes `sessions/`), builds every path below
+  `ephemeral/`, unlinks symlinks instead of following them, and sorts candidates in UTF-8 byte
+  order. `console/server`'s retention handlers call it and `console/src/main` runs
+  `run_periodically`; the security gate's retention-only-ephemeral rule checks this module.
+- **Usage ledger (`usage_ledger.mbt`, 3 tests).** `read_usage_ledger(path)` returns the ledger
+  text: a missing path (including a broken symlink) is `Ok("")`, an unreadable path is a
+  Rust-style `<strerror> (os error <errno>)` error, invalid UTF-8 reports `stream did not
+  contain valid UTF-8`. `console/core/quota.mbt` keeps only the pure `sum_spend`/`sum_spend_text`,
+  and `console/server` composes the read with the sum for `LIMES_MAX_SPEND_USD_PER_OWNER`.
+- **MCP catalogs (`mcp_catalog.mbt`, 3 tests).** `mcp_catalog_sink()` writes
+  `<home>/mcp/catalog.json` and `<home>/mcp/catalogs/<session>.json` (creating directories
+  recursively with the pre-port error shapes) and lists raw session-id candidates from the
+  catalog and session directories. Core owns the catalog shape, enable rule, session-id
+  validation and rewrite set; `console/server` maps this value onto core's `McpCatalogSink`.
+  These are the only durable writes besides retention; they are discovery data (the gateway's
+  lease/policy remains authoritative).
+- **Secret read/health (`secrets.mbt`, 2 tests).** `secret_read_sync`/`secret_health` read the
+  console secret store's value files without following symlinks, refusing non-regular files and
+  never putting the value or a filesystem path in an error sentence. `console/server` installs
+  them as core's `SecretReadPort`; values go only to the core/server lease and discovery path
+  (health reports usability only) and are never logged, stored in the DB or passed in argv. The
+  write/delete side stays in `console/launcher/secrets.mbt`.
+
 ## Still pending (file-store home)
 
-The durable file/blob store is **still in `console/launcher`** (`files.mbt`,
-`human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`, `tools.mbt`, `secrets.mbt`,
-`skills.mbt`, `toolhost.mbt`) and migrating it here is the remaining Phase 2 work. The read
-model projects journal/checkpoint/transcript only; it does not project the gateway usage
-ledger or the toolhost idempotency state, and there is no browser journal UI yet (API only).
+The **main** file/blob store is **still in `console/launcher`** (`files.mbt`,
+`human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`, `tools.mbt`, `secrets.mbt` writes,
+`skills.mbt`, `toolhost.mbt`) and migrating it here is the remaining Phase 2 work; the target
+repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
+are Phase 3 debt. The read
+model projects journal/checkpoint/transcript only; it does not project the gateway usage ledger
+or the toolhost idempotency state, and there is no browser journal UI yet (API only). There is
+no schema-v7 outbox or reconciler (Phase 4).
 
 ## Rules
 
+- core keeps the policy/validation/records; this package owns only the file adapters and the
+  read model; catalog/retention writes are explicit-boundary durable maintenance, not policy,
+  advice, auto-repair or auto-retry;
 - durable facts are facts: no retry, replay, auto-resume, auto-enable/disable/grant,
   auto-adopt, repair or policy/advice wording (ADR 0037 Freehand check); a stale checkpoint or
   an unknown start is displayed as a fact and never acted on;
-- no `@db`/SQLite imports, no process spawn, no provider key/secret values;
-- reads never mutate: every file is opened for reading only, nothing is created, renamed or
-  rewritten;
-- file-store writes will land only through explicit durable operations in the remaining Phase 2
-  work.
+- no `@db`/SQLite imports, no core import, no process spawn, no provider-key field naming;
+- the journal/checkpoint/transcript read model never mutates: every file is opened for reading
+  only, nothing is created, renamed or rewritten; retention removes only old `ephemeral/`
+  entries; catalog writes touch only `<home>/mcp`; the secret module only reads and returns
+  bytes to the caller, never logging, storing in the DB or passing them in argv.

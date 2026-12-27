@@ -205,7 +205,7 @@ A session created through `POST /api/sessions` then produced `limes-kiri-live-3`
 | where | what runs / lives | does not |
 |---|---|---|
 | host machine | container runtime daemon (Docker/Podman/Kiri); host entry (`limes-console setup`/`start`/`down`/`bridge` Linux, `tools/limes-launcher up`/`down`/`status`/`bridge` Windows/Kiri); local-only **host bridge** (P2) + `host-bridge.json`; state home (`$LIMES_HOME`); config dir (`config.json`, console-owned `secrets/`, optional `git.token`); runtime socket | run console server, agent or gateway (`start` bootstraps); bridge runs host-side, reaches only the picked folder, never reads `console.db` or holds console/provider token |
-| console container | `limes-console serve` + static UI on `limes-console-net` as `limes-console`; `/state` rw, `/config` ro, `/config/secrets` rw, `/run/runtime.sock` ro; owns `console.db` (SQLite WAL, schema v6) via `console/db` + `console/repo`, the file store under `/state` via `console/launcher`, the secret store, imported skill bytes and MCP catalogs (`mcp/catalog.json`, per-session `mcp/catalogs/<session>.json`); reads host journal/checkpoint facts read-only via `console/durable` (`GET /api/sessions/{id}/journal`); manages the local `limes-toolhost` container | run commands, treat transcript as model memory, expose a provider key to a session's agent, **call the host bridge, spawn a process, mount a host folder or learn a host path** (P2: browser talks to the bridge; console only advertises URL/token via `GET /api/host`); holds providers/MCP/skills/secrets/toolhost state, leases one provider or MCP credential to a gateway, and probes a saved MCP server's `tools/list` only on a person request |
+| console container | `limes-console serve` + static UI on `limes-console-net` as `limes-console`; `/state` rw, `/config` ro, `/config/secrets` rw, `/run/runtime.sock` ro; owns `console.db` (SQLite WAL, schema v6) via `console/db` + `console/repo`, the main file store under `/state` via `console/launcher`, the secret store (written by launcher, read via `console/durable` behind core's port), imported skill bytes, and MCP catalogs (`mcp/catalog.json`, per-session `mcp/catalogs/<session>.json`, written by `console/durable` behind core's port); reads host journal/checkpoint facts read-only via `console/durable` (`GET /api/sessions/{id}/journal`) and runs the retention sweep from `console/durable`; manages the local `limes-toolhost` container | run commands, treat transcript as model memory, expose a provider key to a session's agent, **call the host bridge, spawn a process, mount a host folder or learn a host path** (P2: browser talks to the bridge; console only advertises URL/token via `GET /api/host`); holds providers/MCP/skills/secrets/toolhost state, leases one provider or MCP credential to a gateway, and probes a saved MCP server's `tools/list` only on a person request |
 | session agent container/Pod | `limes` + agent component + model commands; no provider key; local/socket sessions get `<home>/skills` read-only at `/skills` | read console `/config`, the secret store, the gateway lease or usage ledger |
 | session gateway container (same network namespace as agent) | `limes-llm-gateway`; leases provider/MCP credential from the console (`http://limes-console:18991` on socket path); writes only its usage ledger (`/audit`) | run commands or read transcript/workspace |
 | local toolhost (console-managed) | `limes-toolhost` container from `limes-toolhost:dev` / `ghcr.io/xudaotutou/limes-toolhost` on `limes-console-net`; the console starts/stops/restarts it and reports status; directory mode (`serve --tools-dir /tools`) serves the console-materialized set at `/mcp/<name>`, hot reload; manual mode (`serve <manifest...>`) serves at `/mcp`; an external `LIMES_TOOLHOST_URL` overrides and sets mode `external`; reads the active directory and its own `<home>/tools/state/idempotency.json`, and writes only that state | hold a key, compiler or DB; read/write `console.db`; be published publicly |
@@ -277,10 +277,10 @@ The split is by **trust domain and writer**, not by convenience:
 
 | domain | where | writer | why there |
 |---|---|---|---|
-| **console control plane** | `<home>/console.db` (+ `-wal`/`-shm`), SQLite WAL, `0600` | `console/db` via `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1) — calls go through `console/repo` (domain records and persistence use cases; `@db` appears only in `console/db` and `console/repo`, server/launcher direct `@db` is **0**); the repository-backed audit sink backs core's audit port; `console/core` production code does not import `console/db`; legacy importer once | launches, `request_id` idempotency, quota/retention inputs, `console_audit` (25 actions), `file_sessions`/`sources` (Git columns)/`human_files`/`artifacts`/`projects` metadata, ADR 0033 `tools`/`tool_builds`/`capability_grants`/append-only `control_events`, and ADR 0035 `providers`/`provider_sessions`/`mcp_servers`/`mcp_server_sessions`/`skills`/`secrets` metadata/`toolhost`; queries and transactions belong in a DB; no secret value or Git token |
+| **console control plane** | `<home>/console.db` (+ `-wal`/`-shm`), SQLite WAL, `0600` | `console/db` via `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1) — calls go through `console/repo` (domain records and persistence use cases; `@db` appears only in `console/db` and `console/repo`, server/launcher direct `@db` is **0**); the repository-backed audit sink backs core's audit port; `console/core` production code does not import `console/db` or call `@fs`; legacy importer once | launches, `request_id` idempotency, quota/retention inputs, `console_audit` (25 actions), `file_sessions`/`sources` (Git columns)/`human_files`/`artifacts`/`projects` metadata, ADR 0033 `tools`/`tool_builds`/`capability_grants`/append-only `control_events`, and ADR 0035 `providers`/`provider_sessions`/`mcp_servers`/`mcp_server_sessions`/`skills`/`secrets` metadata/`toolhost`; queries and transactions belong in a DB; no secret value or Git token |
 | **session record** | `sessions/<id>/` | the session process (`limes`); the agent may write its own record | still files in ADR 0032 Phase 1; the model owns its transcript, two display readers (`crates/session`, `console/session`) share this layout, and `console/durable` reads the journal/checkpoint/transcript read-only for the journal API; ADR 0032 Phase 2 is `session.db` |
 | **gateway ledger** | `audit/usage.jsonl` | the gateway, hash-chained | separate evidence chain outside the agent; Phase 2 is `usage.db` |
-| **file blobs / human side / secrets / MCP** | `files/<id>/artifacts/`, `uploads/`, `workspaces/` (repo seed + `.git`), `ephemeral/`, `human/` (`human/files/`, `project.md`), `tools/candidates/` + `tools/active/` + `tools/state/` (managed-toolhost idempotency facts), `skills/` (imported skill bytes), MCP catalogs, `<secrets_dir>/<sec_…>` (console secret store), config/keys (`git.token`) | console launcher (`files.mbt`/`human_files.mbt`/`artifact_manifest.mbt`/`git.mbt`/`tools.mbt`/`secrets.mbt`/`skills.mbt`/`toolhost.mbt`) / host / gateway; `console/core/mcp.mbt` writes the derived MCP catalogs (invoked by the server); toolhost reads `tools/active` and its own state file, writes `tools/state/idempotency.json` only | bytes belong in files; human channel written by console/host, read-only to agent; MCP control merges DB `mcp_servers` + active DB tools + `limes_control` into an agent-read derived catalog; secret values and `git.token` never in a DB or session |
+| **file blobs / human side / secrets / MCP** | `files/<id>/artifacts/`, `uploads/`, `workspaces/` (repo seed + `.git`), `ephemeral/`, `human/` (`human/files/`, `project.md`), `tools/candidates/` + `tools/active/` + `tools/state/` (managed-toolhost idempotency facts), `skills/` (imported skill bytes), MCP catalogs, `<secrets_dir>/<sec_…>` (console secret store), config/keys (`git.token`) | console launcher (`files.mbt`/`human_files.mbt`/`artifact_manifest.mbt`/`git.mbt`/`tools.mbt`/`secrets.mbt`/`skills.mbt`/`toolhost.mbt`, including secret write/delete) / `console/durable` (retention sweep of `ephemeral/`, derived MCP catalogs, read-only usage-ledger/secret reads, journal facts) / host / gateway; toolhost reads `tools/active` and its own state file, writes `tools/state/idempotency.json` only | bytes belong in files; human channel written by console/host, read-only to agent; MCP control merges DB `mcp_servers` + active DB tools + `limes_control` into an agent-read derived catalog; secret values and `git.token` never in a DB or session |
 
 The **P2 local host bridge** (local hosts only) sits outside these trust domains: grants live in bridge memory and `<home>/host-bridge.json` (`0600`) is host-side state with only `{pid,url,origins,started_at}` — no token, path, grant or destination; not in `console.db`, audit, backups or the agent's reach; no console token or provider key; writes only person-selected files into the picked folder (see [Session files](#session-files-sources-workspace-artifacts)). K8s/remote consoles never start one.
 
@@ -288,7 +288,7 @@ The **P2 local host bridge** (local hosts only) sits outside these trust domains
 
 **WAL and durability.** On open: `journal_mode=WAL` (verified; a filesystem refusing WAL is a clear startup error, never a silent fallback), `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`. WAL needs a **local POSIX filesystem**: no NFS/SMB/RWX; Windows/Kiri needs a WSL ext4/Kiri volume, not a DrvFs bind mount. WAL gives concurrent readers with one writer; the console stays single-replica. On K8s the DB is on the console's own `limes-console-state` PVC, so K8s stays single-node in Phase 1; multi-node/HA is Phase 3 (Postgres), not a shared WAL file.
 
-**Ownership and write reach.** `console/db` is the SQLite adapter and the only SQLite caller, via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), statically linked; it owns schema, migrations and the one-time legacy importer. `console/repo` (ADR 0037 Phase 3) owns the control-plane persistence use cases and domain records; `console/server` and `console/launcher` call `@repo`, and their production files contain **0** direct `@db` references. `console/core` production files do not import `console/db`: core owns domain records and an audit sink port installed by the server (`repo.audit_sink()` → `@db.append_audit`). `scripts/check-console-layers.sh` allows `@db`/`limes/console/db` only in `console/db` and `console/repo` (server/launcher manifests keep `console/db` only in test-only blocks), keeps core off both, and fails if the server/launcher counts rise above **0/0**; it walks 88 production files / 8 manifests and prints 6 `ok` lines. The static musl link (8,702,400 bytes at v0.20.0) prints the expected `unixDlOpen` and `statx`/`getaddrinfo` warnings. Tool artifact files are written by `console/launcher/tools.mbt` under `<home>/tools/` (candidates + active; atomic replace; active removed on revoke). The toolhost reads `<home>/tools/active` and its own `<home>/tools/state/idempotency.json` (mounted at `/state` by the managed local container), writes only that state file, and **never reads or writes `console.db`**; the console is the single DB writer. `git` is a console-image control-plane dependency (`console/launcher/git.mbt`), not a package, tool or guest import; the credential boundary is unchanged. See [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md), [ADR 0037](adr/0037-durable-and-sqlite-layers.md), [console/README.md](../console/README.md).
+**Ownership and write reach.** `console/db` is the SQLite adapter and the only SQLite caller, via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), statically linked; it owns schema, migrations and the one-time legacy importer. `console/repo` (ADR 0037 Phase 3) owns the control-plane persistence use cases and domain records; `console/server` and `console/launcher` call `@repo`, and their production files contain **0** direct `@db` references. `console/core` production files do not import `console/db` and are **filesystem-free**: core owns domain records, validation and ports — the audit sink (`ConsoleAuditSink`, installed with `repo.audit_sink()`), the MCP catalog sink (`McpCatalogSink`) and the secret-read port (`SecretReadPort`, both installed by the server over `console/durable`). `scripts/check-console-layers.sh` allows `@db`/`limes/console/db` only in `console/db` and `console/repo` (server/launcher manifests keep `console/db` only in test-only blocks), keeps core off both, fails if the server/launcher counts rise above **0/0**, and fails if production core calls `@fs`; it walks 92 production files / 8 manifests and prints 7 `ok` lines. The static musl link (8,702,400 bytes at v0.20.0) prints the expected `unixDlOpen` and `statx`/`getaddrinfo` warnings. Tool artifact files are written by `console/launcher/tools.mbt` under `<home>/tools/` (candidates + active; atomic replace; active removed on revoke). The toolhost reads `<home>/tools/active` and its own `<home>/tools/state/idempotency.json` (mounted at `/state` by the managed local container), writes only that state file, and **never reads or writes `console.db`**; the console is the single DB writer. `git` is a console-image control-plane dependency (`console/launcher/git.mbt`), not a package, tool or guest import; the credential boundary is unchanged. See [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md), [ADR 0037](adr/0037-durable-and-sqlite-layers.md), [console/README.md](../console/README.md).
 
 The DB is host-owned and outside the agent's write reach: locally the agent binds `/state` read-only and only `sessions/<id>/` + `ephemeral/<id>/` read-write; on K8s the DB is on the console's own PVC, never in a session Pod. Session records stay model-writable; the Freehand "host facts are host-owned" rule holds because console facts are in the DB/snapshots, not the agent-writable record.
 
@@ -310,15 +310,16 @@ flowchart TB
   subgraph CONSOLE["Console packages — implemented imports (2026-12-27)"]
     SRC["console/src<br/>host entry · composition"]
     SERVER["console/server<br/>HTTP · auth · composition"]
-    CORE["console/core<br/>domain records · validation · audit sink port"]
+    CORE["console/core<br/>domain records · validation · ports<br/>audit / catalog / secret-read · no @fs"]
     REPO["console/repo<br/>repositories · domain records"]
     DB["console/db<br/>SQLite adapter — only SQLite caller"]
-    DUR["console/durable<br/>read-only journal/checkpoint/transcript model"]
-    RUNTIME["console/launcher<br/>runtime + file store today"]
+    DUR["console/durable<br/>read model + durable file adapters<br/>catalogs · retention · usage read · secret read"]
+    RUNTIME["console/launcher<br/>runtime + file store (main) + secret writes"]
     SESSION["console/session<br/>session read model"]
     SRC --> SERVER
     SRC --> CORE
     SRC --> RUNTIME
+    SRC --> DUR
     SERVER --> CORE
     SERVER --> DUR
     SERVER --> REPO
@@ -327,16 +328,18 @@ flowchart TB
     RUNTIME --> REPO
     REPO --> DB
     REPO --> CORE
-    SERVER -. "installs repo.audit_sink()" .-> CORE
+    SERVER -. "installs audit / catalog / secret-read ports" .-> CORE
   end
   subgraph DURABLE["Writers and stores outside the console packages"]
     HOST["crates/host<br/>sessions/ID/journal · checkpoints · transcript"]
     GW["gateway<br/>audit/usage.jsonl"]
     TH["limes-toolhost<br/>tools/state/idempotency.json"]
     DBF[("console.db (state root)")]
-    FILES[("state-root files · audit/ · tools/ · skills · human")]
+    FILES[("state-root files · mcp/ · audit/ · tools/ · skills · human")]
   end
-  DUR -. "read-only files" .-> HOST
+  DUR -. "read-only host facts" .-> HOST
+  DUR -. "reads usage/secret files" .-> FILES
+  DUR -->|"writes catalogs · removes ephemeral/"| FILES
   RUNTIME -->|"Engine API / K8s"| HOST
   RUNTIME -->|"file bytes"| FILES
   DB --- DBF
@@ -346,23 +349,26 @@ flowchart TB
 
 **Target vs implemented.** ADR 0037's target makes `console/core` own ports for the
 control-plane repositories, durable facts and runtime, with adapters implementing them. Today
-the only core-held port is the **audit sink** (`ConsoleAuditSink`, installed by the server with
-`repo.audit_sink()`): `console/server` composes and calls `console/repo`/`console/durable`
-directly, `console/launcher` calls `console/repo` and still owns the file store, and
-`console/durable` is a read-only model. Extracting the remaining ports and moving the file
-store out of `console/launcher` are Phase 2–3 work, not current state. The target dependency
-diagram is in [ADR 0037 §1](adr/0037-durable-and-sqlite-layers.md#1-target-layers-and-dependency-direction).
+core holds three ports: the **audit sink** (`ConsoleAuditSink` → `repo.audit_sink()`), the
+**MCP catalog sink** (`McpCatalogSink` → `console/durable/mcp_catalog.mbt`) and the
+**secret-read port** (`SecretReadPort` → `console/durable/secrets.mbt`); `console/server` wires
+all three in `build_state`. `console/durable` also owns the retention sweep and the read-only
+journal/usage/secret facts; `console/server` still calls `console/repo` and `console/durable`
+directly; `console/launcher` calls `console/repo` and still owns the main file store; the
+repository/runtime/durable ports for the remaining file/store operations remain target work.
+The target dependency diagram is in [ADR 0037 §1](adr/0037-durable-and-sqlite-layers.md#1-target-layers-and-dependency-direction).
 
 | fact | sole writer | store |
 |---|---|---|
 | model memory / transcript | the model | `<session>/memory/transcript.json` — not evidence |
-| session record, journal, checkpoint | host (`limes`) | `sessions/<id>/`; console reads journal/checkpoint/transcript read-only via `console/durable` (`GET /api/sessions/{id}/journal`) |
+| session record, journal, checkpoint | host (`limes`) | `sessions/<id>/`; `console/durable` reads journal/checkpoint/transcript read-only (`GET /api/sessions/{id}/journal`) |
 | launches, `request_id`, audit, file facts, Projects, tool/registry rows | console, through `console/repo` → `console/db` | `<home>/console.db` (schema v6; WAL) |
-| gateway usage ledger | gateway | `<home>/audit/usage.jsonl` (hash-chained) |
+| gateway usage ledger | gateway | `<home>/audit/usage.jsonl` (hash-chained); `console/durable` reads it for the spend quota |
 | toolhost idempotency state | toolhost | `<home>/tools/state/idempotency.json` (managed container: `/state`) |
-| file bytes, snapshots, seeds, tools, skills, human files | console stores (launcher today; `console/durable` file-store target pending) / host for work copy | `files/`, `workspaces/`, `ephemeral/`, `human/`, `tools/`, `skills/` |
-| secret values | console secret store (outside `<home>`) | `<secrets_dir>/<sec_…>` — never in `console.db` or durable JSON |
-| derived MCP catalogs, skill index, diff | `console/core/mcp.mbt` (MCP catalogs, invoked by the server) / host (skill index, diff), at explicit boundaries | files — derived, never authority |
+| file bytes, snapshots, seeds, tools, skills, human files | console stores (launcher main file store today; `console/durable` file-store target pending) / host for work copy | `files/`, `workspaces/`, `ephemeral/`, `human/`, `tools/`, `skills/` |
+| ephemeral workspace copies | removed by `console/durable/retention.mbt` (age sweep only; `sessions/` never in scope) | `<home>/ephemeral/` |
+| secret values | console secret store (outside `<home>`); written/deleted by `console/launcher/secrets.mbt`, read/health via core `SecretReadPort` → `console/durable/secrets.mbt` | `<secrets_dir>/<sec_…>` — never in `console.db` or durable JSON |
+| derived MCP catalogs, skill index, diff | `console/durable/mcp_catalog.mbt` via core `McpCatalogSink` (content built by core from DB rows) / host (skill index, diff), at explicit boundaries | files — derived, never authority |
 
 **What is implemented.** Phase 1 of ADR 0037: console continuation (person-initiated only;
 socket launcher only — K8s and legacy local refuse it, and create never resumes) calls the
@@ -387,20 +393,29 @@ as `/events`, `200 available:false` for a launch-only record, and returns exactl
 audit row, returns no token and has no model route/prompt; a stale checkpoint or unknown start
 is a fact, never advice. The file store is **still in `console/launcher`** (Phase 2 remainder).
 
-**Phase 3 repository layer (landed 2026-12-27):** `console/repo` holds domain records and
-persistence use cases; server/launcher call it, so direct `@db` in `console/server` and
-`console/launcher` is **0/0** (was **131** / **28**) and `@db`/`limes/console/db` appear only in
-`console/db` and `console/repo` (server/launcher keep `console/db` only in test-only manifest
-blocks). `scripts/check-console-layers.sh` enforces this (6 `ok` lines, 88 production files / 8
-manifests) and holds the ceilings at 0/0; core and durable stay off both. Behavior is
-unchanged. Core's remaining filesystem reads/writes (quota, retention, secret-store reads,
-MCP catalog writes) and the Postgres seam remain Phase 3.
+**Phase 3 repository layer + core filesystem closure (landed 2026-12-27):** `console/repo`
+holds domain records and persistence use cases; server/launcher call it, so direct `@db` in
+`console/server` and `console/launcher` is **0/0** (was **131** / **28**) and
+`@db`/`limes/console/db` appear only in `console/db` and `console/repo` (server/launcher keep
+`console/db` only in test-only manifest blocks). The remaining core filesystem access is
+closed: `console/core` production code is **filesystem-free** — the retention sweep moved to
+`console/durable/retention.mbt` (driven by the server's retention API and `console/src`'s
+periodic task), the usage-ledger read to `console/durable/usage_ledger.mbt` (core keeps the
+pure sum), MCP catalog writes to `console/durable/mcp_catalog.mbt` behind core's
+`McpCatalogSink`, and secret read/health to `console/durable/secrets.mbt` behind core's
+`SecretReadPort` (secret writes/deletes stay in `console/launcher/secrets.mbt`).
+`scripts/check-console-layers.sh` enforces the SQLite/core/@db rules plus core's no-`@fs` rule
+(7 `ok` lines, 92 production files / 8 manifests), holds the server/launcher ceilings at 0/0,
+and keeps core and durable off `@db`. Behavior is unchanged. The Postgres seam and the target
+core-held repository/runtime ports for the remaining file/store operations are still Phase 3
+work.
 
-**Still debt, stated honestly:** the file store still lives in `console/launcher`; no
-journal/checkpoint browser UI (API only); core's remaining filesystem reads/writes and the
-Postgres seam; no outbox table (schema v7), no reconciler; `session.db`/`usage.db` (ADR 0032 Phase 2)
-and Postgres (ADR 0032 Phase 3) are separate. The phase list is
-[ADR 0037](adr/0037-durable-and-sqlite-layers.md) §5–§6.
+**Still debt, stated honestly:** the main file/blob store (uploads, sources, workspaces,
+snapshots, Git seeds, tools, skills, human files) still lives in `console/launcher` and moving
+it to `console/durable` is the Phase 2 remainder; no journal/checkpoint browser UI (API only);
+the Postgres seam and remaining target ports; no outbox table (schema v7), no reconciler;
+`session.db`/`usage.db` (ADR 0032 Phase 2) and Postgres (ADR 0032 Phase 3) are separate. The
+phase list is [ADR 0037](adr/0037-durable-and-sqlite-layers.md) §5–§6.
 
 **Target: durable-first, outbox and reconcile (Phase 4, not implemented).** The target rule is
 that a logical change writes its owning durable fact first, then materializes derived files at
@@ -421,9 +436,10 @@ projection missing/stale (no durable pending marker yet). Full guardrails:
   operation means; whether to inspect, retry, ask or stop; which facts/files/skills to read;
   the model's own memory. A briefing or journal view is input, never an instruction.
 - **What the environment enforces:** one writer per fact, DB/durable ownership and mounts,
-  read-only journal/checkpoint facts, secrets outside `console.db`/durable JSON, the
-  toolhost's no-DB/no-key boundary, and the layer gate. It records and displays observations;
-  it does not choose the next action.
+  read-only journal/checkpoint facts, secrets outside `console.db`/durable JSON (values read
+  only by the durable secret-read adapter for core/server leases and discovery), the toolhost's
+  no-DB/no-key boundary, core's filesystem-free gate, and the layer gate. It records and
+  displays observations; it does not choose the next action.
 - **Facts versus policy:** resume count, started/finished/**unknown**, checkpoint
   `verified`/`stale`/`missing`/`invalid`, waits, toolhost outcomes and launch/audit rows are
   facts. There is no replay-safe classification, retry advice, ranking or automatic next
@@ -439,9 +455,12 @@ projection missing/stale (no durable pending marker yet). Full guardrails:
   prompt.
 - **Guardrails:** no auto-resume/retry/replay, no auto-enable/disable/grant/capture, no
   auto-adopt/repair; `unknown` stays unknown and a stale checkpoint is a fact; secrets stay out
-  of DB/durable JSON; the DB is not a task queue, planner or scheduler; `console/repo` holds
-  no task policy (only persistence guards), spawns nothing, writes no files and never reads
-  secrets/keys; `console/durable` only reads host facts and never writes/repairs them.
+  of DB/durable JSON and are never logged/argv/catalog; the DB is not a task queue, planner or
+  scheduler; `console/repo` holds no task policy (only persistence guards), spawns nothing,
+  writes no files and never reads secrets/keys; `console/durable` writes only the derived MCP
+  catalogs and removal of old `ephemeral/` copies (plus future durable file-store operations),
+  reads the host journal/usage/secret files read-only, and never writes/repairs journal or
+  checkpoint facts. `console/core` writes no files and keeps only ports/policy/records.
 
 ## The control plane: three doors, one data model
 
@@ -476,9 +495,9 @@ The browser never touches the disk: bytes served from the console plus `fetch` t
 | `workspaces/<session>/sources/…` | console launcher (`console/launcher/files.mbt`), before launch | console read-only; agent only via read-only seed at `/work` | materialized upload seed — read-only to agent |
 | `workspaces/<session>/` + `.git/` (P1b repo mode) | console launcher (`console/launcher/git.mbt`), before launch | console read-only; agent sees the seed read-only at `/work`; on K8s `/state` mounts the whole claim read-write, so the seed is also writable via `/state/workspaces/<session>` (single-node storage, not per-session isolation); `.git` copied to work copy, excluded from `workspace.diff` | cloned repo at resolved commit — read-only at `/work`; remote branch written only by a person's push |
 | `uploads/<upload-id>/…` | console launcher (staged by server upload stream) | console only; TTL-swept | staging only — never a source until session creation |
-| `<secrets_dir>/<sec_…>` (local `/config/secrets`) | console `console/launcher/secrets.mbt` on `POST /api/secrets` or an inline provider/MCP credential | console only (`0600` files, `0700` dir); read by `console/core/{provider,mcp}.mbt` for gateway leases and by `console/server/mcp_discovery.mbt` only for a person-triggered `tools/list` probe; never the DB, audit, logs, catalogs, argv or any session; the agent never mounts it | secret values; DB/audit keep only `credential_ref` ids and a fingerprint |
+| `<secrets_dir>/<sec_…>` (local `/config/secrets`) | console `console/launcher/secrets.mbt` on `POST /api/secrets` or an inline provider/MCP credential; health/read via `console/durable/secrets.mbt` behind core's `SecretReadPort` | console only (`0600` files, `0700` dir); read by `console/core/{provider,mcp}.mbt` for gateway leases and by `console/server/mcp_discovery.mbt` for a person-triggered `tools/list` probe; never the DB, audit, logs, catalogs, argv or any session; the agent never mounts it | secret values; DB/audit keep only `credential_ref` ids and a fingerprint |
 | `<home>/skills/<name>/…`, `.disabled-<name>/` (imported skills) | console `console/launcher/skills.mbt` on `POST /api/skills/import` (rollback-safe multi-skill placement), `PUT /api/skills/{name}` (moves bytes between `<name>` and hidden `.disabled-<name>`), `DELETE` (stages dirs, deletes row, restores on DB failure) | console; local/socket sessions get enabled dirs read-only at `/skills` (host scan skips dot dirs); host indexes it per run | host-owned skill bytes from Git; no model write path, never prompt-injected |
-| `mcp/catalog.json`, `mcp/catalogs/<session>.json` | console `console/core/mcp.mbt` (derived from DB `mcp_servers` + active DB tools + `limes_control`) | agent (`LIMES_MCP_CATALOG`), console; gateway lease/policy authoritative | derived discovery data; never secrets or server URLs beyond the catalog's communication fields |
+| `mcp/catalog.json`, `mcp/catalogs/<session>.json` | `console/durable/mcp_catalog.mbt` via core's `McpCatalogSink` (content derived by core from DB `mcp_servers` + active DB tools + `limes_control`) | agent (`LIMES_MCP_CATALOG`), console; gateway lease/policy authoritative | derived discovery data; never secrets or server URLs beyond the catalog's communication fields |
 
 **One resolution for the human side.** A launched session mounts its human directory read-only at `/human` (`inbox.jsonl`, P1a `files/`, P1b `project.md`; the console writes `human/files/<relpath>` and `human/project.md` there); a hand-started session keeps it under its own directory. Rust CLI: `limes_session::human_inbox_for`; MoonBit console: matching rule in `console/session` (`LIMES_HUMAN_DIR` override, else launched shape, else session default) ([ADR 0006](adr/0006-console-control-plane.md)). Launchers (`none`, `socket`, `k8s`; legacy `local`/`kiri`/`docker`/`podman` for compatibility) are in [console/README.md](../console/README.md) and [local-first](local-first.md). The console is the MoonBit module `console/` on MoonBack 0.9.0 ([ADR 0010](adr/0010-moonbit-console.md)): `console/server` is its only MoonBack contact, it owns the LLM-provider control plane and credential source, and a session gateway holds only a lease's in-memory copy.
 

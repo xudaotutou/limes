@@ -129,7 +129,7 @@ async fn serve_config(config : @core.Config) -> Unit {
     // every six hours. It only ever touches $LIMES_HOME/ephemeral/, never sessions/.
     if retention_days > 0 {
       group.spawn_bg(async fn() {
-        @core.run_periodically(retention_home, retention_days)
+        @durable.run_periodically(retention_home, retention_days)
       })
     }
     group.spawn_bg(async fn() {

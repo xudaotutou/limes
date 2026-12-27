@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1930 shell checks + 265 Rust tests + 806 MoonBit tests, all offline
+just check   # 1930 shell checks + 265 Rust tests + 813 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -29,9 +29,9 @@ below say what each suite covers, not how many lines it prints.
 
 **Totals on main (post-v0.21.2):** **1930** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 6 `ok` lines),
-**265** Rust tests, **806** MoonBit tests on main (wasm 116, js **111**, native **579**; console **517**
-= src 98, server 88, core 73, launcher 156, session 41, db 48, repo 0, durable 13), **111** UI js tests, **1,593**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines),
+**265** Rust tests, **813** MoonBit tests on main (wasm 116, js **111**, native **586**; console **524**
+= src 98, server 88, core 66, launcher 156, session 41, db 48, repo 0, durable 27), **111** UI js tests, **1,593**
 wire assertions, **149** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
 149 pass on POSIX; 136 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
@@ -210,13 +210,40 @@ before explicit start) and were not run in the local loop.
   trailing-slash/sibling 404 and no-policy words. **Phase 3 repository layer:** the `@db`
   calls, row mapping and use-case transactions live in `console/repo`; `console/server` and
   `console/launcher` call `@repo` (behavior covered by the existing registry/projects/
-  files/git/tool/MCP tests, with tests updated only where record types moved), and
-  `scripts/check-console-layers.sh` (in `just check`, 6 `ok` lines, 88 production files / 8
-  manifests) allows `@db`/`limes/console/db` only in `console/db` and `console/repo` (plus
-  server/launcher test-only manifest blocks), keeps core off both, and holds the
-  server/launcher direct-`@db` ceilings at **0/0** (was 131/28). No test exercises an outbox
-  or reconciler: they do not exist (Phase 4); the file store remains in `console/launcher`
-  (Phase 2 remainder).
+  files/git/tool/MCP tests, with tests updated only where record types moved).
+  **Wave 3 — core filesystem closure:** production `console/core` is now filesystem-free
+  (`@fs` only in core test files; `moonbitlang/x/fs` is a test-only import), and
+  `scripts/check-console-layers.sh` (in `just check`, **7** `ok` lines, **92** production
+  files / 8 manifests) adds core's no-`@fs` rule while allowing `@db`/`limes/console/db` only
+  in `console/db` and `console/repo` (plus server/launcher test-only manifest blocks), keeping
+  core and durable off both, and holding the server/launcher direct-`@db` ceilings at **0/0**
+  (was 131/28). Core keeps policy/validation/records and three composition-installed ports
+  (`ConsoleAuditSink`, `McpCatalogSink`, `SecretReadPort`); the file adapters live in
+  `console/durable` and import no core: `retention.mbt` (6 tests — the moved sweep; only
+  `ephemeral/`, never `sessions/`; `EPHEMERAL_DIR`/`DAY_SECONDS`/`RETENTION_INTERVAL_SECS`/
+  `cutoff_for`/`candidates`/`prune`/`log_report`/`run_periodically`/`now_seconds`/
+  `utf8_byte_compare`), `usage_ledger.mbt` (3 tests — `read_usage_ledger` with Rust-style
+  errors, missing = empty; core keeps the pure `sum_spend`/`sum_spend_text` and the server
+  composes them), `mcp_catalog.mbt` (3 tests — `<home>/mcp/catalog.json` and
+  `catalogs/<session>.json`, raw candidate list, exposed as `mcp_catalog_sink()`), and
+  `secrets.mbt` (2 tests — `secret_health`/`secret_read_sync`; read/health only; values never
+  logged/DB; write/delete stays in `console/launcher/secrets.mbt`). `console/server`'s
+  `build_state` installs the audit sink, the durable MCP catalog sink
+  (`install_durable_mcp_catalog_sink()`) and the durable secret read port
+  (`install_durable_secret_read_port()`); its retention handlers use `@durable`,
+  `enforce_spend_quota` composes `@durable.read_usage_ledger` + `@core.sum_spend_text`, and
+  `mcp_registry`/`mcp_discovery`/`registries` keep calling core methods/`secret_*` through the
+  installed ports; `console/src/main` uses `@durable.run_periodically`. The security gate
+  allows durable writes only for `console/durable/{retention,mcp_catalog}.mbt`, removed the
+  core file-write allow-list entries and now checks retention-only-ephemeral on
+  `console/durable/retention.mbt`. Core tests drop retention and quota-file cases and test
+  the secret port with a fake plus filesystem-free validation (core 73→66, durable 13→27;
+  MoonBit total 813). No writes go to journal/checkpoint; catalog/retention writes are
+  explicit-boundary durable maintenance (not policy, advice or auto-retry), and `unknown`
+  stays unknown. No test exercises an outbox or reconciler: they do not exist (Phase 4); the
+  main file store remains in `console/launcher` (Phase 2 remainder), the target
+  repository/runtime/durable ports for the remaining operations and the Postgres seam remain
+  Phase 3, and there is no journal UI.
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -278,7 +305,9 @@ before explicit start) and were not run in the local loop.
   server tests (`console/server/audit_wbtest.mbt`) cover the schema-v6 `GET,HEAD /api/audit`
   auth/order/limit/cursor and target `detail` (provider/MCP/skill/secret/toolhost, discovery
   vs manual edit, no secret values); `console/db` tests cover v5→v6 migration and cursor/limit;
-  `console/core/secrets_test.mbt` covers the shared id/health/read validation. The UI wire test
+  `console/core/secrets_test.mbt` covers the pure id shape and the `SecretReadPort` (fake-port
+  delegation and missing-port behavior, filesystem-free); `console/durable/secrets_wbtest.mbt`
+  covers health/read against real value files (missing/non-regular/symlink/no-dir). The UI wire test
   adds Proposals pending-badge/served-refresh and missing-value warnings; the container smoke
   and K8s deploy tests cover the K8s secret PVC, lease-only validation and ignored-key warning.
 - **Model-proposed tool sedimentation (ADR 0033 Phase 1)**: `console/db` tests cover schema
@@ -504,18 +533,23 @@ before explicit start) and were not run in the local loop.
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
   `db`, `repo`, `durable`) cover the API, token authentication, session reader, launcher, the
   SQLite store, the repository layer (`repo` has no tests of its own; its behavior is covered
-  through server/launcher and db tests), the durable read model (`durable`), the P2 host
+  through server/launcher and db tests), the durable read model and file adapters (`durable`:
+  journal/checkpoint/transcript facts, retention, usage-ledger read, MCP catalog sink, secret
+  read/health), the P2 host
   bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 806** = wasm 116 + js **111** + native **579** (console **517** =
-  src 98, server 88, core 73, launcher 156, session 41, db 48, repo 0, durable 13; gateway 54;
+  **MoonBit totals on main: 813** = wasm 116 + js **111** + native **586** (console **524** =
+  src 98, server 88, core 66, launcher 156, session 41, db 48, repo 0, durable 27; gateway 54;
   forge 8). ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
   closure on 2026-12-27 adds `console/durable` +13, `console/server` +2
-  (`durable_facts_wbtest.mbt`), and no shell count change (1930; same 6 layer-gate `ok`
-  lines). ADR 0035
+  (`durable_facts_wbtest.mbt`), and no shell count change (1930). Wave 3 (2026-12-27) adds
+  `console/durable` +14 (retention +6, usage-ledger +3, MCP-catalog +3, secret read/health +2)
+  and `console/core` −7 (6 retention + 2 quota-file tests moved to durable, 1 FS secret test
+  replaced by 2 port/validation tests), for +7 MoonBit net (813 total); the layer gate now
+  prints 7 `ok` lines. ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -562,11 +596,15 @@ before explicit start) and were not run in the local loop.
   core-owned provider/MCP/active-tool records, `SessionSpec.resume`/continuation argv and
   the K8s resume refusal, managed-toolhost durable state bind/env/user/keep-id/reuse,
   `console/repo` persistence (covered through server/launcher/db), `console/durable` facts
-  (hash chain, checkpoint states, bound/summary, read-only) and the GET-only
-  `GET /api/sessions/{id}/journal` route (401/405/400/404/200, `available:false`, no audit,
-  no writes), and `scripts/check-console-layers.sh` (only `console/db` imports SQLite; `@db`
-  confined to `console/db` and `console/repo`; core and durable off both; server/launcher
-  `@db` **0/0**; 6 `ok` lines, 88 production files / 8 manifests);
+  (hash chain, checkpoint states, bound/summary, read-only), the wave-3 file adapters
+  (retention sweep, usage-ledger read, MCP catalog sink/error shapes, secret read/health), the
+  three composition-installed core ports (audit sink, `McpCatalogSink`, `SecretReadPort` —
+  core keeps policy/validation/records and its production code is filesystem-free), and the
+  GET-only `GET /api/sessions/{id}/journal` route (401/405/400/404/200, `available:false`, no
+  audit, no writes), and `scripts/check-console-layers.sh` (only `console/db` imports SQLite;
+  `@db` confined to `console/db` and `console/repo`; core and durable off both; production
+  core uses no `@fs`; server/launcher `@db` **0/0**; 7 `ok` lines, 92 production files / 8
+  manifests);
   with fake runtimes/Engine exchange, the
   launcher's argv, labels, rollback and stop, the gateway-only local audit mount and refusal
   rules, the root-console ownership spec (root-only assertions skip when not root), the
@@ -581,8 +619,10 @@ before explicit start) and were not run in the local loop.
   `just moon-console-smoke` drives the built binary over loopback (fail-closed startup, port
   0, auth-before-404, static/traversal, 64 KiB body, SIGTERM drain).
   `scripts/check-console-security.sh` is the `just check` source gate (only launcher/src name a
-  key or spawn; only allow-listed modules write files; `console/db` allow-listed for
-  `.imported`; MoonBack imported only by `console/server`). The **43-case** black-box contract
+  key or spawn; only allow-listed modules write files — `console/durable/{retention,mcp_catalog}.mbt`
+  are the only durable writers and core writes none; the retention-only-ephemeral rule checks
+  `console/durable/retention.mbt`; `console/db` allow-listed for `.imported`; MoonBack imported
+  only by `console/server`). The **43-case** black-box contract
   harness (`console/tests/`, real binary over loopback, fake runtimes/isolated homes,
   candidate-only golden against `console/tests/golden/`) holds 43 candidate-recorded
   transcripts as of ADR 0035 (the 18 originally oracle-captured and 25 candidate-recorded
@@ -759,9 +799,9 @@ offline and without a GUI:
   env, loopback URL validation, 64-hex token validation, variable-naming errors and token
   redaction; server tests cover `GET /api/host` with `host_bridge: null` (unset/K8s) and the
   `{"url","token"}` object when configured, auth-before-404, and that `/api/health` never
-  carries it. Counts at v0.21.2: `console/core` **73** tests and `console/server` **83** tests (156 combined;
-  ADR 0035 adds registry/config/secret/API tests; `console/src` 98, `console/launcher` 153,
-  `console/session` 41, `console/db` 46).
+  carries it. Counts on main (post-wave-3): `console/core` **66** tests and `console/server`
+  **88** tests (154 combined; `console/src` 98, `console/launcher` 156, `console/session` 41,
+  `console/db` 48).
 - **Node bridge + launcher (`tools/limes-launcher`).** `bridge.test.mjs` covers the same
   protocol rules (CORS/auth/Host/picker/invalid path/grant/walk/read/plan/write/
   changed-since-snapshot/limits/traversal) with a fake picker, plus a detached `bridge` child

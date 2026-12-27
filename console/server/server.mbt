@@ -70,6 +70,32 @@ pub fn launcher_settings_from(
 }
 
 ///|
+/// Install the durable MCP catalog sink for core's `McpCatalogSink` port. `console/durable`
+/// owns the catalog file I/O under `<home>/mcp` and does not import `console/core`; the
+/// composition root maps its three operations onto the core port here. Called by
+/// `build_state` beside `install_db_audit_sink`; idempotent.
+fn install_durable_mcp_catalog_sink() -> Unit {
+  let sink = @durable.mcp_catalog_sink()
+  @core.install_mcp_catalog_sink(@core.McpCatalogSink::{
+    write_catalog: sink.write_catalog,
+    write_session_catalog: sink.write_session_catalog,
+    list_session_ids: sink.list_session_ids,
+  })
+}
+
+///|
+/// Install the durable secret-store read port for core's `SecretReadPort`. `console/durable`
+/// owns the secret value-file reads (`secret_health`/`secret_read_sync`) and does not import
+/// `console/core`; the composition root maps those two operations onto the core port here.
+/// Called by `build_state` beside the audit and catalog sink installs; idempotent.
+fn install_durable_secret_read_port() -> Unit {
+  @core.install_secret_read_port(@core.SecretReadPort::{
+    read: @durable.secret_read_sync,
+    health: @durable.secret_health,
+  })
+}
+
+///|
 /// Build the server state for one configuration and launcher. Registries are read from
 /// `console.db` (ADR 0035); startup starts the managed toolhost idempotently on the socket
 /// backend when no external override is set, then derives the provider control and the
@@ -80,8 +106,13 @@ async fn build_state(
   legacy_echo : Bool,
 ) -> ServerState {
   // Composition root: install the SQLite audit sink before any handler can record an
-  // action. `console/core` owns the port; the server wires `console/db` into it.
+  // action, the durable MCP catalog sink before any request or startup refresh can write a
+  // catalog, and the durable secret read port before any provider/MCP lease or credential
+  // health check can read a value file. `console/core` owns all three ports; the server
+  // wires the adapters in.
   install_db_audit_sink()
+  install_durable_mcp_catalog_sink()
+  install_durable_secret_read_port()
   let state : ServerState = {
     config,
     launcher,

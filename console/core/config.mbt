@@ -229,10 +229,6 @@ pub const RETENTION_DAYS_VAR : String = "LIMES_RETENTION_DAYS"
 pub const AUDIT_FILE_VAR : String = "LIMES_AUDIT_FILE"
 
 ///|
-/// How often the retention sweep runs after the startup one: every 6 hours.
-pub const RETENTION_INTERVAL_SECS : UInt64 = 6 * 60 * 60
-
-///|
 /// The shared bearer token and the single person label it authenticates as. Show redacts
 /// the token.
 pub(all) struct AuthSettings {

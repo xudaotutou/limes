@@ -4,7 +4,6 @@ package "limes/console/core"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
-  "moonbitlang/x/fs",
 }
 
 // Values
@@ -64,8 +63,6 @@ pub const CONSOLE_AUDIT_FILE : String = "console-audit.jsonl"
 
 pub const CONSOLE_SECRETS_DIR_VAR : String = "LIMES_CONSOLE_SECRETS_DIR"
 
-pub const DAY_SECONDS : UInt64 = 86400
-
 pub const DEFAULT_CPU_LIMIT : String = "2"
 
 pub const DEFAULT_CPU_REQUEST : String = "250m"
@@ -93,8 +90,6 @@ pub const DEFAULT_PULL_POLICY : String = "IfNotPresent"
 pub const DEFAULT_TOOLHOST_IMAGE : String = "limes-toolhost:dev"
 
 pub const DEFAULT_UI_DIST : String = "build/ui"
-
-pub const EPHEMERAL_DIR : String = "ephemeral"
 
 pub const HOME_VAR : String = "LIMES_HOME"
 
@@ -176,8 +171,6 @@ pub const PUBLIC_PATH : String = "/api/health"
 
 pub const RETENTION_DAYS_VAR : String = "LIMES_RETENTION_DAYS"
 
-pub const RETENTION_INTERVAL_SECS : UInt64 = 21600
-
 pub const TOKEN_VAR : String = "LIMES_CONSOLE_TOKEN"
 
 pub const TOOLHOST_IMAGE_VAR : String = "LIMES_TOOLHOST_IMAGE"
@@ -200,17 +193,15 @@ pub fn authenticate_request(AuthSettings, String, (String) -> String?) -> Result
 
 pub fn bearer_token(String?) -> String?
 
-pub fn candidates(String, UInt64, UInt64) -> Array[PruneCandidate]
-
 pub fn clear_audit_sink() -> Unit
+
+pub fn clear_mcp_catalog_sink() -> Unit
+
+pub fn clear_secret_read_port() -> Unit
 
 pub fn constant_time_eq(Bytes, Bytes) -> Bool
 
 pub fn constant_time_eq_str(String, String) -> Bool
-
-pub fn create_dir_all(String) -> Result[Unit, String]
-
-pub fn cutoff_for(UInt64, UInt64) -> UInt64
 
 pub fn debug_quote(String) -> String
 
@@ -222,6 +213,10 @@ pub fn host_is_loopback(String) -> Bool
 
 pub fn install_audit_sink(ConsoleAuditSink) -> Unit
 
+pub fn install_mcp_catalog_sink(McpCatalogSink) -> Unit
+
+pub fn install_secret_read_port(SecretReadPort) -> Unit
+
 pub fn is_blank(String) -> Bool
 
 pub fn is_public_path(String) -> Bool
@@ -231,10 +226,6 @@ pub fn is_shell(String) -> Bool
 pub fn join_path(String, String) -> String
 
 pub fn json_escape(String) -> String
-
-pub fn log_report(PruneReport) -> Unit
-
-pub fn lstat_kind(String) -> @fs.FileKind?
 
 pub fn mcp_tools_from_json(@json.Json) -> Result[Array[McpTool], String]
 
@@ -248,21 +239,13 @@ pub fn parse_port(StringView) -> UInt16?
 
 pub fn profile_from_command(String) -> RuntimeProfile
 
-pub fn prune(String, UInt64, UInt64) -> PruneReport
-
 pub fn record(String, String, String, String, Bool, detail? : String) -> Unit
-
-pub fn remove_entry(String) -> Result[Unit, String]
-
-pub async fn run_periodically(String, UInt64) -> Unit
 
 pub fn secret_health(String, String) -> String
 
 pub fn secret_id_is_valid(String) -> Bool
 
 pub fn secret_read_sync(String, String) -> Result[String, String]
-
-pub fn spend_usd_for_owner(String, String) -> Result[Double, String]
 
 pub fn sum_spend(Iter[String], String) -> Double
 
@@ -433,6 +416,12 @@ pub(all) struct LlmProvider {
   anthropic_version : String?
 }
 
+pub(all) struct McpCatalogSink {
+  write_catalog : (String, @json.Json) -> Result[Unit, String]
+  write_session_catalog : (String, String, @json.Json) -> Result[Unit, String]
+  list_session_ids : (String) -> Array[String]
+}
+
 pub(all) struct McpControl {
   enabled : Bool
   servers : Array[McpServer]
@@ -519,22 +508,6 @@ pub(all) struct ProviderRecord {
   enabled : Bool
 }
 
-pub(all) struct PruneCandidate {
-  session : String
-  path : String
-  last_modified : UInt64
-  age_days : UInt64
-  bytes : UInt64
-}
-
-pub(all) struct PruneReport {
-  days : UInt64
-  cutoff : UInt64
-  removed : Array[String]
-  mut bytes_freed : UInt64
-  errors : Array[String]
-}
-
 #derive(Eq, @debug.Debug)
 pub(all) enum PullPolicy {
   IfMissing
@@ -552,6 +525,11 @@ pub(all) enum RuntimeProfile {
 }
 pub fn RuntimeProfile::as_str(Self) -> String
 pub fn RuntimeProfile::from_name(String) -> Self?
+
+pub(all) struct SecretReadPort {
+  read : (String, String) -> Result[String, String]
+  health : (String, String) -> String
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SelinuxMode {

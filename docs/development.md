@@ -89,7 +89,7 @@ per-module `moon` command takes no `--target` flag:
 | `kernel/` | `wasm` | the kernel component |
 | `gateway/` | `native` | the credential gateway, two dynamic artifacts (host glibc for tests, musl for the image; needs a C toolchain) |
 | `ui/` | `js` | the browser bundle, one static ES module (needs bun for its tests) |
-| `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`down`/`serve`, HTTP adapter, config/token authentication, person-managed provider/MCP/skill/secret/toolhost control plane, launcher (incl. managed local toolhost with durable state), session reader, repository layer (`console/repo`) and durable read model (`console/durable`); `console/core` is off `console/db` (domain records + audit sink port); the file store is still in `console/launcher` while `console/durable` is the target home |
+| `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`down`/`serve`, HTTP adapter, config/token authentication, person-managed provider/MCP/skill/secret/toolhost control plane, launcher (incl. managed local toolhost with durable state), session reader, repository layer (`console/repo`) and durable read model + file adapters (`console/durable`: journal/checkpoint/transcript facts, retention sweep, usage-ledger read, derived MCP catalogs, secret read/health); `console/core` is off `console/db` and filesystem-free (domain records + audit/catalog/secret-read ports); the main file store is still in `console/launcher` while `console/durable` is the target home for the remaining file-store work |
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
 | `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; in the `limes:code-moonbit` builder image, never in the runtime image, never holds a credential (ADR 0022 §3, ADR 0029) |
 
@@ -109,8 +109,16 @@ out (core owns `ProviderRecord`/`McpServerRecord`/`ActiveToolRecord` and a `Cons
 repository-backed sink); **Phase 2** added `console/durable` (read-only journal/checkpoint/transcript model)
 and `GET /api/sessions/{id}/journal`; **Phase 3** added `console/repo` (domain records + persistence use cases),
 so `console/server`/`console/launcher` production code has **0** direct `@db` references (was **131**/**28**)
-and `@db` lives only in `console/db` and `console/repo`. The file store still lives in `console/launcher`
-(Phase 2 remainder). `scripts/check-console-layers.sh` gates the SQLite/core/@db rules and holds the
+and `@db` lives only in `console/db` and `console/repo`. **Wave 3** closes core's filesystem access:
+production `console/core` is filesystem-free and keeps policy/validation/records behind three
+composition-installed ports (`ConsoleAuditSink`, `McpCatalogSink`, `SecretReadPort`); the file adapters live
+in `console/durable` — `retention.mbt` (ephemeral-only sweep, driven by the server API and `console/src`),
+`usage_ledger.mbt` (read; core keeps the pure sum), `mcp_catalog.mbt` (`<home>/mcp` catalogs through the port)
+and `secrets.mbt` (read/health; writes/deletes stay in `console/launcher`); the server installs all ports in
+`build_state`. The **main** file/blob store still lives in `console/launcher` (Phase 2 remainder); the
+target repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
+remain Phase 3 debt.
+`scripts/check-console-layers.sh` gates the SQLite/core/@db rules and core's no-`@fs` rule, and holds the
 server/launcher ceilings at **0/0**. Schema/DB detail:
 [operations](operations.md#console-state-store-sqlite-wal),
 [architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files),
@@ -135,7 +143,7 @@ just edge           # build/edge/limes-edge (debug; optional)
 ```
 
 MoonBit tests live in `*_test.mbt` (blackbox: public API) and `*_wbtest.mbt` (whitebox: private members): console
-`core`/`session` blackbox, `launcher`/`server`/`src` whitebox (native only); gateway tests are
+`core`/`session` blackbox, `launcher`/`server`/`src`/`db`/`durable` whitebox (native only); gateway tests are
 `gateway/src/*_wbtest.mbt`, split out of `main.mbt`. `just check` runs `just moon-check` and `just moon-test` first
 with `--deny-warn` for all six modules. Two warning classes are silenced only in non-first-party code:
 `kernel/async-core` silences `deprecated` in its `moon.pkg` (core 1.0 renames; its README forbids hand-edits), and
@@ -165,7 +173,7 @@ run. Artifacts land in `_build/<target>/release/build/limes/{kernel,gateway,ui,c
 
 ```bash
 just moon-check                      # type-check the whole workspace, console included
-moon test console/core               # one package's tests (also session, launcher, server, src)
+moon test console/core               # one package's tests (also session, launcher, server, src, durable)
 just console-check                   # type-check the console packages only
 just console-test                    # run the console packages' tests only
 just moon-console                    # build/console/limes-console (alias: just console)
@@ -178,15 +186,17 @@ just bridge-test                     # P2: built Linux bridge binary E2E with a 
   `bridge`, `version`, `help`); `--help` is what scripts/docs rely on; person guide:
   [local-first](local-first.md).
 - **One MoonBack contact point.** Only `console/server` imports `moonbitlang/moonback`; `console/src`, `core`,
-  `launcher`, `session` and `db` stay framework-free. `scripts/check-console-security.sh` gates MoonBack
-  confinement, provider-key/process names outside `launcher`/`src`, and the file-write allow-list (`console/db` for
-  `.imported` renames; no vendored `sqlite3.c`).
+  `launcher`, `session`, `db`, `repo` and `durable` stay framework-free. `scripts/check-console-security.sh` gates
+  MoonBack confinement, provider-key/process names outside `launcher`/`src`, and the file-write allow-list
+  (`console/db` for `.imported` renames; `console/durable/{retention,mcp_catalog}.mbt` are the only durable
+  writers and core writes no files; no vendored `sqlite3.c`).
 - **Storage-layer gate (ADR 0037).** `scripts/check-console-layers.sh` (run in `just check`) enforces: only
   `console/db` imports `moonbit-community/sqlite3`; `@db`/`limes/console/db` are confined to `console/db` and
   `console/repo` (server/launcher manifests keep `console/db` only in `for "wbtest"` blocks); `console/core`
   production code (and `pkg.generated.mbti`) and `console/durable` import no `console/db` and mention no `@db`;
-  and the direct `@db` counts in `console/server` and `console/launcher` are **0** (ceilings 0/0; a regression
-  fails). It prints 6 `ok` lines and walks 88 production files / 8 manifests. This gate is separate from
+  **production `console/core` performs no filesystem I/O (`@fs` is test-only in core)**; and the direct `@db`
+  counts in `console/server` and `console/launcher` are **0** (ceilings 0/0; a regression fails). It prints
+  **7** `ok` lines and walks **92** production files / 8 manifests. This gate is separate from
   `check-console-security.sh`; source checks are not a substitute for tests or smoke.
 - **Two session readers.** Rust `crates/session` (CLI + `limes watch`) and MoonBit `console/session` share the
   `tests/fixtures/sessions/` parity corpus pinned in `just check`; the golden harness covers the console end to end
@@ -471,17 +481,24 @@ console/server/                    the only MoonBack importer: routes, middlewar
                                    `console/launcher/{tools,secrets,skills,toolhost}.mbt`), DB record →
                                    core record mapping (`mcp_registry.mbt`) and the repository-backed
                                    audit sink (`audit.mbt`); durable-facts route
-                                   (`durable_facts.mbt`: GET-only `/api/sessions/{id}/journal`); no
-                                   direct `@db` (calls `console/repo`)
+                                   (`durable_facts.mbt`: GET-only `/api/sessions/{id}/journal`);
+                                   composition root (`build_state` installs the audit sink, the
+                                   durable MCP catalog sink and the durable secret read port);
+                                   retention handlers use `@durable` and spend quota composes
+                                   `@durable.read_usage_ledger` + `@core.sum_spend_text`; no direct
+                                   `@db` (calls `console/repo`)
 console/core/                      config (incl. person label, secret store and tool env), ids,
                                    token authentication, console audit (25 actions, through the
                                    composition-installed `ConsoleAuditSink` port — no `console/db`
-                                   import), quota, retention, core `ProviderRecord`/`McpServerRecord`/
+                                   import and no `@fs` I/O in production), pure quota sum
+                                   (`sum_spend`/`sum_spend_text`), pure `secret_id_is_valid`,
+                                   `McpCatalogSink` and `SecretReadPort` ports (installed by
+                                   `console/server`), core `ProviderRecord`/`McpServerRecord`/
                                    `ActiveToolRecord` + MCP control/effective catalog helpers
                                    (`limes_control`, per-session catalogs), and LLM provider
-                                   registry/lease over core records + the secret store; core's remaining
-                                   filesystem reads/writes (quota, retention, secret-store reads, MCP
-                                   catalog writes) stay here until Phase 3 moves them behind ports
+                                   registry/lease over core records + the secret store; the file
+                                   adapters (retention, usage-ledger read, catalog writes, secret
+                                   read/health) live in `console/durable`
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
                                    person-triggered continuation (`continue_session` → `--resume`),
                                    legacy host-CLI profiles, K8s Pods, launch records (via `console/repo`,
@@ -492,8 +509,9 @@ console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podm
                                    (`artifact_manifest.mbt`: `outputs/artifacts.json`), P1b Git
                                    clone/push/token/project materialization (`git.mbt`), the Phase 1
                                    tool artifact store (`tools.mbt`: validation, candidates, active
-                                   materialization), the console secret store (`secrets.mbt`),
-                                   Git-imported skills (`skills.mbt`) and the managed local
+                                   materialization), the console secret store (`secrets.mbt`:
+                                   write/delete; reads go through core's `SecretReadPort` →
+                                   `console/durable`), Git-imported skills (`skills.mbt`) and the managed local
                                    `limes-toolhost` container (`toolhost.mbt`: tools/state rw at
                                    `/state`, `LIMES_TOOLHOST_STATE`, launcher-user/keep-id rules)
 console/db/                        SQLite adapter: SQLite through
@@ -520,14 +538,22 @@ console/repo/                      ADR 0037 Phase 3 repository layer: `files.mbt
                                    `console/db`; `audit_sink()` backs core's audit port; row mapping
                                    and use-case transactions here; no task policy, no filesystem
                                    writes/spawn/network/secrets (only persistence guards)
-console/durable/                   ADR 0037 Phase 2 read model (`sha256.mbt`, `journal.mbt`, 13
-                                   tests): read-only host facts over
+console/durable/                   ADR 0037 Phase 2 read model + Phase 3 wave-3 file adapters
+                                   (27 tests): `sha256.mbt`/`journal.mbt` read-only host facts over
                                    `<home>/sessions/<id>/{journal.jsonl,checkpoints/latest.json,
                                    memory/transcript.json}` — tolerant parse, hash-chain and
                                    checkpoint verification, summary/unknown/waits, 200-event bound
                                    (summary/checkpoint over all), warnings; no writes/repair/replay/
-                                   advice; serves `GET /api/sessions/{id}/journal`; file-store home
-                                   still pending (store remains in `console/launcher`)
+                                   advice; serves `GET /api/sessions/{id}/journal`; `retention.mbt`
+                                   (moved ephemeral-only sweep; `EPHEMERAL_DIR`/`cutoff_for`/
+                                   `candidates`/`prune`/`log_report`/`run_periodically`/`now_seconds`/
+                                   `utf8_byte_compare`), `usage_ledger.mbt` (`read_usage_ledger`,
+                                   Rust-style errors, missing = empty), `mcp_catalog.mbt`
+                                   (`<home>/mcp` catalogs + raw candidate list through
+                                   `mcp_catalog_sink()`), `secrets.mbt` (`secret_health`/
+                                   `secret_read_sync`; read/health only; write/delete stays in
+                                   `console/launcher`); imports no core; the **main file store is
+                                   still pending** (store remains in `console/launcher`)
 console/session/                   MoonBit read model for the session directory (the host owns the
                                    record; journal/checkpoint facts are read by `console/durable`)
 console/tests/                     black-box contract harness, fake runtimes, golden store (P1a

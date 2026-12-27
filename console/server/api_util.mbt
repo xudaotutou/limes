@@ -577,8 +577,8 @@ fn enforce_spend_quota(
   if limit <= 0.0 {
     return Ok(())
   }
-  let spent = match @core.spend_usd_for_owner(state.config.audit_file, owner) {
-    Ok(value) => value
+  let spent = match @durable.read_usage_ledger(state.config.audit_file) {
+    Ok(text) => @core.sum_spend_text(text, owner)
     Err(error) =>
       return Err(
         api_error(

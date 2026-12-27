@@ -109,7 +109,10 @@ evidence, and reads the file anyway (JSON output carries `"chain": "broken"` ins
 ## Where the ledger lives
 
 `LIMES_AUDIT_FILE` names the gateway's ledger (default `/audit/usage.jsonl`, empty disables); the console's spend
-quota reads the same variable or `<home>/audit/usage.jsonl` when unset. The containerized local path (`start` fixes
+quota reads the same variable or `<home>/audit/usage.jsonl` when unset (the file read is
+`console/durable/usage_ledger.mbt`'s `read_usage_ledger`: missing = empty, Rust-style I/O errors,
+strict UTF-8; `console/core/quota.mbt` keeps only the pure `sum_spend`/`sum_spend_text` summation
+and `console/server` composes them). The containerized local path (`start` fixes
 `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, host value ignored), hand-run `serve`/legacy and in-home directory
 rules are canonical in [local-first](local-first.md#usage-ledger-and-directory-ownership) and
 [operations](operations.md): the launcher mounts the ledger's directory read-write at `/audit` in the **gateway

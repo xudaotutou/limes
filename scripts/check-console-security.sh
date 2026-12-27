@@ -41,7 +41,8 @@ fi
 #    control plane (DB registries, secret-file custody and gateway leases), the internal
 #    lease handler that returns the one provider a gateway may use, and the person-facing
 #    registry/secret endpoints (request/response field names only; they never read secret
-#    files). No other module may name one. The console itself no longer requires a
+#    files). The read/health side of the secret store lives in `console/durable/secrets.mbt`
+#    (ADR 0037 Phase 3) and never names a provider-key field; only the launcher writes values. No other module may name one. The console itself no longer requires a
 #    provider.key (ADR 0035): the legacy env/key-file path remains only for console-less
 #    Compose and manual gateway deployments.
 section
@@ -83,11 +84,10 @@ grep -InE '@fs\.(open|create|write|write_text|write_binary|remove|remove_file|re
   | while IFS=: read -r file line rest; do
       case "$file" in
         console/launcher/*|console/session/*|console/src/*) ;;
-        console/core/audit.mbt|console/core/retention.mbt|console/core/internal.mbt) ;;
-        # The MCP control plane may write only its derived discovery catalogs under
-        # <home>/mcp; credentials live in the console-owned secret store written by
-        # console/launcher/secrets.mbt and are never written here.
-        console/core/mcp.mbt) ;;
+        # The durable adapter owns the retention sweep and the derived MCP catalogs
+        # (ADR 0037 Phase 3): retention only removes ephemeral/, catalogs live under
+        # <home>/mcp. Core keeps the policy/port and writes no files.
+        console/durable/retention.mbt|console/durable/mcp_catalog.mbt) ;;
         # The control-plane DB package creates the state root and drives SQLite through the
         # community SQLite client (`moonbit-community/sqlite3`); its only `@fs` mutations are
         # creating the state root and preparing the database file, while its other filesystem
@@ -103,14 +103,14 @@ if [ -s "$tmp/write-hits" ]; then
 fi
 section_ok "only allow-listed modules write files"
 
-# 3b. Retention is allowed to remove only disposable ephemeral/ workspace copies: it must not
-#     build a path under sessions/ (the record is never in scope). The package tests pin the
+# 3b. The durable retention sweep removes only disposable ephemeral/ workspace copies: it must
+#     not build a path under sessions/ (the record is never in scope). The package tests pin the
 #     behaviour; this keeps the capability from silently appearing in a refactor.
 section
-if grep -nE 'join_path\([^)]*"sessions"|sessions_root|"sessions"' console/core/retention.mbt 2>/dev/null > "$tmp/retention-hits"; then
+if grep -nE 'join_path\([^)]*"sessions"|sessions_root|"sessions"' console/durable/retention.mbt 2>/dev/null > "$tmp/retention-hits"; then
   while IFS= read -r hit; do bad "retention names a sessions path: $hit"; done < "$tmp/retention-hits"
 fi
-if ! grep -q 'EPHEMERAL_DIR' console/core/retention.mbt 2>/dev/null; then
+if ! grep -q 'EPHEMERAL_DIR' console/durable/retention.mbt 2>/dev/null; then
   bad "retention does not name EPHEMERAL_DIR; its target must be the ephemeral root"
 fi
 section_ok "retention only targets ephemeral/, never sessions/"

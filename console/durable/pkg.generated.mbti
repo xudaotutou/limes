@@ -8,13 +8,41 @@ import {
 // Values
 pub const CHECKPOINT_FILE : String = "checkpoints/latest.json"
 
+pub const DAY_SECONDS : UInt64 = 86400
+
+pub const EPHEMERAL_DIR : String = "ephemeral"
+
 pub const JOURNAL_FILE : String = "journal.jsonl"
 
 pub const JOURNAL_SCHEMA_VERSION : UInt64 = 1
 
 pub const MAX_RETURNED_EVENTS : Int32 = 200
 
+pub const RETENTION_INTERVAL_SECS : UInt64 = 21600
+
+pub fn candidates(String, UInt64, UInt64) -> Array[PruneCandidate]
+
+pub fn cutoff_for(UInt64, UInt64) -> UInt64
+
+pub fn log_report(PruneReport) -> Unit
+
+pub fn mcp_catalog_sink() -> McpCatalogSink
+
+pub fn now_seconds() -> UInt64
+
+pub fn prune(String, UInt64, UInt64) -> PruneReport
+
 pub fn read_session_journal(String, String, max_events? : Int32) -> SessionJournalFacts
+
+pub fn read_usage_ledger(String) -> Result[String, String]
+
+pub async fn run_periodically(String, UInt64) -> Unit
+
+pub fn secret_health(String, String) -> String
+
+pub fn secret_read_sync(String, String) -> Result[String, String]
+
+pub fn utf8_byte_compare(String, String) -> Int32
 
 // Errors
 
@@ -54,6 +82,28 @@ pub(all) struct JournalSummaryFacts {
   waits : WaitFacts
   waiting_tasks : Array[UInt64]
   chain : ChainFacts
+}
+
+pub(all) struct McpCatalogSink {
+  write_catalog : (String, @json.Json) -> Result[Unit, String]
+  write_session_catalog : (String, String, @json.Json) -> Result[Unit, String]
+  list_session_ids : (String) -> Array[String]
+}
+
+pub(all) struct PruneCandidate {
+  session : String
+  path : String
+  last_modified : UInt64
+  age_days : UInt64
+  bytes : UInt64
+}
+
+pub(all) struct PruneReport {
+  days : UInt64
+  cutoff : UInt64
+  removed : Array[String]
+  mut bytes_freed : UInt64
+  errors : Array[String]
 }
 
 pub(all) struct SessionJournalFacts {

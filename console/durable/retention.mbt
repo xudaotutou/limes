@@ -24,6 +24,12 @@
 // What this deliberately does **not** do: prune by quota, prune session records, or follow a
 // symlink out of ephemeral/. A symlinked entry is unlinked (the link itself), never
 // traversed, so retention cannot be aimed at another directory.
+//
+// ADR 0037: the retention sweep lives in the durable layer (it owns the one console filesystem
+// mutation that is not session/ledger evidence), and `console/durable` does not import
+// `console/core`. `join_path` is the package-local pure path joiner defined in `journal.mbt`;
+// the other local helpers (`now_seconds`, `utf8_byte_compare`, `lstat_kind`, `remove_entry`)
+// are carried here so the layer split does not reintroduce a core dependency.
 
 ///|
 /// The directory under $LIMES_HOME holding disposable workspaces.
@@ -32,6 +38,83 @@ pub const EPHEMERAL_DIR : String = "ephemeral"
 ///|
 /// Seconds in a whole day.
 pub const DAY_SECONDS : UInt64 = 24 * 60 * 60
+
+///|
+/// How often the retention sweep runs after the startup one: every 6 hours.
+pub const RETENTION_INTERVAL_SECS : UInt64 = 6 * 60 * 60
+
+///|
+/// Current Unix time in whole seconds (0 when the clock says something impossible).
+pub fn now_seconds() -> UInt64 {
+  @env.now() / 1000UL
+}
+
+///|
+/// Compare two strings in UTF-8 byte order, like Rust's `str::cmp` (and Rust's `Ord for
+/// String`). Negative when `left < right`, zero when equal, positive when `left > right`.
+///
+/// MoonBit's `String::compare` is shortlex (length-first), so `"old-run"` sorts before
+/// `"old-empty"`; Rust compares UTF-8 bytes, so `"old-empty"` comes first. Retention
+/// candidate ordering is part of the console's output contract and must use this comparator.
+pub fn utf8_byte_compare(left : String, right : String) -> Int32 {
+  let a = @utf8.encode(left)
+  let b = @utf8.encode(right)
+  let shared = if a.length() < b.length() { a.length() } else { b.length() }
+  let mut index = 0
+  while index < shared {
+    let l = a[index].to_int()
+    let r = b[index].to_int()
+    if l != r {
+      return if l < r { -1 } else { 1 }
+    }
+    index += 1
+  }
+  if a.length() == b.length() {
+    0
+  } else if a.length() < b.length() {
+    -1
+  } else {
+    1
+  }
+}
+
+///|
+/// The file kind without following symlinks, or None when the path cannot be inspected.
+fn lstat_kind(path : String) -> @fs.FileKind? {
+  Some(@fs.kind(path, follow_symlink=false)) catch {
+    _ => None
+  }
+}
+
+///|
+/// Remove a file, symlink or directory tree. A symlink is unlinked, never traversed.
+fn remove_entry(path : String) -> Result[Unit, String] {
+  match lstat_kind(path) {
+    None => Ok(())
+    Some(@fs.Directory) => {
+      let names = @fs.read_dir(path) catch {
+        @fs.IOError(message) => return Err(message)
+      }
+      for name in names.to_owned() {
+        let child = join_path(path, name)
+        match remove_entry(child) {
+          Ok(_) => ()
+          Err(error) => return Err(error)
+        }
+      }
+      @fs.remove_dir(path) catch {
+        @fs.IOError(message) => return Err(message)
+      }
+      Ok(())
+    }
+    Some(_) => {
+      @fs.remove_file(path) catch {
+        @fs.IOError(message) => return Err(message)
+      }
+      Ok(())
+    }
+  }
+}
 
 ///|
 /// How much retention work one sweep would do, and (for the endpoint) what it found.

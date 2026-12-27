@@ -17,8 +17,11 @@ records and file-fact metadata; **0** direct `@db` since ADR 0037 Phase 3, with
 `limes/console/db` only in its test-only manifest block), so it can be tested and used on its
 own. `console/server` is the only MoonBack contact; this package uses MoonBit core
 (`async/process`, `async/fs`, `json`, `env`) plus `limes/console/repo`.
-The session/file bytes store still lives in this package; moving it to `console/durable` is the
-remaining ADR 0037 Phase 2 work, and a journal/checkpoint read model is in `console/durable`.
+The **main** session/file bytes store still lives in this package; moving it is the remaining
+ADR 0037 Phase 2 work, and the target repository/runtime/durable ports for the remaining
+file/store operations are retained Phase 3 debt. `console/durable` owns the
+journal/checkpoint/transcript read model and the Phase 3 file adapters (retention sweep,
+usage-ledger read, MCP catalogs, secret read/health); production `console/core` is filesystem-free.
 
 ## Files
 
@@ -42,7 +45,7 @@ remaining ADR 0037 Phase 2 work, and a journal/checkpoint read model is in `cons
 | `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0644` blob in `0755` human dirs so the agent can read it, pre-existing human-dir mode preserved, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
 | `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
 | `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-dir `git.token` (parent of `LIMES_CONSOLE_SECRETS_DIR`, then `LIMES_CONSOLE_CONFIG_DIR`, then a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
-| `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only reader/writer of secret values |
+| `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only writer/deleter of secret values (`secret_read` remains for this package's own tests; leases/discovery/health read through core's `SecretReadPort` → `console/durable/secrets.mbt`) |
 | `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/` with backup + multi-skill rollback; manifest SHA-256 over commit + sorted files), `skill_set_enabled` (`.disabled-<name>` rename + row update with rollback), `skill_delete` (staged dirs + DB row + restore on DB failure), `skills_dir` |
 | `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `<host_home>/tools/state:/state` rw + `LIMES_TOOLHOST_STATE=/state/idempotency.json` (ADR 0037 durable idempotency), `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels, launcher-user/keep-id rules and durable-config reuse check; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/repo` — **0** direct `@db`), owner file, human channel; legacy `launches.jsonl` is import-only |
@@ -304,9 +307,10 @@ pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart
 - **Secret store (`secrets.mbt`):** `<secrets_dir>/<sec_<24 hex>>` (`0600`, directory `0700`,
   atomically written via a private temp file + rename; values byte-for-byte, no newline
   added). The id is validated before any path is formed, so an HTTP-supplied id cannot
-  escape. The read side used by provider/MCP leases, discovery and health is
-  `console/core/secrets.mbt` (shared sync validation); the launcher's `secret_read` remains for
-  its own tests. `console/db`, audit and catalogs never see a value. `secrets_dir` comes from
+  escape. Only this module writes or deletes values; the read side used by provider/MCP
+  leases, discovery and health is core's `SecretReadPort`, whose file I/O is
+  `console/durable/secrets.mbt` (install by the server). The launcher's `secret_read` remains
+  for its own tests. `console/db`, audit and catalogs never see a value. `secrets_dir` comes from
   `LIMES_CONSOLE_SECRETS_DIR` (local container `/config/secrets`); the agent never mounts it.
   The local `start`/`up` entry mounts `<config>/secrets` rw at `/config/secrets`; `down`
   removes nothing from the store.
@@ -488,7 +492,9 @@ environment, so there is one config source of truth.
   `--user` chooses the process uid inside a container Kiri does not isolate strongly, so
   treat Kiri-launched agents as downweighted.
 - **Local usage ledger**: the console reads `LIMES_AUDIT_FILE` or
-  `<home>/audit/usage.jsonl`. A local start creates that ledger's host directory, mounts it
+  `<home>/audit/usage.jsonl` (the file read is `console/durable/usage_ledger.mbt`, composed with
+  `@core.sum_spend_text` by the server; the launcher only creates/mounts the directory). A local
+  start creates that ledger's host directory, mounts it
   read-write at `/audit` in the **gateway container only**, and passes the gateway
   `LIMES_AUDIT_FILE=/audit/<basename>`; the agent gets neither the mount nor the variable.
   For the default path that is `-v <home>/audit:/audit` and
@@ -694,13 +700,16 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   an unknown outcome. Windows `up`/`down` clean up a stale
   owned `limes-toolhost` (exact labels; foreign containers untouched). No MCP server-side
   MCP discovery is person-triggered only (no automatic/background discovery), and there is no secret reveal.
-- **Storage-layer debt (ADR 0037):** the durable file/blob store still lives in this package
-  (`files`/`human_files`/`artifact_manifest`/`git`/`tools`/`secrets`/`skills`/`toolhost`) — moving
-  it to `console/durable` is the remaining Phase 2 work; the read-only journal/checkpoint/transcript
-  model is in `console/durable`. `console/launcher` production code has **0** direct `@db`
-  references (it calls `console/repo`); moving core's remaining filesystem reads/writes (quota,
-  retention, secret-store reads, MCP catalog writes) and the Postgres seam remain Phase 3, and the schema-v7 outbox/reconciler remain Phase 4. Continuation stays
-  person-triggered only (no auto-resume/retry/replay).
+- **Storage-layer debt (ADR 0037):** the **main** durable file/blob store still lives in this package
+  (`files`/`human_files`/`artifact_manifest`/`git`/`tools`/`secrets` writes/`skills`/`toolhost`) — moving
+  it to `console/durable` is the remaining Phase 2 work; the
+  journal/checkpoint/transcript read model and the Phase 3 file adapters (retention sweep, usage-ledger
+  read, MCP catalog writes, secret read/health) are in `console/durable`. `console/launcher` production
+  code has **0** direct `@db` references (it calls `console/repo`); production `console/core` is
+  filesystem-free and the layer gate prints 7 `ok` lines / 92 production files (core/durable off `@db`;
+  server/launcher 0/0). The Postgres seam and the target repository/runtime/durable ports for the remaining
+  file/store operations remain Phase 3; the schema-v7 outbox/reconciler remain Phase 4; continuation
+  stays person-triggered only (no auto-resume/retry/replay).
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real

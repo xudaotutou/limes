@@ -9,20 +9,30 @@ are written by `console/launcher` through `console/repo`; it reads the launch/
 audit state back through the launcher/repository (and uses `repo.control_db_path` to name
 `<home>/console.db` in the stop-404 error). It is the composition root for ADR 0037: `build_state` installs the
 repository-backed audit sink (`audit.mbt` → `@core.install_audit_sink`) so core's audit port still writes
-the same append-only `console_audit` rows, `mcp_registry.mbt` loads provider/MCP/active-tool
+the same append-only `console_audit` rows, the durable MCP catalog sink
+(`install_durable_mcp_catalog_sink()`, mapping `@durable.mcp_catalog_sink()` onto core's `McpCatalogSink`)
+and the durable secret read port (`install_durable_secret_read_port()`, mapping
+`@durable.secret_read_sync`/`secret_health` onto core's `SecretReadPort`) — `console/durable` imports no
+core, so the server does the mapping; `mcp_registry.mbt` loads provider/MCP/active-tool
 records over `console/repo` and maps them to core records, and `durable_facts.mbt` exposes the
-read-only `console/durable` facts as `GET /api/sessions/{id}/journal`. Its DB writes are P1b project CRUD:
+read-only `console/durable` facts as `GET /api/sessions/{id}/journal`. Retention handlers use
+`@durable` (`candidates`/`prune`/`log_report`/`cutoff_for`/`EPHEMERAL_DIR`/`now_seconds`) and
+`enforce_spend_quota` composes `@durable.read_usage_ledger` with `@core.sum_spend_text`; the MCP registry,
+discovery and registry handlers keep calling core methods/`secret_*`, which route through the installed
+ports. Its DB writes are P1b project CRUD:
 `projects.mbt` inserts/updates/deletes project rows through `console/repo` for `/api/projects`
 (audited through `console/core`), Phase 1 tool sedimentation: tool/build/grant/control-event
 rows for `/mcp` and `/api/tool-proposals` through `console/repo`, ADR 0035 person registry
 rows through `console/repo` for `/api/providers`, `/api/mcp-servers`, `/api/secrets`,
 `/api/skills`, `/api/toolhost` (`registries.mbt`), and the schema-v6 audit read API
 `GET,HEAD /api/audit` (`audit.mbt`), with artifact files written by
-`console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`
-and the managed toolhost container by `console/launcher/toolhost.mbt` (the server writes no
-files). `console/core` production code does not import `console/db` (ADR 0037); the server has
-**0** direct `@db` references (Phase 3 `console/repo`; `console/db` appears only in its test-only
-manifest block), and `scripts/check-console-layers.sh` holds the 0/0 ceilings. The toolhost never
+`console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`, the
+retention sweep and derived MCP catalogs by `console/durable/{retention,mcp_catalog}.mbt`, and the managed
+toolhost container by `console/launcher/toolhost.mbt` (the server writes no
+files). `console/core` production code does not import `console/db` and does no filesystem I/O
+(ADR 0037); the server has **0** direct `@db` references (Phase 3 `console/repo`; `console/db` appears only
+in its test-only manifest block), and `scripts/check-console-layers.sh` holds the 0/0 ceilings and
+core's no-`@fs` rule. The toolhost never
 reads or writes `console.db`; the server never runs tools;
 the console's person-triggered continuation calls the socket launcher's `continue_session`
 (`--resume`).
@@ -146,8 +156,8 @@ table.
 | DELETE | `/api/skills/{name}` | remove the skill's directory(ies) and DB row → 204; unknown 404; directories are staged hidden (`.deleting-*`), the row is deleted, and the directories are restored if the DB delete fails; staged bytes are removed after success (a failure there warns, the hidden dir is not delivered); audits `skill_delete` |
 | GET | `/api/toolhost` | managed local toolhost or external override `{mode,url,image,status,detail,updated_at}`; refreshes/persists live state |
 | POST | `/api/toolhost/start\|stop\|restart` | same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
-| GET | `/api/retention` | retention report (any token holder) |
-| POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
+| GET | `/api/retention` | retention report (any token holder; `console/durable` `candidates`/`cutoff_for`/`EPHEMERAL_DIR`) |
+| POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder; `console/durable` `prune`/`log_report`) |
 | GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
 
 `GET /api/tools` is the artifact view over DB `mcp_servers` rows carrying `artifact` metadata;
@@ -229,8 +239,11 @@ rejected before the body).
   auth 401 before 405/404, 400 traversal/malformed ids, the same 404 as `/events`, 200 for
   verified and stale checkpoints / unknown operation / torn journal, the six-key JSON shape,
   raw event number spelling, launch-only `available:false`, no token/audit row/file writes,
-  trailing-slash and sibling 404, and no recommendation wording; the 13 durable model tests
-  live in `console/durable/durable_wbtest.mbt`.
+  trailing-slash and sibling 404, and no recommendation wording. `console/durable`'s 27 tests
+  live beside it (13 journal model, retention 6, usage-ledger 3, MCP-catalog 3, secret
+  read/health 2). The composition's installed audit/catalog/secret ports and the `@durable`
+  retention and spend-quota composition are exercised by the existing audit, catalog, registry,
+  retention and quota tests; the server still writes no files.
 - `api_wbtest.mbt`: sessions list/detail/events/messages/stop with a fixture home; one
   token seeing every session and launch-only record (owner fields exposed, ownerless CLI
   sessions included, malformed ids 400, missing ids 404); create/quota/delete/message/audit
