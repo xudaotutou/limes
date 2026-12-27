@@ -238,6 +238,8 @@ test "paths: Windows containment is case-insensitive" {
 }
 
 ///|
+/// Linux-only: the guard is defined for `platform = "linux"`, and the host realpath check
+/// resolves `/home/alice`, `/root` and `/tmp` differently on a Windows host.
 #cfg(not(platform="windows"))
 async test "paths: unsafe Linux state homes are refused; normal ~/.limes is allowed" {
   let alice = env_get(env_map([("HOME", "/home/alice")]))

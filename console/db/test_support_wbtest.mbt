@@ -10,13 +10,43 @@ fn check(condition : Bool, message : String) -> Unit raise {
 }
 
 ///|
+#cfg(platform="windows")
+fn temp_base_dir() -> String {
+  match @env.get_env_var("TEMP") {
+    Some(value) => if value != "" { value } else { temp_base_dir_tmp() }
+    None => temp_base_dir_tmp()
+  }
+}
+
+///|
+#cfg(platform="windows")
+fn temp_base_dir_tmp() -> String {
+  match @env.get_env_var("TMP") {
+    Some(value) => if value != "" { value } else { "." }
+    None => "."
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+fn temp_base_dir() -> String {
+  match @env.get_env_var("TMPDIR") {
+    Some(value) if value != "" => value
+    _ => "/tmp"
+  }
+}
+
+///|
 fn temp_root(tag : String) -> String {
-  let base = "/tmp/limes-db-" + tag + "-" + @env.now().to_string()
-  let mut path = base
+  let initial = join_path(
+    temp_base_dir(),
+    "limes-db-" + tag + "-" + @env.now().to_string(),
+  )
+  let mut path = initial
   let mut suffix = 0
   while @fs.path_exists(path) {
     suffix += 1
-    path = base + "-" + suffix.to_string()
+    path = initial + "-" + suffix.to_string()
   }
   path
 }
@@ -176,6 +206,23 @@ async fn file_mode(path : String) -> String {
     )
   }
   @utf8.decode_lossy(result.stdout_binary()).trim().to_owned()
+}
+
+///|
+/// Assert `path` has owner-only POSIX mode 0600. Windows has no POSIX permission bits, so
+/// this assertion is POSIX-only; the portable assertions around it still run everywhere.
+#cfg(not(platform="windows"))
+async fn assert_posix_file_mode_0600(path : String) -> Unit raise {
+  let mode = file_mode(path)
+  if mode != "600" {
+    fail("expected " + path + " to have mode 600, got " + mode)
+  }
+}
+
+///|
+#cfg(platform="windows")
+fn assert_posix_file_mode_0600(_path : String) -> Unit {
+  ()
 }
 
 ///|

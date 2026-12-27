@@ -1783,7 +1783,6 @@ async fn files_write_bytes(home : String, rel : String, bytes : Bytes) -> Unit {
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "workspace tree, safe previews, downloads and diff" {
   files_lock()
   defer files_unlock()
@@ -1798,8 +1797,8 @@ async test "workspace tree, safe previews, downloads and diff" {
     home, "ephemeral/fixture/work/secret.bin", b"\x00\x01\x02\x03",
   )
   write_at(files_path(home, "outside.txt"), "OUTSIDE-SECRET")
-  @fs.symlink(
-    target=files_path(home, "outside.txt"),
+  let link_created = test_try_symlink(
+    files_path(home, "outside.txt"),
     files_path(home, "ephemeral/fixture/work/link.txt"),
   )
   // A seed-only session (no working copy yet): the tree is rooted at the seed.
@@ -1842,7 +1841,10 @@ async test "workspace tree, safe previews, downloads and diff" {
     assert_true(paths.contains("outputs/report.md"))
     assert_true(paths.contains("image.png"))
     assert_true(!paths.contains("seed.txt"))
-    assert_true(!paths.contains("link.txt"), msg="symlinks are skipped")
+    // Windows without the symlink privilege cannot create the fixture link.
+    if link_created {
+      assert_true(!paths.contains("link.txt"), msg="symlinks are skipped")
+    }
     assert_true(!paths.contains(".git/config"), msg=".git is not descended")
     let skipped : Array[String] = []
     for item in as_array(tree_body.get("skipped").unwrap()) {
@@ -2079,7 +2081,15 @@ async test "workspace tree, safe previews, downloads and diff" {
       None,
       None,
     )
-    assert_eq(link.status, 400, msg=link.body)
+    if link_created {
+      assert_eq(link.status, 400, msg=link.body)
+    } else {
+      assert_eq(
+        link.status,
+        404,
+        msg="no symlink fixture on this Windows host: " + link.body,
+      )
+    }
     assert_true(!link.body.contains("OUTSIDE-SECRET"))
     let missing_file = request_ok(
       port,

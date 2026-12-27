@@ -186,7 +186,6 @@ async test "mcp registry refresh: API add/delete, catalog rewrite and refused in
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "mcp registry refresh: session create refreshes the catalog before launching" {
   let home = new_home("limes-console-mcp-create")
   let key_file = home + "/provider.key"

@@ -545,6 +545,7 @@ async test "human files: target must not exist even without a DB row (orphan is 
 }
 
 ///|
+/// Windows skip: creating the fixture symlink requires SeCreateSymbolicLinkPrivilege.
 #cfg(not(platform="windows"))
 async test "human files: a target reached through a symlink is never followed or overwritten" {
   let home = fh_home("human-files-symlink")

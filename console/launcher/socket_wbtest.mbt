@@ -58,6 +58,9 @@ test "socket: host path mapping and curl response parsing" {
 }
 
 ///|
+/// Windows skip: `@fs.realpath` canonicalizes to backslash paths while
+/// `socket_map_host_path` compares against `home_real + "/"`, so start cannot map the
+/// state paths on Windows without changing product code.
 #cfg(not(platform="windows"))
 async test "socket: start creates two labelled containers with key only in gateway" {
   let root = temp_root("limes-socket-start")
@@ -390,6 +393,8 @@ async test "socket: rootful/rootless keep-id matrix for agent and gateway (non-1
 }
 
 ///|
+/// Windows skip: `@fs.realpath` canonicalizes to backslash paths while
+/// `socket_map_host_path` compares against `home_real + "/"` (same product limitation).
 #cfg(not(platform="windows"))
 async test "socket: start accepts kiri, docker and podman profiles" {
   let root = temp_root("limes-socket-profiles")
@@ -701,6 +706,8 @@ async test "socket: the recursive ownership handoff never follows symlinks out o
 }
 
 ///|
+/// Windows skip: `@fs.realpath` canonicalizes to backslash paths while
+/// `socket_map_host_path` compares against `home_real + "/"` (same product limitation).
 #cfg(not(platform="windows"))
 async test "socket: continuation keeps grants, model, spend ceiling and project id" {
   let root = temp_root("limes-socket-continue")

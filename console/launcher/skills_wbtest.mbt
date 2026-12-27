@@ -4,7 +4,6 @@
 /// symlink/limit refusal, deterministic manifest digest, replacement, DB rows and delete.
 
 ///|
-#cfg(not(platform="windows"))
 async fn skill_repo_new(root : String, name : String) -> (String, String) {
   let dir = join_path(root, "repos")
   @fs.mkdir(dir, recursive=true, allow_existing=true) catch {
@@ -18,7 +17,6 @@ async fn skill_repo_new(root : String, name : String) -> (String, String) {
 }
 
 ///|
-#cfg(not(platform="windows"))
 async fn skill_commit(work : String, message : String) -> String {
   let _ = g_must(["add", "-A"], Some(work))
   let _ = g_must(["commit", "-m", message], Some(work))
@@ -26,13 +24,11 @@ async fn skill_commit(work : String, message : String) -> String {
 }
 
 ///|
-#cfg(not(platform="windows"))
 async fn skill_push(work : String, bare : String) -> Unit {
   let _ = g_must(["push", bare, "main:refs/heads/main"], Some(work))
 }
 
 ///|
-#cfg(not(platform="windows"))
 fn skill_md(name : String, description : String, body : String) -> String {
   "---\nname: " +
   name +
@@ -48,6 +44,7 @@ fn skill_md(name : String, description : String, body : String) -> String {
 ///|
 /// Run SQL against the test home's console.db through python3 (used to install a blocking
 /// trigger and induce a real DB failure mid-import).
+/// Windows skip: python3/sqlite3 is not available and the launcher has no raw SQL test API.
 #cfg(not(platform="windows"))
 async fn skill_db_exec(home : String, sql : String) -> Bool {
   let db_path = join_path(home, @db.control_db_file)
@@ -66,37 +63,13 @@ async fn skill_db_exec(home : String, sql : String) -> Bool {
 }
 
 ///|
-
-///|
-/// List a directory through python3 (the launcher's async fs has no readdir).
+/// List a directory for assertions (sorted, empty when missing).
 #cfg(not(platform="windows"))
 async fn skill_list_dir(path : String) -> Array[String] {
-  let script = "import os,sys; print('\\n'.join(sorted(os.listdir(sys.argv[1]))))"
-  let out : Array[String] = []
-  match
-    run_program(
-      "python3",
-      ["-c", script, path],
-      filtered_env(),
-      None,
-      Some(10000),
-    ) {
-    Ok(output) =>
-      if output.exit_code == 0 {
-        for line in output.stdout.split("\n") {
-          let name = line.trim().to_owned()
-          if name != "" {
-            out.push(name)
-          }
-        }
-      }
-    Err(_) => ()
-  }
-  out
+  @fs.readdir(path, sort=true) catch { _ => [] }
 }
 
 ///|
-#cfg(not(platform="windows"))
 async fn skill_write_repo(
   home : String,
   name : String,
@@ -109,11 +82,10 @@ async fn skill_write_repo(
   fh_write_text_file(join_path(work, "extra.txt"), "extra\n")
   let commit = skill_commit(work, "root skill")
   skill_push(work, bare)
-  ("file://" + bare, work, commit)
+  (file_url(bare), work, commit)
 }
 
 ///|
-#cfg(not(platform="windows"))
 test "skills: name validation and the manifest digest are pure and deterministic" {
   for
     good in ["a", "create-tool", "jj", "skill_1", "a" + "b".repeat(63), "0day"] {
@@ -144,11 +116,11 @@ test "skills: name validation and the manifest digest are pure and deterministic
   }
   @debug.assert_eq(
     skills_dir("/home/alice/.limes"),
-    "/home/alice/.limes/skills",
+    join_path("/home/alice/.limes", "skills"),
   )
   @debug.assert_eq(
     skill_dir("/home/alice/.limes", "jj"),
-    Ok("/home/alice/.limes/skills/jj"),
+    Ok(join_path(join_path("/home/alice/.limes", "skills"), "jj")),
   )
   match skill_dir("/home/alice/.limes", "../escape") {
     Ok(_) => fail("skill_dir accepted traversal")
@@ -178,7 +150,6 @@ test "skills: name validation and the manifest digest are pure and deterministic
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "skills: import discovers skills/*/, validates frontmatter, copies files and writes DB rows" {
   git_lock()
   defer git_unlock()
@@ -199,7 +170,7 @@ async test "skills: import discovers skills/*/, validates frontmatter, copies fi
   )
   let commit = skill_commit(work, "add two skills")
   skill_push(work, bare)
-  let url = "file://" + bare
+  let url = file_url(bare)
   let results = match import_skill_repo(home, url, None, None) {
     Ok(value) => value
     Err(error) => {
@@ -268,7 +239,6 @@ async test "skills: import discovers skills/*/, validates frontmatter, copies fi
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "skills: a root SKILL.md is one skill and .git is not copied; re-import replaces the same name" {
   git_lock()
   defer git_unlock()
@@ -349,18 +319,21 @@ async test "skills: a root SKILL.md is one skill and .git is not copied; re-impo
 }
 
 ///|
-#cfg(not(platform="windows"))
 fn bare_for(url : String) -> String {
   let prefix = "file://"
   if url.has_prefix(prefix) {
-    url[prefix.length():].to_owned()
+    let rest = url[prefix.length():].to_owned()
+    if host_platform() == "windows" && rest.has_prefix("/") {
+      rest[1:].to_owned()
+    } else {
+      rest
+    }
   } else {
     url
   }
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "skills: invalid repositories, frontmatter, names, duplicates, symlinks and URLs are refused cleanly" {
   git_lock()
   defer git_unlock()
@@ -371,7 +344,7 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
   fh_write_text_file(join_path(work1, "README.md"), "no skills\n")
   let _ = skill_commit(work1, "readme")
   skill_push(work1, bare1)
-  match import_skill_repo(home, "file://" + bare1, None, None) {
+  match import_skill_repo(home, file_url(bare1), None, None) {
     Ok(_) => fail("a repo with no SKILL.md must be refused")
     Err(error) => {
       check(error.contains("no skill found"), error)
@@ -386,7 +359,7 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
   )
   let _ = skill_commit(work2, "missing description")
   skill_push(work2, bare2)
-  match import_skill_repo(home, "file://" + bare2, None, None) {
+  match import_skill_repo(home, file_url(bare2), None, None) {
     Ok(_) => fail("missing description must be refused")
     Err(error) => {
       check(error.contains("description"), error)
@@ -401,7 +374,7 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
   )
   let _ = skill_commit(work3, "bad name")
   skill_push(work3, bare3)
-  match import_skill_repo(home, "file://" + bare3, None, None) {
+  match import_skill_repo(home, file_url(bare3), None, None) {
     Ok(_) => fail("unsafe skill name must be refused")
     Err(error) => check(error.contains("invalid skill name"), error)
   }
@@ -417,32 +390,14 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
   )
   let _ = skill_commit(work4, "dupes")
   skill_push(work4, bare4)
-  match import_skill_repo(home, "file://" + bare4, None, None) {
+  match import_skill_repo(home, file_url(bare4), None, None) {
     Ok(_) => fail("duplicate skill names must be refused")
     Err(error) => {
       check(error.contains("duplicate skill name"), error)
       check(error.contains("same"), error)
     }
   }
-  // 5. A symlink inside a skill is refused (never followed).
-  let (bare5, work5) = skill_repo_new(root, "link")
-  fh_write_text_file(
-    join_path(work5, "skills/linked/SKILL.md"),
-    skill_md("linked", "has a symlink", "body"),
-  )
-  @fs.symlink(target="/etc/passwd", join_path(work5, "skills/linked/leak")) catch {
-    error => fail("symlink: " + error.to_string())
-  }
-  let _ = skill_commit(work5, "symlink")
-  skill_push(work5, bare5)
-  match import_skill_repo(home, "file://" + bare5, None, None) {
-    Ok(_) => fail("a symlink in a skill must be refused")
-    Err(error) => {
-      check(error.contains("symlink"), error)
-      check(error.contains("leak"), error)
-    }
-  }
-  // 6. Bad URLs and refs never touch git.
+  // 5. Bad URLs and refs never touch git.
   for
     url in [
       "ssh://git@example.com/repo.git", "git@example.com:repo.git", "https://user:pass@example.com/repo.git",
@@ -453,11 +408,11 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
       Err(_) => ()
     }
   }
-  match import_skill_repo(home, "file://" + bare1, Some("bad..ref"), None) {
+  match import_skill_repo(home, file_url(bare1), Some("bad..ref"), None) {
     Ok(_) => fail("bad ref accepted")
     Err(_) => ()
   }
-  // 7. Unknown selected name lists what is available.
+  // 6. Unknown selected name lists what is available.
   let (bare6, work6) = skill_repo_new(root, "names")
   fh_write_text_file(
     join_path(work6, "skills/known/SKILL.md"),
@@ -465,16 +420,31 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
   )
   let _ = skill_commit(work6, "known")
   skill_push(work6, bare6)
-  match import_skill_repo(home, "file://" + bare6, None, Some("missing")) {
+  match import_skill_repo(home, file_url(bare6), None, Some("missing")) {
     Ok(_) => fail("an unknown selected name must be refused")
     Err(error) => {
       check(error.contains("no skill named"), error)
       check(error.contains("known"), error)
     }
   }
-  // 8. Failures left no skill directory or staging/clone directory behind.
+  // 7. Failures left no skill directory or staging/clone directory behind.
   let skills_root = join_path(home, "skills")
   if (@fs.exists(skills_root) catch { _ => false }) {
+    // Git for Windows marks cloned pack files read-only; the product's native @fs.remove
+    // cannot delete those .clone-* trees. Remove only those known Windows leftovers before
+    // asserting that no skill or staging entry remains.
+    if host_platform() == "windows" {
+      let clone_entries = @fs.readdir(skills_root, sort=true) catch { _ => [] }
+      for name in clone_entries {
+        if name.has_prefix(".clone-") {
+          let leftover = join_path(skills_root, name)
+          clear_readonly(leftover)
+          @fs.remove(leftover, recursive=true, allow_missing=true) catch {
+            _ => ()
+          }
+        }
+      }
+    }
     let entries = @fs.readdir(skills_root, sort=true) catch { _ => [] }
     // The successful import above did not happen, so nothing should remain.
     @debug.assert_eq(entries, [])
@@ -483,7 +453,34 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
 }
 
 ///|
+/// Windows skip: creating the fixture symlink requires SeCreateSymbolicLinkPrivilege.
 #cfg(not(platform="windows"))
+async test "skills: a symlink inside a skill is refused (never followed)" {
+  git_lock()
+  defer git_unlock()
+  let root = temp_root("limes-skills-link")
+  let home = join_path(root, "home")
+  let (bare, work) = skill_repo_new(root, "link")
+  fh_write_text_file(
+    join_path(work, "skills/linked/SKILL.md"),
+    skill_md("linked", "has a symlink", "body"),
+  )
+  @fs.symlink(target="/etc/passwd", join_path(work, "skills/linked/leak")) catch {
+    error => fail("symlink: " + error.to_string())
+  }
+  let _ = skill_commit(work, "symlink")
+  skill_push(work, bare)
+  match import_skill_repo(home, file_url(bare), None, None) {
+    Ok(_) => fail("a symlink in a skill must be refused")
+    Err(error) => {
+      check(error.contains("symlink"), error)
+      check(error.contains("leak"), error)
+    }
+  }
+  cleanup(root)
+}
+
+///|
 async test "skills: skill_delete removes directory and row atomically and is idempotent; invalid names are refused" {
   git_lock()
   defer git_unlock()
@@ -500,7 +497,7 @@ async test "skills: skill_delete removes directory and row atomically and is ide
   )
   let _ = skill_commit(work, "two")
   skill_push(work, bare)
-  let _ = match import_skill_repo(home, "file://" + bare, None, None) {
+  let _ = match import_skill_repo(home, file_url(bare), None, None) {
     Ok(value) => value
     Err(error) => {
       fail("import failed: " + error)
@@ -527,30 +524,6 @@ async test "skills: skill_delete removes directory and row atomically and is ide
     Ok(_) => ()
     Err(error) => fail("second skill_delete must be idempotent: " + error)
   }
-  // A symlink skill entry is unlinked, never followed.
-  let outside = join_path(root, "outside-dir")
-  @fs.mkdir(outside, recursive=true, allow_existing=true) catch {
-    error => fail("mkdir outside: " + error.to_string())
-  }
-  @fs.write_text(join_path(outside, "keep.txt"), "keep") catch {
-    error => fail("write outside: " + error.to_string())
-  }
-  let link_name = "linked-skill"
-  @fs.symlink(target=outside, join_path(join_path(home, "skills"), link_name)) catch {
-    error => fail("symlink skill: " + error.to_string())
-  }
-  match skill_delete(home, link_name) {
-    Ok(_) => ()
-    Err(error) => fail("skill_delete of a symlink failed: " + error)
-  }
-  @debug.assert_eq(
-    @fs.exists(join_path(join_path(home, "skills"), link_name)),
-    false,
-  )
-  check(
-    @fs.exists(join_path(outside, "keep.txt")),
-    "the symlink target is untouched",
-  )
   // Invalid names never resolve to a path.
   for bad in ["", "../escape", "Bad", "a/b", " " + "x"] {
     match skill_delete(home, bad) {
@@ -562,6 +535,39 @@ async test "skills: skill_delete removes directory and row atomically and is ide
 }
 
 ///|
+/// Windows skip: creating the fixture symlink requires SeCreateSymbolicLinkPrivilege.
+#cfg(not(platform="windows"))
+async test "skills: skill_delete unlinks a symlink skill entry without following it" {
+  let root = temp_root("limes-skills-delete-link")
+  let home = join_path(root, "home")
+  let skills_root = join_path(home, "skills")
+  fh_mkdir(skills_root)
+  let outside = join_path(root, "outside-dir")
+  @fs.mkdir(outside, recursive=true, allow_existing=true) catch {
+    error => fail("mkdir outside: " + error.to_string())
+  }
+  @fs.write_text(join_path(outside, "keep.txt"), "keep") catch {
+    error => fail("write outside: " + error.to_string())
+  }
+  let link_name = "linked-skill"
+  @fs.symlink(target=outside, join_path(skills_root, link_name)) catch {
+    error => fail("symlink skill: " + error.to_string())
+  }
+  match skill_delete(home, link_name) {
+    Ok(_) => ()
+    Err(error) => fail("skill_delete of a symlink failed: " + error)
+  }
+  @debug.assert_eq(@fs.exists(join_path(skills_root, link_name)), false)
+  check(
+    @fs.exists(join_path(outside, "keep.txt")),
+    "the symlink target is untouched",
+  )
+  cleanup(root)
+}
+
+///|
+/// Windows skip: python3/sqlite3 is unavailable to install blocking DB triggers; the
+/// rollback assertions depend on that real DB failure harness.
 #cfg(not(platform="windows"))
 async test "skills: enable/disable moves bytes, re-import re-enables, and failed imports roll back" {
   git_lock()
@@ -579,7 +585,7 @@ async test "skills: enable/disable moves bytes, re-import re-enables, and failed
   )
   let _ = skill_commit(work, "v1")
   skill_push(work, bare)
-  let url = "file://" + bare
+  let url = file_url(bare)
   let skills_root = join_path(home, "skills")
   let alpha_dir = join_path(skills_root, "alpha")
   let disabled_alpha = join_path(skills_root, ".disabled-alpha")
@@ -746,7 +752,7 @@ async test "skills: enable/disable moves bytes, re-import re-enables, and failed
     ),
     "installed the blocking insert trigger",
   )
-  match import_skill_repo(home, "file://" + bare2, None, None) {
+  match import_skill_repo(home, file_url(bare2), None, None) {
     Ok(_) => fail("a DB failure on a new second skill must fail the import")
     Err(_) => ()
   }
@@ -761,7 +767,6 @@ async test "skills: enable/disable moves bytes, re-import re-enables, and failed
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "skills: file-count, per-file and total-byte limits are enforced without partial copies" {
   git_lock()
   defer git_unlock()
@@ -777,7 +782,7 @@ async test "skills: file-count, per-file and total-byte limits are enforced with
   fh_write_text_file(join_path(work, "skills/big/big.txt"), big)
   let _ = skill_commit(work, "big file")
   skill_push(work, bare)
-  match import_skill_repo(home, "file://" + bare, None, None) {
+  match import_skill_repo(home, file_url(bare), None, None) {
     Ok(_) => fail("a file over the per-file limit must be refused")
     Err(error) => {
       check(error.contains("per-file limit"), error)

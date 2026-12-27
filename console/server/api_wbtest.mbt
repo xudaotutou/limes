@@ -260,6 +260,116 @@ async fn install_fake_podman(home : String) -> String {
   command
 }
 
+///|
+/// Windows fake runtime: the launcher resolves `.cmd` through `cmd.exe /C`; a tiny batch
+/// wrapper delegates argument parsing and state files to Node so JSON quoting and loops are
+/// not subject to cmd.exe's batch label/argument rules. It keeps the same state/log layout
+/// and inspect JSON as the Unix shell fixture.
+#cfg(platform="windows")
+async fn install_fake_podman(home : String) -> String {
+  let sep = "\\"
+  let root = @core.join_path(home, "fake-podman").replace_all(
+    old="/",
+    new=sep,
+  )
+  let bin = root + sep + "bin"
+  let state = root + sep + "state"
+  @fs.mkdir(bin, recursive=true, allow_existing=true)
+  @fs.mkdir(state, recursive=true, allow_existing=true)
+  let command = bin + sep + "podman.cmd"
+  let wrapper =
+    #|@echo off
+    #|node "%~dp0fake-podman.js" %*
+  @fs.write_text(command, wrapper.replace_all(old="\n", new="\r\n"))
+  let script =
+    #|const fs = require('fs');
+    #|const path = require('path');
+    #|const root = path.resolve(__dirname, '..');
+    #|const state = path.join(root, 'state');
+    #|const containers = path.join(state, 'containers');
+    #|const ids = path.join(state, 'ids');
+    #|fs.mkdirSync(containers, { recursive: true });
+    #|fs.mkdirSync(ids, { recursive: true });
+    #|const args = process.argv.slice(2);
+    #|fs.appendFileSync(path.join(root, 'invocations.log'),
+    #|  'INVOCATION\nARG ' + args.join(' ') + '\nEND\n');
+    #|const sub = (args[0] || '').toLowerCase();
+    #|if (sub === 'run') {
+    #|  let name = '';
+    #|  let app = '';
+    #|  let session = '';
+    #|  let managed = '';
+    #|  const labels = [
+    #|    ['app.kubernetes.io/name=', 23, (v) => { app = v; }],
+    #|    ['limes/session=', 14, (v) => { session = v; }],
+    #|    ['limes/managed-by=', 17, (v) => { managed = v; }],
+    #|  ];
+    #|  for (let i = 1; i < args.length; i++) {
+    #|    const arg = args[i];
+    #|    if (arg === '--name' && i + 1 < args.length) {
+    #|      name = args[++i];
+    #|    } else if (arg === '--label' && i + 1 < args.length) {
+    #|      const label = args[++i];
+    #|      for (const [prefix, len, set] of labels) {
+    #|        if (label.startsWith(prefix)) set(label.slice(len));
+    #|      }
+    #|    } else {
+    #|      for (const [prefix, len, set] of labels) {
+    #|        if (arg.startsWith(prefix)) set(arg.slice(len));
+    #|      }
+    #|    }
+    #|  }
+    #|  let n = 0;
+    #|  const next = path.join(state, 'next-id');
+    #|  if (fs.existsSync(next)) n = parseInt(fs.readFileSync(next, 'utf8').trim(), 10) || 0;
+    #|  n += 1;
+    #|  fs.writeFileSync(next, String(n));
+    #|  const id = 'id-' + n;
+    #|  const record = [{
+    #|    Id: id,
+    #|    State: { Running: true, ExitCode: 0 },
+    #|    Config: { Labels: {
+    #|      'app.kubernetes.io/name': app,
+    #|      'limes/session': session,
+    #|      'limes/managed-by': managed,
+    #|    } },
+    #|  }];
+    #|  fs.writeFileSync(path.join(containers, name + '.json'), JSON.stringify(record));
+    #|  fs.writeFileSync(path.join(ids, id), name);
+    #|  process.stdout.write(id + '\n');
+    #|  process.exit(0);
+    #|}
+    #|if (sub === 'inspect') {
+    #|  const name = args.length > 1 ? args[args.length - 1] : '';
+    #|  const file = path.join(containers, name + '.json');
+    #|  if (!fs.existsSync(file)) {
+    #|    process.stderr.write('Error: no such object: ' + name + '\n');
+    #|    process.exit(125);
+    #|  }
+    #|  process.stdout.write(fs.readFileSync(file, 'utf8') + '\n');
+    #|  process.exit(0);
+    #|}
+    #|if (sub === 'rm') {
+    #|  for (let i = 1; i < args.length; i++) {
+    #|    const a = args[i];
+    #|    if (a === '-f' || a === 'rm') continue;
+    #|    const cfile = path.join(containers, a + '.json');
+    #|    if (fs.existsSync(cfile)) fs.unlinkSync(cfile);
+    #|    const idfile = path.join(ids, a);
+    #|    if (fs.existsSync(idfile)) {
+    #|      const owner = fs.readFileSync(idfile, 'utf8').trim();
+    #|      const ofile = path.join(containers, owner + '.json');
+    #|      if (owner && fs.existsSync(ofile)) fs.unlinkSync(ofile);
+    #|      fs.unlinkSync(idfile);
+    #|    }
+    #|  }
+    #|  process.exit(0);
+    #|}
+    #|process.exit(0);
+  @fs.write_text(bin + sep + "fake-podman.js", script)
+  command
+}
+
 // --- reads, events, messages, retention -----------------------------------------------------
 
 ///|
@@ -760,7 +870,6 @@ async test "one token sees every session and launch-only record; owner is attrib
 // --- create / quota / delete through a local launcher ---------------------------------------
 
 ///|
-#cfg(not(platform="windows"))
 async test "create, quota, message and delete work through a local launcher" {
   let home = new_home("limes-console-local")
   let key_file = home + "/provider.key"
@@ -1035,7 +1144,6 @@ fn config_k8s(
 // --- k8s human channel and quota failures ---------------------------------------------------
 
 ///|
-#cfg(not(platform="windows"))
 async test "k8s messages follow the shared human claim rules" {
   let home = new_home("limes-console-k8s-msg")
   let key_file = home + "/provider.key"
@@ -1199,7 +1307,6 @@ async test "k8s messages follow the shared human claim rules" {
 // --- spend quota and failed starts ----------------------------------------------------------
 
 ///|
-#cfg(not(platform="windows"))
 async test "spend quota refuses with 403 and failed starts are audited" {
   let home = new_home("limes-console-spend")
   let key_file = home + "/provider.key"
@@ -1713,7 +1820,6 @@ async test "socket: stop soft-stops the agent through the Engine API and audits 
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "create with provider writes the override before launch and validates it" {
   let home = new_home("limes-console-create-provider")
   let key_file = home + "/provider.key"

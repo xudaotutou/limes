@@ -1740,7 +1740,6 @@ async test "files: workspace previews by allow-list and magic; downloads; stat; 
 // --- artifacts ------------------------------------------------------------------------
 
 ///|
-#cfg(not(platform="windows"))
 async test "files: snapshot_outputs snapshots lazily, keeps history and replaces changed files" {
   let home = fh_home("files-artifacts-out")
   let limits = FileLimits::default()
@@ -1829,8 +1828,11 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
   @debug.assert_eq(
     report_snapshot,
     join_path(
-      join_path(artifacts_root(home, session), report_id),
-      "outputs/report.md",
+      join_path(
+        join_path(artifacts_root(home, session), report_id),
+        "outputs",
+      ),
+      "report.md",
     ),
   )
   @debug.assert_eq(fh_read_text_file(report_snapshot), "report v1")
@@ -2055,7 +2057,6 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "files: pin_artifact snapshots, replaces, enforces limits; artifact previews and errors" {
   let home = fh_home("files-artifacts-pin")
   let limits = FileLimits::default()
@@ -2172,8 +2173,14 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
   @debug.assert_eq(
     source_snapshot,
     join_path(
-      join_path(artifacts_root(home, session), source_note.id),
-      "sources/docs/note.txt",
+      join_path(
+        join_path(
+          join_path(artifacts_root(home, session), source_note.id),
+          "sources",
+        ),
+        "docs",
+      ),
+      "note.txt",
     ),
   )
   @debug.assert_eq(fh_read_text_file(source_snapshot), "source note")

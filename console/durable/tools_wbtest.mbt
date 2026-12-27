@@ -41,8 +41,9 @@ async fn tw_file_mode(path : String) -> String {
 
 ///|
 #cfg(platform="windows")
-async fn tw_assert_mode(_path : String, _expected : String) -> Unit {
-
+fn tw_assert_mode(_path : String, _expected : String) -> Unit {
+  // Keep the test-only process dependency used on Windows, where the stat helper is absent.
+  ignore(@process.hard_cancel())
 }
 
 ///|
@@ -407,6 +408,8 @@ test "tools: valid names and plain .wasm entries" {
 }
 
 ///|
+// Windows skip: creating the fixture symlinks requires SeCreateSymbolicLinkPrivilege.
+#cfg(not(platform="windows"))
 async test "tools: read_tool_proposal validates paths, symlinks, sizes and digests" {
   let home = fixture_root("tools-read")
   defer cleanup_tree(home)

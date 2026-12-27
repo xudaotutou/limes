@@ -78,9 +78,56 @@ async fn temp_root(prefix : String) -> String {
 }
 
 ///|
+/// Git for Windows marks cloned pack files read-only; `@fs.remove` cannot delete them
+/// natively. Clear the read-only attribute before fixture cleanup and before tests that
+/// exercise product removal on a cloned seed. No-op on POSIX.
+#cfg(platform="windows")
+async fn clear_readonly(path : String) -> Unit {
+  match
+    run_program(
+      "attrib",
+      ["-R", "/S", "/D", join_path(path, "*")],
+      filtered_env(),
+      None,
+      Some(10000),
+    ) {
+    Ok(_) => ()
+    Err(_) => ()
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn clear_readonly(_path : String) -> Unit {
+  @async.sleep(0)
+}
+
+///|
 async fn cleanup(path : String) -> Unit {
+  clear_readonly(path)
   @fs.remove(path, recursive=true, allow_missing=true) catch {
     _ => ()
+  }
+}
+
+///|
+/// Build an absolute `file://` URL for a local repository fixture. Unix paths keep their
+/// leading slash (`file:///tmp/...`); Windows drive paths use forward slashes and a triple
+/// slash (`file:///C:/...`) so the product URL validator accepts them on both platforms.
+fn file_url(path : String) -> String {
+  let clean = strip_windows_extended_prefix(path)
+  if host_platform() == "windows" {
+    let forward = clean.replace_all(old="\\", new="/")
+    let rest = if forward.has_prefix("/") {
+      forward[1:].to_owned()
+    } else {
+      forward
+    }
+    "file:///" + rest
+  } else if clean.has_prefix("/") {
+    "file://" + clean
+  } else {
+    "file:///" + clean
   }
 }
 

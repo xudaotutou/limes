@@ -891,6 +891,8 @@ async test "bridge: picker output, purpose env and auto-detect fallbacks" {
 }
 
 ///|
+/// POSIX-only: creating symlinks needs a privilege Windows test hosts do not hold, and
+/// mkfifo has no Windows equivalent in the Git-for-Windows environment used by the suite.
 #cfg(not(platform="windows"))
 async test "bridge: deterministic walk sorts byte-wise, hashes, skips and never follows symlinks" {
   let root = @fs.tmpdir(prefix="limes-bridge-walk-")
@@ -1197,7 +1199,30 @@ test "bridge: grant table evicts oldest at 64 and baselines pick the newest snap
 }
 
 ///|
+/// Assert the bridge state file has POSIX mode 0600. Windows has no POSIX permission bits,
+/// so only the portable atomic/token-free/parsing assertions run there.
 #cfg(not(platform="windows"))
+async fn assert_bridge_state_mode_0600(path : String) -> Unit raise {
+  match
+    @launcher.run_program(
+      "stat",
+      ["-c", "%a", path],
+      @launcher.filtered_env(),
+      None,
+      Some(5000),
+    ) {
+    Ok(output) => @debug.assert_eq(output.stdout.trim(), "600")
+    Err(error) => fail("stat failed for " + path + ": " + error)
+  }
+}
+
+///|
+#cfg(platform="windows")
+fn assert_bridge_state_mode_0600(_path : String) -> Unit {
+  ()
+}
+
+///|
 async test "bridge: state file is atomic, 0600, token-free and parses strictly" {
   let root = @fs.tmpdir(prefix="limes-bridge-state-")
   let path = @core.join_path(root, "host-bridge.json")
@@ -1231,18 +1256,8 @@ async test "bridge: state file is atomic, 0600, token-free and parses strictly" 
   let text = @fs.read_text(path) catch { _ => "" }
   bridge_check(!text.contains("token"), "state file never holds a token")
   bridge_check(text.contains("\"pid\":4242"), "state file holds pid: " + text)
-  // Mode 0600 and no temp file left behind.
-  match
-    @launcher.run_program(
-      "stat",
-      ["-c", "%a", path],
-      @launcher.filtered_env(),
-      None,
-      Some(5000),
-    ) {
-    Ok(output) => @debug.assert_eq(output.stdout.trim(), "600")
-    Err(_) => ()
-  }
+  // POSIX mode 0600 and no temp file left behind.
+  assert_bridge_state_mode_0600(path)
   let leftovers : Array[String] = []
   let names = @fs.readdir(root, sort=true) catch { _ => [] }
   for name in names {
@@ -2300,6 +2315,7 @@ async test "bridge protocol: health, CORS preflight, origin/host/token gates and
 }
 
 ///|
+/// POSIX-only: the scripted host picker is a `/bin/sh` script (see bridge_write_picker).
 #cfg(not(platform="windows"))
 async test "bridge protocol: picker, snapshot grant, manifest, verified reads and changed files" {
   let root = @fs.tmpdir(prefix="limes-bridge-snapshot-")
@@ -2783,6 +2799,7 @@ fn emitted_manifest_paths(meta : @json.Json) -> Array[String] {
 }
 
 ///|
+/// POSIX-only: the scripted host picker is a `/bin/sh` script (see bridge_write_picker).
 #cfg(not(platform="windows"))
 async test "bridge protocol: export plan, overwrite/changed confirmation, atomic writes and traversal refusal" {
   let root = @fs.tmpdir(prefix="limes-bridge-export-")
@@ -3348,6 +3365,7 @@ async test "bridge protocol: export plan, overwrite/changed confirmation, atomic
 }
 
 ///|
+/// POSIX-only: the scripted host picker is a `/bin/sh` script (see bridge_write_picker).
 #cfg(not(platform="windows"))
 async test "bridge protocol: snapshot limits, raw upload limit, no picker and single picker" {
   // 1. Snapshot limits: max 1 file / 100 bytes / 5 bytes per file.

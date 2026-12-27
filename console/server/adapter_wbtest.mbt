@@ -207,25 +207,43 @@ async fn with_app(
 }
 
 ///|
+/// Create a symlink for a test fixture. Windows can deny symlink creation without
+/// developer mode or the symlink privilege; callers branch on the result there.
+/// On other platforms a failed symlink is a test failure.
 #cfg(not(platform="windows"))
-async fn with_temp_ui(f : async (String, String) -> Unit) -> Unit {
+async fn test_try_symlink(target : String, path : String) -> Bool {
+  @fs.symlink(target=target, path)
+  true
+}
+
+///|
+#cfg(platform="windows")
+async fn test_try_symlink(target : String, path : String) -> Bool {
+  try {
+    @fs.symlink(target=target, path)
+    true
+  } catch {
+    _ => false
+  }
+}
+
+///|
+async fn with_temp_ui(f : async (String, String, Bool) -> Unit) -> Unit {
   let root = @fs.tmpdir(prefix="limes-console-ui")
-  let parent = match root.rev_find("/") {
-    Some(index) => root[:index].to_owned()
+  let platform = @launcher.host_platform()
+  let parent = match @launcher.path_parent(root, platform) {
+    Some(value) => value
     None => "."
   }
-  let base = match root.rev_find("/") {
-    Some(index) => root[index + 1:].to_owned()
-    None => root
-  }
-  let sentinel = parent + "/" + base + "-sentinel.txt"
+  let base = @launcher.path_basename(root, platform)
+  let sentinel = @launcher.join_path(parent, base + "-sentinel.txt")
   @fs.mkdir(root + "/assets", recursive=true, allow_existing=true)
   @fs.write_text(root + "/index.html", "<!DOCTYPE html><html>hi</html>")
   @fs.write_text(root + "/app.js", "console.log('x')")
   @fs.write_text(root + "/assets/app.css", "body{}")
   @fs.write_text(sentinel, "TOP-SECRET-SENTINEL")
-  @fs.symlink(target=sentinel, root + "/leak.txt")
-  f(root, sentinel)
+  let leak_created = test_try_symlink(sentinel, root + "/leak.txt")
+  f(root, sentinel, leak_created)
   @fs.remove(root, recursive=true, allow_missing=true)
   @fs.remove(sentinel, allow_missing=true)
 }
@@ -528,9 +546,8 @@ async test "405 carries the route Allow header and an empty body" {
 // --- loopback: static UI -------------------------------------------------------------------
 
 ///|
-#cfg(not(platform="windows"))
 async test "the built UI is served with the assets.rs headers" {
-  with_temp_ui((ui, _sentinel) => {
+  with_temp_ui((ui, _sentinel, _leak_created) => {
     with_app("test-token-2f8c1d7a-but-longer", ui, port => {
       let index = request_ok(port, "GET", "/", None, None, None)
       assert_eq(index.status, 200)
@@ -553,7 +570,9 @@ async test "the built UI is served with the assets.rs headers" {
       assert_eq(missing.status, 404)
       assert_eq(header_of(missing, "content-type"), "text/plain; charset=utf-8")
       assert_eq(missing.body, "not found: /missing.js\n")
-      // A symlink out of the root is refused even though the target exists.
+      // A symlink out of the root is refused even though the target exists. When
+      // Windows denies the symlink privilege the fixture has no link file, so the
+      // same request is a plain not-found 404.
       let leak = request_ok(port, "GET", "/leak.txt", None, None, None)
       assert_eq(leak.status, 404)
       assert_true(!leak.body.contains("TOP-SECRET-SENTINEL"))
@@ -565,9 +584,8 @@ async test "the built UI is served with the assets.rs headers" {
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "static traversal attempts are refused and never read outside the root" {
-  with_temp_ui((ui, _sentinel) => {
+  with_temp_ui((ui, _sentinel, _leak_created) => {
     with_app("test-token-2f8c1d7a-but-longer", ui, port => {
       let token = Some("test-token-2f8c1d7a-but-longer")
       for

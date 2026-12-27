@@ -1126,7 +1126,42 @@ test "blackbox: source_stamp fingerprints the three timeline sources" {
 }
 
 ///|
+#cfg(platform="windows")
+fn default_home_env_var() -> String {
+  "USERPROFILE"
+}
+
+///|
 #cfg(not(platform="windows"))
+fn default_home_env_var() -> String {
+  "HOME"
+}
+
+///|
+#cfg(platform="windows")
+fn other_home_env_var() -> String {
+  "HOME"
+}
+
+///|
+#cfg(not(platform="windows"))
+fn other_home_env_var() -> String {
+  "USERPROFILE"
+}
+
+///|
+#cfg(platform="windows")
+fn default_home_sample() -> String {
+  "C:\\Users\\alice"
+}
+
+///|
+#cfg(not(platform="windows"))
+fn default_home_sample() -> String {
+  "/home/alice"
+}
+
+///|
 fn test_restore_env(name : String, value : String?) -> Unit {
   match value {
     Some(saved) => @env.set_env_var(name, saved)
@@ -1135,60 +1170,64 @@ fn test_restore_env(name : String, value : String?) -> Unit {
 }
 
 ///|
-#cfg(not(platform="windows"))
-test "blackbox: default_home is LIMES_HOME else HOME/.limes else .limes" {
+test "blackbox: default_home is LIMES_HOME else the user home/.limes else .limes" {
+  let base_var = default_home_env_var()
+  let other_var = other_home_env_var()
+  let base = default_home_sample()
+  let expected_with_base = test_join(base, ".limes")
   let saved_limes_home = @env.get_env_var("LIMES_HOME")
-  let saved_home = @env.get_env_var("HOME")
-  let saved_userprofile = @env.get_env_var("USERPROFILE")
+  let saved_base = @env.get_env_var(base_var)
+  let saved_other = @env.get_env_var(other_var)
 
   @env.unset_env_var("LIMES_HOME")
-  @env.unset_env_var("HOME")
-  @env.unset_env_var("USERPROFILE")
+  @env.unset_env_var(base_var)
+  @env.unset_env_var(other_var)
   // No home variable at all: the relative .limes is the last resort.
   let no_home = @session.default_home()
   let no_home_base = @session.default_home_base()
 
-  @env.set_env_var("HOME", "/home/alice")
+  @env.set_env_var(base_var, base)
   let with_home = @session.default_home()
   let with_home_base = @session.default_home_base()
 
-  // A trailing slash on HOME does not double the separator (Rust Path::join).
-  @env.set_env_var("HOME", "/home/alice/")
+  // A trailing slash on the user-home variable does not double the separator (Rust
+  // Path::join).
+  @env.set_env_var(base_var, base + "/")
   let trailing_slash = @session.default_home()
 
   // An empty home variable counts as unset, like Rust's non-empty filter.
-  @env.set_env_var("HOME", "")
+  @env.set_env_var(base_var, "")
   let empty_home = @session.default_home()
 
-  // LIMES_HOME wins over HOME, and is used verbatim.
-  @env.set_env_var("HOME", "/home/alice")
+  // LIMES_HOME wins over the user home, and is used verbatim.
+  @env.set_env_var(base_var, base)
   @env.set_env_var("LIMES_HOME", "/state")
   let limes_home = @session.default_home()
 
-  // An empty LIMES_HOME falls back to HOME/.limes.
+  // An empty LIMES_HOME falls back to the user home/.limes.
   @env.set_env_var("LIMES_HOME", "")
   let empty_limes_home = @session.default_home()
 
-  // On Unix only HOME is consulted (Windows reads USERPROFILE instead), so with HOME
-  // unset USERPROFILE cannot supply a base.
-  @env.unset_env_var("HOME")
+  // On Unix only HOME is consulted (Windows reads USERPROFILE instead), so with the
+  // platform's user-home variable unset the other platform's variable cannot supply a base.
+  @env.unset_env_var(base_var)
   @env.unset_env_var("LIMES_HOME")
-  @env.set_env_var("USERPROFILE", "/users/bob")
-  let unix_ignores_profile = @session.default_home()
+  @env.set_env_var(other_var, base)
+  let other_ignored = @session.default_home()
 
   test_restore_env("LIMES_HOME", saved_limes_home)
-  test_restore_env("HOME", saved_home)
-  test_restore_env("USERPROFILE", saved_userprofile)
+  test_restore_env(base_var, saved_base)
+  test_restore_env(other_var, saved_other)
 
   assert_eq(no_home, ".limes")
   assert_eq(no_home_base, ".limes")
-  assert_eq(with_home, "/home/alice/.limes")
-  assert_eq(with_home_base, "/home/alice/.limes")
-  assert_eq(trailing_slash, "/home/alice/.limes")
+  assert_eq(with_home, expected_with_base)
+  assert_eq(with_home_base, expected_with_base)
+  assert_eq(trailing_slash, expected_with_base)
   assert_eq(empty_home, ".limes")
   assert_eq(limes_home, "/state")
-  assert_eq(empty_limes_home, "/home/alice/.limes")
-  assert_eq(unix_ignores_profile, ".limes")
+  assert_eq(empty_limes_home, expected_with_base)
+  assert_eq(other_ignored, ".limes")
   // Public constants match the layout the host writes.
   assert_eq(@session.MEMORY_DIR, "memory")
   assert_eq(@session.HUMAN_DIR, "human")

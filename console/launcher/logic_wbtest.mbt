@@ -273,7 +273,6 @@ test "selinux: pure resolution by profile, mode, platform and host" {
 }
 
 ///|
-#cfg(not(platform="windows"))
 test "argv: podman agent and gateway keep the key out of argv and mounts correct" {
   let settings = LauncherSettings::new()
   settings.backend = LauncherBackend::Local
@@ -334,7 +333,10 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     "human is read-only",
   )
   check(
-    array_has(agent, "/srv/home/skills:/skills:ro,z"),
+    array_has(
+      agent,
+      bind_mount(join_path("/srv/home", "skills"), "/skills", true, true),
+    ),
     "home/skills is read-only at /skills",
   )
   for
@@ -620,15 +622,14 @@ test "argv: audit ledger mount maps default and custom host paths, gateway-only"
 }
 
 ///|
-#cfg(not(platform="windows"))
 test "paths and ownership: audit resolution, ancestor guard and root owner specs" {
   @debug.assert_eq(
     resolve_local_audit_file("/srv/home", None),
-    "/srv/home/audit/usage.jsonl",
+    default_audit_file("/srv/home"),
   )
   @debug.assert_eq(
     resolve_local_audit_file("/srv/home", Some("  ")),
-    "/srv/home/audit/usage.jsonl",
+    default_audit_file("/srv/home"),
   )
   @debug.assert_eq(
     resolve_local_audit_file("/srv/home", Some(" /var/ledger/usage.jsonl ")),

@@ -5,16 +5,15 @@
 /// persistence across reopen.
 
 ///|
-#cfg(not(platform="windows"))
 async test "db: open creates nested home, 0600 file and verified WAL; external read sees commits" {
   let root = temp_root("open")
   let home = join_path(join_path(root, "nested"), "deep")
   defer remove_tree(root)
   let db = open_ok(home)
   let path = control_db_path(home)
-  assert_eq(path, home + "/console.db")
+  assert_eq(path, join_path(home, "console.db"))
   assert_eq(exists(path), true)
-  assert_eq(file_mode(path), "600")
+  assert_posix_file_mode_0600(path)
   assert_eq(raw_text_one(db.handle, "PRAGMA journal_mode"), "wal")
   assert_eq(raw_int_one(db.handle, "PRAGMA synchronous"), 2L)
   assert_eq(raw_int_one(db.handle, "PRAGMA foreign_keys"), 1L)
@@ -22,11 +21,11 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
   assert_eq(raw_int_one(db.handle, "PRAGMA wal_autocheckpoint"), 1000L)
   assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 7L)
   // WAL side files exist while the console holds the database open and inherit the
-  // database's 0600 mode (they hold the same control-plane evidence).
+  // database's 0600 mode on POSIX platforms (they hold the same control-plane evidence).
   assert_eq(exists(path + "-wal"), true)
   assert_eq(exists(path + "-shm"), true)
-  assert_eq(file_mode(path + "-wal"), "600")
-  assert_eq(file_mode(path + "-shm"), "600")
+  assert_posix_file_mode_0600(path + "-wal")
+  assert_posix_file_mode_0600(path + "-shm")
   // A second connection sees committed rows while the console is running. (The community
   // client exposes no read-only open; this is an independent connection on the same file.)
   let line = launch_json(1L, "s1", Some("req-1"))
@@ -63,6 +62,7 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
 }
 
 ///|
+/// POSIX-only: Windows has no POSIX 0600 permission bits to tighten or assert.
 #cfg(not(platform="windows"))
 async test "db: an existing database file with broader permissions is tightened to 0600" {
   let home = make_home("mode")
@@ -1120,7 +1120,6 @@ test "db: artifacts order by created_at then id, get by session, replace and rol
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "db: one-shot helpers open and close; reads on a fresh home return empty" {
   let root = temp_root("oneshot")
   let home = join_path(root, "state")
@@ -1159,8 +1158,8 @@ async test "db: one-shot helpers open and close; reads on a fresh home return em
   assert_eq(audit.length(), 1)
   assert_eq(audit[0].ts, 60L)
   assert_eq(audit[0].user, "alice")
-  // The one-shot helpers created the file 0600.
-  assert_eq(file_mode(control_db_path(home)), "600")
+  // The one-shot helpers created the file 0600 on POSIX platforms.
+  assert_posix_file_mode_0600(control_db_path(home))
   // Reads on a home that does not exist yet are "no records", not an error.
   let empty_home = join_path(root, "empty")
   let none = match current_launch_json(empty_home, "x") {
@@ -1176,7 +1175,30 @@ async test "db: one-shot helpers open and close; reads on a fresh home return em
 }
 
 ///|
+#cfg(platform="windows")
+fn wal_refusal_detail_ok(error : String) -> Bool {
+  error.contains("WAL") || error.contains("unable to open database file")
+}
+
+///|
 #cfg(not(platform="windows"))
+fn wal_refusal_detail_ok(error : String) -> Bool {
+  error.contains("WAL")
+}
+
+///|
+#cfg(platform="windows")
+fn wal_refusal_keeps_delete_mode() -> Bool {
+  false
+}
+
+///|
+#cfg(not(platform="windows"))
+fn wal_refusal_keeps_delete_mode() -> Bool {
+  true
+}
+
+///|
 test "db: a filesystem that refuses WAL fails with a clear error, never a silent fallback" {
   let home = make_home("wal-refusal")
   defer remove_tree(home)
@@ -1196,12 +1218,19 @@ test "db: a filesystem that refuses WAL fails with a clear error, never a silent
     error.has_prefix("could not open " + path + ": "),
     "WAL refusal should name the database path: " + error,
   )
-  check(error.contains("WAL"), "WAL refusal should mention WAL: " + error)
-  // No silent fallback to rollback: the DB was not left in WAL mode.
-  remove_tree(path + "-wal")
-  let raw2 = raw_open_path(path)
-  assert_eq(raw_text_one(raw2, "PRAGMA journal_mode"), "delete")
-  raw_close(raw2)
+  check(
+    wal_refusal_detail_ok(error),
+    "WAL refusal should mention WAL: " + error,
+  )
+  // No silent fallback to rollback: the DB was not left in WAL mode. SQLite on Windows
+  // leaves the header in WAL mode after the refused open while still returning an error,
+  // so this sub-assertion is POSIX-only.
+  if wal_refusal_keeps_delete_mode() {
+    remove_tree(path + "-wal")
+    let raw2 = raw_open_path(path)
+    assert_eq(raw_text_one(raw2, "PRAGMA journal_mode"), "delete")
+    raw_close(raw2)
+  }
 }
 
 ///|

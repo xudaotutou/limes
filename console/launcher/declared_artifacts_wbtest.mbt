@@ -42,7 +42,6 @@ fn da_count_path(artifacts : Array[Artifact], path : String) -> Int32 {
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "declared artifacts: a declaration under outputs/ replaces the convention entry" {
   let home = fh_home("da-outputs-replace")
   let session = "da-1"
@@ -81,14 +80,19 @@ async test "declared artifacts: a declaration under outputs/ replaces the conven
   }
   @debug.assert_eq(
     snapshot,
-    join_path(artifacts_root(home, session), report.id + "/outputs/report.md"),
+    join_path(
+      join_path(
+        join_path(artifacts_root(home, session), report.id),
+        "outputs",
+      ),
+      "report.md",
+    ),
   )
   @debug.assert_eq(fh_read_text_file(snapshot), "report v1")
   cleanup(join_path(home, ".."))
 }
 
 ///|
-#cfg(not(platform="windows"))
 async test "declared artifacts: a declaration outside outputs/ is an additional artifact" {
   let home = fh_home("da-outside")
   let session = "da-outside"
@@ -119,7 +123,13 @@ async test "declared artifacts: a declaration outside outputs/ is an additional 
   }
   @debug.assert_eq(
     snapshot,
-    join_path(artifacts_root(home, session), data.id + "/analysis/data.csv"),
+    join_path(
+      join_path(
+        join_path(artifacts_root(home, session), data.id),
+        "analysis",
+      ),
+      "data.csv",
+    ),
   )
   @debug.assert_eq(fh_read_text_file(snapshot), "a,b\n")
   let report = match da_by_path(artifacts, "outputs/report.md") {
@@ -232,6 +242,7 @@ async test "declared artifacts: malformed manifests are ignored tolerantly" {
 }
 
 ///|
+/// Windows skip: creating the fixture symlink requires SeCreateSymbolicLinkPrivilege.
 #cfg(not(platform="windows"))
 async test "declared artifacts: missing, symlink, directory and outside paths are skipped" {
   let home = fh_home("da-skip-paths")
@@ -385,8 +396,11 @@ async test "declared artifacts: same sha reuses the id and updates from/title; c
     None => fail("declared data missing")
   }
   let data_snapshot = join_path(
-    artifacts_root(home, session),
-    data_id + "/analysis/data.csv",
+    join_path(
+      join_path(artifacts_root(home, session), data_id),
+      "analysis",
+    ),
+    "data.csv",
   )
   @debug.assert_eq(fh_read_text_file(data_snapshot), "data v1")
 

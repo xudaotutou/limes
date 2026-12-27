@@ -104,33 +104,85 @@ test "config: IPv6 listeners are canonicalised and loopback is IPv4 127/8 or ::1
 }
 
 ///|
+#cfg(platform="windows")
+fn config_home_base_var() -> String {
+  "USERPROFILE"
+}
+
+///|
 #cfg(not(platform="windows"))
-test "config: home is LIMES_HOME else HOME/.limes, and ui_dist defaults to build/ui" {
-  // No LIMES_HOME and no HOME: relative .limes (the last-resort fallback).
+fn config_home_base_var() -> String {
+  "HOME"
+}
+
+///|
+#cfg(platform="windows")
+fn config_other_home_var() -> String {
+  "HOME"
+}
+
+///|
+#cfg(not(platform="windows"))
+fn config_other_home_var() -> String {
+  "USERPROFILE"
+}
+
+///|
+#cfg(platform="windows")
+fn config_home_base_sample() -> String {
+  "C:\\Users\\alice"
+}
+
+///|
+#cfg(not(platform="windows"))
+fn config_home_base_sample() -> String {
+  "/home/alice"
+}
+
+///|
+test "config: home is LIMES_HOME else the user home/.limes, and ui_dist defaults to build/ui" {
+  let base_var = config_home_base_var()
+  let base = config_home_base_sample()
+  let expected_home = @core.join_path(base, ".limes")
+  // No LIMES_HOME and no user-home variable: relative .limes (the last-resort fallback).
   let config = must_ok([(@core.TOKEN_VAR, "t")], None)
   assert_eq(config.home, ".limes")
   assert_eq(config.ui_dist, "build/ui")
   assert_eq(config.audit_file, ".limes/audit/usage.jsonl")
 
-  // HOME is honoured: the project rule is ~/.limes, not ./.limes.
-  let with_home = [(@core.TOKEN_VAR, "t"), ("HOME", "/home/alice")]
+  // The platform user-home variable is honoured: the project rule is ~/.limes, not ./.limes.
+  let with_home = [(@core.TOKEN_VAR, "t"), (base_var, base)]
   let config = must_ok(with_home, None)
-  assert_eq(config.home, "/home/alice/.limes")
-  assert_eq(config.audit_file, "/home/alice/.limes/audit/usage.jsonl")
+  assert_eq(config.home, expected_home)
+  assert_eq(
+    config.audit_file,
+    @core.join_path(expected_home, "audit/usage.jsonl"),
+  )
 
-  // A trailing slash on HOME does not double the separator.
-  let config = must_ok([(@core.TOKEN_VAR, "t"), ("HOME", "/home/alice/")], None)
-  assert_eq(config.home, "/home/alice/.limes")
+  // A trailing slash on the user-home variable does not double the separator.
+  let config = must_ok(
+    [(@core.TOKEN_VAR, "t"), (base_var, base + "/")],
+    None,
+  )
+  assert_eq(config.home, expected_home)
 
-  // Whitespace-only HOME is unset.
-  let config = must_ok([(@core.TOKEN_VAR, "t"), ("HOME", "  ")], None)
+  // Whitespace-only user home is unset.
+  let config = must_ok([(@core.TOKEN_VAR, "t"), (base_var, "  ")], None)
   assert_eq(config.home, ".limes")
 
-  // LIMES_HOME wins over HOME, and edges are trimmed.
+  // Only the platform's user-home variable is consulted; the other platform's variable
+  // cannot supply a base.
+  let config = must_ok(
+    [(@core.TOKEN_VAR, "t"), (config_other_home_var(), base)],
+    None,
+  )
+  assert_eq(config.home, ".limes")
+
+  // LIMES_HOME wins over the user home, and edges are trimmed.
   let config = must_ok(
     [
       (@core.TOKEN_VAR, "t"),
-      ("HOME", "/home/alice"),
+      (base_var, base),
       (@core.HOME_VAR, "  /state  "),
       (@core.UI_DIST_VAR, " /srv/ui "),
     ],
@@ -138,26 +190,29 @@ test "config: home is LIMES_HOME else HOME/.limes, and ui_dist defaults to build
   )
   assert_eq(config.home, "/state")
   assert_eq(config.ui_dist, "/srv/ui")
-  assert_eq(config.audit_file, "/state/audit/usage.jsonl")
+  assert_eq(config.audit_file, @core.join_path("/state", "audit/usage.jsonl"))
 
-  // A whitespace-only LIMES_HOME falls back to HOME.
+  // A whitespace-only LIMES_HOME falls back to the user home.
   let config = must_ok(
-    [(@core.TOKEN_VAR, "t"), ("HOME", "/home/alice"), (@core.HOME_VAR, "   ")],
+    [(@core.TOKEN_VAR, "t"), (base_var, base), (@core.HOME_VAR, "   ")],
     None,
   )
-  assert_eq(config.home, "/home/alice/.limes")
+  assert_eq(config.home, expected_home)
 
   // An explicit home override (used by fixtures) wins over both.
   let config = must_ok(
     [
       (@core.TOKEN_VAR, "t"),
-      ("HOME", "/home/alice"),
+      (base_var, base),
       (@core.HOME_VAR, "/state"),
     ],
     Some("/fixture/home"),
   )
   assert_eq(config.home, "/fixture/home")
-  assert_eq(config.audit_file, "/fixture/home/audit/usage.jsonl")
+  assert_eq(
+    config.audit_file,
+    @core.join_path("/fixture/home", "audit/usage.jsonl"),
+  )
 }
 
 ///|
