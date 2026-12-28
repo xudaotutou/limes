@@ -384,7 +384,7 @@ on `session-records` and not in a session Pod:
 | `projects` | persistent Projects: `id` (`prj_…`), `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`; a session created from a project carries `project_id` in its launch record (no FK), and the instructions are written to `<home>/human/<session>/project.md` on the human-channels claim |
 | `tools`, `tool_builds`, `capability_grants`, `control_events` | Phase 1 tool sedimentation (ADR 0033): proposed tools (`tl_…`, status `pending`/`active`/`rejected`/`revoked`, scope `session`/`shared`), their build/validation records, capability grants (`auto` for empty permissions, `person` for a person grant; a v4→v5 migration rewrites legacy `operator` rows) and the append-only control-event log (`tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked`). Candidate artifacts live under `<home>/tools/candidates/<tl_id>/` and materialized active artifacts under `<home>/tools/active/<name>/` on `limes-console-state` |
 | `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost` | ADR 0035 person registries (schema v5/v6): provider metadata + per-session overrides, MCP server metadata/optional tools/artifact/allowlists, Git-imported skill metadata, secret **metadata only** (id/kind/label/fingerprint; values are not in the DB), and the toolhost singleton; all rows are in `console.db` on `limes-console-state`; secret values are on `limes-console-secrets` |
-| `outbox` | ADR 0037 Phase 4 first slice (schema v7): derived-projection work rows (`refresh_mcp_catalogs`) written in the same transaction as the six MCP/tool/toolhost facts; `id`, `created_at`, `fact_kind`, `fact_id`, `action`, `target`, `attempts`, `status` (`pending`/`done`/`failed`), bounded `last_error` (no secret value; may name the failed catalog path), fixed `detail_json`; `(status,id)` index; rows are not pruned yet; `GET,HEAD /api/outbox` facts and person-triggered `POST /api/outbox/reconcile` (no auto retry, no audit row, no model route); rows live in `console.db` on `limes-console-state` and need no extra PVC/manifest |
+| `outbox` | ADR 0037 Phase 4a/4b (schema v7): derived-projection work rows for two actions — `refresh_mcp_catalogs` (`mcp/catalogs`; four MCP/toolhost mutations enqueue one refresh row; `activate_tool`/`revoke_tool` enqueue refresh + `sync_tool_active` in one transaction) and `sync_tool_active` (`tools/active`); `id`, `created_at`, `fact_kind`, `fact_id`, `action`, `target`, `attempts`, `status` (`pending`/`done`/`failed`), bounded `last_error` (no secret value; may name the failed catalog/active/candidate path), fixed `detail_json`; `(status,id)` index; rows are not pruned yet; `GET,HEAD /api/outbox` facts and person-triggered `POST /api/outbox/reconcile` (no auto retry, no audit row, no model route); rows live in `console.db` on `limes-console-state` and need no extra PVC/manifest |
 
 Secret values live in the console secret store (`LIMES_CONSOLE_SECRETS_DIR=/config/secrets`
 on its own `limes-console-secrets` PVC; one 0600 file per secret, console container only, never
@@ -432,8 +432,9 @@ live on `human-channels` (`/var/lib/limes/human-channels/<session>/files/...` an
 `.../<session>/project.md`); without it, `project.md` is on `limes-console-state` under
 `/state/human/<session>/` (unseen by the Pod); repository seeds are on `session-records`
 (`workspaces/<session>`, including `.git`). Include both host directories, `console.db` (`projects`, tool rows,
-`tools/candidates/` + `tools/active/`, `skills/`; `mcp/` catalogs are derived) and the
-snapshot files; manifests/artifacts carry no secrets. **Back up the `limes-console-secrets`
+`tools/candidates/` (authoritative artifact bytes) + `tools/active/` (derived outbox-backed
+projection; regenerates from DB active tools + candidates at startup/reconcile), `skills/`;
+`mcp/` catalogs are derived) and the snapshot files; manifests/artifacts carry no secrets. **Back up the `limes-console-secrets`
 PVC together with `console.db`** (the DB holds only `credential_ref` ids; a DB restored
 without the store leaves providers/MCP servers with missing credential files, reported by
 `credential_health` / `available=false` in the APIs and UI and refused at lease/discovery
@@ -486,9 +487,10 @@ with a read-only root filesystem and mounts the console's `limes-console-state` 
 `limes-toolhost serve --tools-dir /tools/active --listen 0.0.0.0:19876` (YAML form:
 `["/usr/local/bin/limes-toolhost", "serve", "--tools-dir", "/tools/active", "--listen", "0.0.0.0:19876"]`).
 
-The console writes `/state/tools/active/<name>/tool.manifest.json` + `<entry>` as 0755 dirs /
-0644 files (readable by uid 1000); the toolhost serves each at `/mcp/<name>`, scanning per
-request so activations, replacements and revocations are hot. Invalid/duplicate entries are
+The console syncs the derived `/state/tools/active/<name>/tool.manifest.json` + `<entry>` from
+DB active tools + `tools/candidates/` at activation/revoke/startup/reconcile boundaries (DB-first
+revoke; 0755 dirs / 0644 files, readable by uid 1000); the toolhost serves each at `/mcp/<name>`,
+scanning per request so activations, replacements and revocations are hot. Invalid/duplicate entries are
 skipped with a warning. **Single-node only in Phase 1**: both Pods mount the console's RWO
 `limes-console-state` PVC on the same node; multi-node needs Phase 2+ storage and the Phase 3
 Postgres store. The Service is cluster-internal (it executes Wasm artifacts; keep it off
@@ -633,14 +635,17 @@ kubectl --context <context> logs -f limes-session -c agent
 ## Upgrades and removal
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
-the console patch re-merges; the PVCs (`console.db` + `-wal`/`-shm`, migrated to v6 on first
-start; `files/` snapshots; `tools/candidates` + `tools/active`; `skills/`; `limes-console-secrets`
+the console patch re-merges; the PVCs (`console.db` + `-wal`/`-shm`, migrated to v7 on first
+start; `files/` snapshots; `tools/candidates` + derived `tools/active`; `skills/`; `limes-console-secrets`
 secret values; session records, workspaces, repo seeds/working copies, usage ledger, human
 channels with `inbox.jsonl`, human files and `project.md`) are kept; PVs, host directories and Secrets (git token, internal MCP
 token; no kustomization defines them) are untouched. Launched Pods keep running; the
 separately applied toolhost example is outside the overlays and picks up active-artifact
 changes on the next request. Back up `console.db`, the `limes-console-secrets` PVC, snapshot blobs, `tools/` and `skills/`
-before upgrading; an older console refuses a v2/v3/v4/v5/v6 database.
+before upgrading; an older console refuses a v2/v3/v4/v5/v6/v7 database. Wave 6 adds no
+schema bump (still v7): an older wave-5 v7 console opens the DB but treats `sync_tool_active`
+as an unknown-action failed fact and does not maintain `tools/active/`; startup explicit
+boundaries sync active dirs before the existing lazy toolhost rule.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster

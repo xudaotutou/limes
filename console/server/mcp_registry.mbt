@@ -1,5 +1,6 @@
 ///|
-/// Effective MCP control and catalog refresh (ADR 0035).
+/// Effective MCP control, derived catalog refresh and derived tool active-directory sync
+/// (ADR 0035; ADR 0037 Phase 4b).
 ///
 /// `console.db` is the source: the DB MCP servers (`mcp_servers` + `mcp_server_sessions`),
 /// the active DB tools and `limes_control` are combined by `McpControl::with_dynamic` on
@@ -10,6 +11,18 @@
 /// unsupported, active DB tools stay unserved. When the effective control's signature
 /// changes, the global and per-session catalogs are rewritten; a DB read failure keeps the
 /// last good control.
+///
+/// Two derived projections are materialized at explicit boundaries from the DB facts: the
+/// MCP catalogs under `<home>/mcp/` (`refresh_mcp_registry`) and the tool active directories
+/// under `<home>/tools/active/` (`sync_tool_active_dirs` / `refresh_tool_active_dirs`, which
+/// calls `console/durable`'s `sync_active_tools`). Both are host-owned storage maintenance:
+/// they write derived files and outbox rows only, never DB facts, grants, sessions, audit,
+/// or the toolhost lifecycle.
+///
+/// Tool active-directory mutations/syncs additionally serialize on the package-level
+/// process-local `tool_active_lock` defined below, so DB active-tool snapshots, durable
+/// syncs and `sync_tool_active` marks cannot interleave across grant, auto activation,
+/// revoke, reconcile and startup.
 
 ///|
 /// Read the provider registry from `<home>/console.db` through the repository layer, map
@@ -206,10 +219,10 @@ fn materialize_mcp_catalogs(
 }
 
 ///|
-/// Mark the open `refresh_mcp_catalogs` outbox rows done after a successful materialization.
-/// A DB marking failure is a warning only: the derived catalog write already succeeded and
-/// must not be turned into a request failure.
-fn mark_refresh_outbox_done(state : ServerState, action : String) -> Unit {
+/// Mark the open outbox rows for one derived-projection `action` done after a successful
+/// explicit-boundary materialization. A DB marking failure is a warning only: the derived
+/// projection write already succeeded and must not be turned into a request failure.
+fn mark_open_outbox_action_done(state : ServerState, action : String) -> Unit {
   match @repo.mark_open_outbox_done(state.config.home, action) {
     Ok(_) => ()
     Err(error) =>
@@ -223,9 +236,10 @@ fn mark_refresh_outbox_done(state : ServerState, action : String) -> Unit {
 }
 
 ///|
-/// Mark the open `refresh_mcp_catalogs` outbox rows failed after a failed materialization,
-/// recording the factual error. A DB marking failure is a warning only.
-fn mark_refresh_outbox_failed(
+/// Mark the open outbox rows for one derived-projection `action` failed after a failed
+/// explicit-boundary materialization, recording the factual error. A DB marking failure is a
+/// warning only.
+fn mark_open_outbox_action_failed(
   state : ServerState,
   action : String,
   failure : String,
@@ -311,13 +325,105 @@ fn refresh_mcp_registry(state : ServerState) -> Unit {
   match materialize_mcp_catalogs(state, effective) {
     Ok(_) => {
       state.mcp_signature = Some(signature)
-      mark_refresh_outbox_done(state, action)
+      mark_open_outbox_action_done(state, action)
     }
     Err(error) => {
       eprintln("limes-console: warning: " + error)
-      mark_refresh_outbox_failed(state, action, error)
+      mark_open_outbox_action_failed(state, action, error)
     }
   }
+}
+
+///|
+/// Process-local mutex serializing every mutation of the derived tool active directories
+/// (`<home>/tools/active/`) with its DB fact commit and `sync_tool_active` outbox row marks
+/// (ADR 0037 Phase 4b). One console process owns one home, and the lock is package-level so
+/// person grant, auto activation, revoke, the reconciler's `sync_tool_active` handler and
+/// the startup refresh all order through it: a stale DB active-tool snapshot can never be
+/// synced (or marked done) after a newer activation/revoke commit, and a failed activation
+/// rollback never races a competing activation's materialized directory.
+///
+/// It is a plain non-re-entrant async mutex. Callers that already hold it use the
+/// `*_locked` helpers / `sync_tool_active_dirs`; `refresh_tool_active_dirs` is the
+/// self-locking entry point and must not be called while holding the lock. Every critical
+/// section releases it with `defer` so every return, error and async-cancellation path
+/// unlocks.
+let tool_active_lock : @async.Mutex = @async.Mutex::Mutex()
+
+///|
+/// Load the desired active tool set for the `<home>/tools/active/` projection from
+/// `console.db` through the repository layer: every active tool's directory name and
+/// candidate tool id. A DB read failure is contextual and factual. Callers hold
+/// `tool_active_lock` through the load, sync and outbox marks.
+fn load_active_tool_specs(
+  home : String,
+) -> Result[Array[@durable.ToolActiveSpec], String] {
+  let records = match @repo.list_active_tools(home) {
+    Ok(value) => value
+    Err(error) =>
+      return Err("could not read active tools from console.db (" + error + ")")
+  }
+  let specs : Array[@durable.ToolActiveSpec] = []
+  for record in records {
+    specs.push(@durable.ToolActiveSpec::{
+      name: record.name,
+      tool_id: record.id,
+    })
+  }
+  Ok(specs)
+}
+
+///|
+/// Sync the derived `<home>/tools/active/` directory to the DB's active tool set at an
+/// explicit boundary: list active tools through the repository layer, then ask
+/// `console/durable` to materialize/remove active directories. No DB writes, no toolhost
+/// start/stop, no policy/grants/session/audit change. A DB load or sync failure is factual
+/// and returned without logging; explicit-boundary callers warn and record the failed fact.
+///
+/// Unlocked: the caller must hold `tool_active_lock` across the DB snapshot read, the
+/// durable sync and the outbox marks (see `refresh_tool_active_dirs_locked` and the
+/// reconciler's sync branch). Calling it unlocked could apply a stale snapshot after a
+/// newer DB commit.
+async fn sync_tool_active_dirs(state : ServerState) -> Result[Unit, String] {
+  let home = state.config.home
+  let specs = match load_active_tool_specs(home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  match @durable.sync_active_tools(home, specs) {
+    Ok(_) => Ok(())
+    Err(error) => Err("could not sync the tool active directory: " + error)
+  }
+}
+
+///|
+/// Explicit-boundary tool active-directory refresh, unlocked: the caller must hold
+/// `tool_active_lock`. Fully sync the derived `<home>/tools/active/` directory from the DB
+/// active tools, then mark all open `sync_tool_active` outbox rows done; on failure warn
+/// and mark all open rows failed with the factual error. Never throws and never turns a
+/// committed request into a 500; a DB marking failure is only a warning. Sync itself never
+/// starts/stops a toolhost.
+async fn refresh_tool_active_dirs_locked(state : ServerState) -> Unit {
+  let action = @repo.outbox_action_sync_tool_active
+  match sync_tool_active_dirs(state) {
+    Ok(_) => mark_open_outbox_action_done(state, action)
+    Err(error) => {
+      eprintln("limes-console: warning: " + error)
+      mark_open_outbox_action_failed(state, action, error)
+    }
+  }
+}
+
+///|
+/// Explicit-boundary tool active-directory refresh (self-locking): acquires
+/// `tool_active_lock`, runs `refresh_tool_active_dirs_locked`, and releases the lock via
+/// `defer` on every path. Must not be called while the lock is already held (inside a
+/// locked activation/revoke/reconcile critical section call
+/// `refresh_tool_active_dirs_locked` instead).
+async fn refresh_tool_active_dirs(state : ServerState) -> Unit {
+  tool_active_lock.acquire()
+  defer tool_active_lock.release()
+  refresh_tool_active_dirs_locked(state)
 }
 
 ///|
@@ -369,16 +475,28 @@ async fn ensure_managed_toolhost(state : ServerState) -> Unit {
 }
 
 ///|
-/// Server-startup initialization: the managed toolhost is optional and lazy. With at least
-/// one materialized active tool under `<home>/tools/active/`, start it idempotently on the
-/// socket backend; with none, start **no** container and only refresh the stored state (a
-/// previously started toolhost stays up until stopped or `down`; a fresh install reports
-/// `stopped`). A missing image is a soft `failed` status with a hint; the console keeps
-/// running with DB tools unserved. External override, provider control and the first MCP
-/// catalogs are handled as before. Never throws: a registry problem is a warning, not a
-/// failed startup.
+/// Server-startup initialization: the managed toolhost is optional and lazy. Startup first
+/// runs the explicit-boundary derived-projection refresh for the tool active directories
+/// (`refresh_tool_active_dirs`): a DB-active tool with a missing/stale active directory is
+/// repaired before the lazy-start rule looks at the directory, and a stale/orphan active
+/// directory is removed before the "active nonempty" check. That refresh may mark open
+/// `sync_tool_active` rows done/failed, warns on failure, never calls the reconcile API and
+/// never starts/stops a toolhost. The managed toolhost is then started idempotently on the
+/// socket backend only when at least one materialized active tool remains under
+/// `<home>/tools/active/`; with none, **no** container starts and only the stored state is
+/// refreshed (a previously started toolhost stays up until stopped or `down`; a fresh
+/// install reports `stopped`). A missing image is a soft `failed` status with a hint; the
+/// console keeps running with DB tools unserved. External override, provider control and
+/// the MCP catalogs are handled as before; the catalog refresh is the other explicit
+/// boundary and may materialize catalogs and resolve open refresh rows. Never throws: a
+/// registry or projection problem is a warning, not a failed startup.
 async fn initialize_registries(state : ServerState) -> Unit {
   let config = state.config
+  // Explicit boundary for the derived active directories, before the lazy-start/refresh
+  // block inspects `<home>/tools/active/`: sync first, then the existing toolhost rule.
+  // `refresh_tool_active_dirs` self-locks `tool_active_lock` around its DB load, durable
+  // sync and marks, so startup cannot apply a stale snapshot after a concurrent commit.
+  refresh_tool_active_dirs(state)
   if config.toolhost_url.trim().length() > 0 {
     let row = toolhost_external_row(
       state, "LIMES_TOOLHOST_URL is set; the console uses the external toolhost and manages no container",
@@ -419,6 +537,8 @@ async fn initialize_registries(state : ServerState) -> Unit {
   }
   refresh_mcp_registry(state)
   // Startup reports unresolved derived-projection outbox rows as a warning; it never
-  // retries them (reconciliation is strictly the person-triggered POST /api/outbox/reconcile).
+  // retries them or calls the reconcile API (reconciliation is strictly person-triggered).
+  // The startup explicit boundaries above (active-directory sync and catalog refresh) may
+  // already have resolved rows before this report reads the summary.
   report_outbox_startup(state)
 }

@@ -1,8 +1,10 @@
 ///|
 /// Whitebox tests for the ADR 0037 Phase 4 transactional outbox (schema v7): the fresh table
-/// and its constraints, the v6→v7 migration, enqueue from all six fact mutations, rollback
-/// atomicity in both directions, list/filter/order/limit/count semantics and done/failed
-/// marking (by open action and by id, attempts, bounded last_error).
+/// and its constraints, the v6→v7 migration, enqueue from all six MCP/tool/toolhost
+/// mutations (one row each except tool activation/revocation, which enqueue two), rollback
+/// atomicity in both directions (including a failing second enqueue), list/filter/order/
+/// limit/count semantics and done/failed marking (by open action and by id, attempts,
+/// bounded last_error).
 
 ///|
 fn toolhost_row(
@@ -384,7 +386,7 @@ test "outbox: MCP server upsert/allowlist/delete and toolhost saves enqueue one 
 }
 
 ///|
-test "outbox: tool activate and revoke enqueue tool rows with the operation timestamp" {
+test "outbox: tool activate and revoke enqueue catalog and tool-active rows with the operation timestamp" {
   let home = make_home("outbox-enqueue-tools")
   defer remove_tree(home)
   let db = open_ok(home)
@@ -394,7 +396,7 @@ test "outbox: tool activate and revoke enqueue tool rows with the operation time
     insert_tool_proposal(home, tool, tool_build_row("a", tool, 100L)),
     "propose tool",
   )
-  // Proposing a tool does not derive catalog content, so it enqueues nothing.
+  // Proposing a tool does not derive catalog or active-dir content, so it enqueues nothing.
   assert_eq(
     unwrap_ok(list_outbox(home, "all", 10), "after propose").length(),
     0,
@@ -418,7 +420,8 @@ test "outbox: tool activate and revoke enqueue tool rows with the operation time
     unwrap_ok(list_outbox(home, "all", 10), "after bad activate").length(),
     0,
   )
-  // Activation: fact tool/<id>, created_at = ts, reason activate_tool.
+  // Activation: two rows in one transaction, oldest first (id 1 then id 2): fact tool/<id>,
+  // created_at = ts, reason activate_tool; catalog row first, tool-active row second.
   unwrap_ok(
     activate_tool(
       home,
@@ -432,14 +435,53 @@ test "outbox: tool activate and revoke enqueue tool rows with the operation time
     ),
     "activate tool",
   )
-  let rows = unwrap_ok(list_outbox(home, "all", 10), "after activate")
-  assert_eq(rows.length(), 1)
+  let rows = unwrap_ok(list_open_outbox(home, 10), "after activate")
+  assert_eq(rows.length(), 2)
+  assert_eq(rows[0].id, 1L)
   assert_eq(rows[0].created_at, 150L)
   assert_eq(rows[0].fact_kind, "tool")
   assert_eq(rows[0].fact_id, tool.id)
-  assert_eq(rows[0].detail_json, "{\"reason\":\"activate_tool\"}")
+  assert_eq(rows[0].action, outbox_action_refresh_mcp_catalogs)
   assert_eq(rows[0].action, "refresh_mcp_catalogs")
-  // Failed revokes (missing, then pending) leave no row.
+  assert_eq(rows[0].target, outbox_target_mcp_catalogs)
+  assert_eq(rows[0].target, "mcp/catalogs")
+  assert_eq(rows[0].attempts, 0L)
+  assert_eq(rows[0].status, "pending")
+  assert_eq(rows[0].last_error, "")
+  assert_eq(rows[0].detail_json, "{\"reason\":\"activate_tool\"}")
+  assert_eq(rows[1].id, 2L)
+  assert_eq(rows[1].created_at, 150L)
+  assert_eq(rows[1].fact_kind, "tool")
+  assert_eq(rows[1].fact_id, tool.id)
+  assert_eq(rows[1].action, outbox_action_sync_tool_active)
+  assert_eq(rows[1].action, "sync_tool_active")
+  assert_eq(rows[1].target, outbox_target_tool_active)
+  assert_eq(rows[1].target, "tools/active")
+  assert_eq(rows[1].attempts, 0L)
+  assert_eq(rows[1].status, "pending")
+  assert_eq(rows[1].last_error, "")
+  assert_eq(rows[1].detail_json, "{\"reason\":\"activate_tool\"}")
+  // Newest-first listing shows the tool-active row above the catalog row.
+  expect_outbox_ids(
+    unwrap_ok(list_outbox(home, "all", 10), "after activate newest-first"),
+    [2L, 1L],
+    "activation rows newest-first",
+  )
+  assert_eq(
+    unwrap_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "count open refresh after activate",
+    ),
+    1L,
+  )
+  assert_eq(
+    unwrap_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "count open sync after activate",
+    ),
+    1L,
+  )
+  // Failed revokes (missing, then pending) leave the two activation rows and add none.
   expect_result_error(
     revoke_tool(home, "tl_missing", 160L),
     "could not revoke tool: ",
@@ -457,17 +499,44 @@ test "outbox: tool activate and revoke enqueue tool rows with the operation time
   )
   assert_eq(
     unwrap_ok(list_outbox(home, "all", 10), "after failed revokes").length(),
-    1,
+    2,
   )
-  // Revocation: fact tool/<id>, created_at = ts, reason revoke_tool.
+  // Revocation adds two more rows with created_at = ts and reason revoke_tool; total 4.
   unwrap_ok(revoke_tool(home, tool.id, 170L), "revoke tool")
-  let rows2 = unwrap_ok(list_outbox(home, "all", 10), "after revoke")
-  assert_eq(rows2.length(), 2)
-  assert_eq(rows2[0].created_at, 170L)
-  assert_eq(rows2[0].fact_kind, "tool")
-  assert_eq(rows2[0].fact_id, tool.id)
-  assert_eq(rows2[0].detail_json, "{\"reason\":\"revoke_tool\"}")
-  // A second revoke fails and does not enqueue a third row.
+  let rows2 = unwrap_ok(list_open_outbox(home, 10), "after revoke")
+  assert_eq(rows2.length(), 4)
+  // The activation pair is unchanged; the revocation pair follows in the same order.
+  assert_eq(rows2[0].id, 1L)
+  assert_eq(rows2[0].action, "refresh_mcp_catalogs")
+  assert_eq(rows2[0].created_at, 150L)
+  assert_eq(rows2[1].id, 2L)
+  assert_eq(rows2[1].action, "sync_tool_active")
+  assert_eq(rows2[1].created_at, 150L)
+  assert_eq(rows2[2].id, 3L)
+  assert_eq(rows2[2].created_at, 170L)
+  assert_eq(rows2[2].fact_kind, "tool")
+  assert_eq(rows2[2].fact_id, tool.id)
+  assert_eq(rows2[2].action, outbox_action_refresh_mcp_catalogs)
+  assert_eq(rows2[2].action, "refresh_mcp_catalogs")
+  assert_eq(rows2[2].target, outbox_target_mcp_catalogs)
+  assert_eq(rows2[2].target, "mcp/catalogs")
+  assert_eq(rows2[2].attempts, 0L)
+  assert_eq(rows2[2].status, "pending")
+  assert_eq(rows2[2].last_error, "")
+  assert_eq(rows2[2].detail_json, "{\"reason\":\"revoke_tool\"}")
+  assert_eq(rows2[3].id, 4L)
+  assert_eq(rows2[3].created_at, 170L)
+  assert_eq(rows2[3].fact_kind, "tool")
+  assert_eq(rows2[3].fact_id, tool.id)
+  assert_eq(rows2[3].action, outbox_action_sync_tool_active)
+  assert_eq(rows2[3].action, "sync_tool_active")
+  assert_eq(rows2[3].target, outbox_target_tool_active)
+  assert_eq(rows2[3].target, "tools/active")
+  assert_eq(rows2[3].attempts, 0L)
+  assert_eq(rows2[3].status, "pending")
+  assert_eq(rows2[3].last_error, "")
+  assert_eq(rows2[3].detail_json, "{\"reason\":\"revoke_tool\"}")
+  // A second revoke fails and does not enqueue a fifth row.
   expect_result_error(
     revoke_tool(home, tool.id, 180L),
     "could not revoke tool: ",
@@ -475,7 +544,7 @@ test "outbox: tool activate and revoke enqueue tool rows with the operation time
   )
   assert_eq(
     unwrap_ok(list_outbox(home, "all", 10), "after second revoke").length(),
-    2,
+    4,
   )
 }
 
@@ -548,8 +617,9 @@ test "outbox: a failed outbox insert rolls back every mutation" {
     ),
     "activate seed tool",
   )
+  // Baseline: alpha (1) + toolhost (1) + active-tool activation (2) = 4 pending rows.
   let baseline = unwrap_ok(outbox_counts(home), "baseline counts")
-  assert_eq(baseline.pending, 3L)
+  assert_eq(baseline.pending, 4L)
   assert_eq(baseline.failed, 0L)
   assert_eq(baseline.done, 0L)
   raw_exec_ok(
@@ -678,6 +748,249 @@ test "outbox: a failed outbox insert rolls back every mutation" {
     unwrap_ok(outbox_counts(home), "counts after drop").pending,
     baseline.pending + 1L,
   )
+}
+
+///|
+test "outbox: a failing second enqueue rolls back activation/revocation and the first row" {
+  let home = make_home("outbox-rollback-second-enqueue")
+  defer remove_tree(home)
+  let db = open_ok(home)
+  defer db.close()
+  // Seed one pending tool and one active tool; activating the latter adds 2 baseline rows.
+  let pending_tool = tool_row(
+    "a",
+    "hello",
+    "1.0.0",
+    "session",
+    Some("s1"),
+    100L,
+  )
+  unwrap_ok(
+    insert_tool_proposal(
+      home,
+      pending_tool,
+      tool_build_row("a", pending_tool, 100L),
+    ),
+    "seed pending tool",
+  )
+  let active_tool = tool_row(
+    "b",
+    "active",
+    "1.0.0",
+    "session",
+    Some("s1"),
+    110L,
+  )
+  unwrap_ok(
+    insert_tool_proposal(
+      home,
+      active_tool,
+      tool_build_row("b", active_tool, 110L),
+    ),
+    "seed active tool",
+  )
+  unwrap_ok(
+    activate_tool(
+      home,
+      active_tool.id,
+      grant_id("b"),
+      "session",
+      "alice",
+      "person",
+      "{}",
+      120L,
+    ),
+    "activate seed tool",
+  )
+  let baseline = unwrap_ok(outbox_counts(home), "baseline counts")
+  assert_eq(baseline.pending, 2L)
+  assert_eq(baseline.failed, 0L)
+  assert_eq(baseline.done, 0L)
+  // A trigger that fails ONLY the second insert (`sync_tool_active`): the refresh row is
+  // inserted first, so rollback must remove it together with the tool update and grant.
+  raw_exec_ok(
+    db.handle,
+    "CREATE TRIGGER block_sync_outbox BEFORE INSERT ON outbox WHEN NEW.action = 'sync_tool_active' BEGIN SELECT RAISE(ABORT, 'sync_tool_active blocked'); END",
+  )
+  expect_result_error(
+    activate_tool(
+      home,
+      pending_tool.id,
+      grant_id("a"),
+      "session",
+      "alice",
+      "person",
+      "{}",
+      150L,
+    ),
+    "could not activate tool: ",
+    "sync_tool_active blocked",
+  )
+  let still_pending = expect_some(
+    unwrap_ok(get_tool(home, pending_tool.id), "pending tool"),
+    "pending tool",
+  )
+  assert_eq(still_pending.status, "pending")
+  assert_eq(raw_grant_rows(db.handle, pending_tool.id).length(), 0)
+  expect_result_error(
+    revoke_tool(home, active_tool.id, 180L),
+    "could not revoke tool: ",
+    "sync_tool_active blocked",
+  )
+  let still_active = expect_some(
+    unwrap_ok(get_tool(home, active_tool.id), "active tool"),
+    "active tool",
+  )
+  assert_eq(still_active.status, "active")
+  expect_none(
+    still_active.revoked_at,
+    "active tool revoked_at after second-enqueue rollback",
+  )
+  let grants = raw_grant_rows(db.handle, active_tool.id)
+  assert_eq(grants.length(), 1)
+  expect_none(
+    grants[0].revoked_at,
+    "grant revoked_at after second-enqueue rollback",
+  )
+  let after_sync_block = unwrap_ok(
+    outbox_counts(home),
+    "counts after sync block",
+  )
+  assert_eq(after_sync_block.pending, baseline.pending)
+  assert_eq(after_sync_block.failed, 0L)
+  assert_eq(after_sync_block.done, 0L)
+  let open_after_sync_block = unwrap_ok(
+    list_open_outbox(home, 10),
+    "open after sync block",
+  )
+  assert_eq(open_after_sync_block.length(), 2)
+  for row in open_after_sync_block {
+    assert_eq(row.fact_id, active_tool.id)
+    assert_eq(row.detail_json, "{\"reason\":\"activate_tool\"}")
+  }
+  raw_exec_ok(db.handle, "DROP TRIGGER block_sync_outbox")
+  // A trigger that fails the FIRST insert (`refresh_mcp_catalogs`): the second insert is
+  // never reached and both mutations roll back completely.
+  raw_exec_ok(
+    db.handle,
+    "CREATE TRIGGER block_refresh_outbox BEFORE INSERT ON outbox WHEN NEW.action = 'refresh_mcp_catalogs' BEGIN SELECT RAISE(ABORT, 'refresh_mcp_catalogs blocked'); END",
+  )
+  expect_result_error(
+    activate_tool(
+      home,
+      pending_tool.id,
+      grant_id("a"),
+      "session",
+      "alice",
+      "person",
+      "{}",
+      150L,
+    ),
+    "could not activate tool: ",
+    "refresh_mcp_catalogs blocked",
+  )
+  let pending_again = expect_some(
+    unwrap_ok(
+      get_tool(home, pending_tool.id),
+      "pending tool after refresh block",
+    ),
+    "pending tool",
+  )
+  assert_eq(pending_again.status, "pending")
+  assert_eq(raw_grant_rows(db.handle, pending_tool.id).length(), 0)
+  expect_result_error(
+    revoke_tool(home, active_tool.id, 180L),
+    "could not revoke tool: ",
+    "refresh_mcp_catalogs blocked",
+  )
+  let active_again = expect_some(
+    unwrap_ok(get_tool(home, active_tool.id), "active tool after refresh block"),
+    "active tool",
+  )
+  assert_eq(active_again.status, "active")
+  expect_none(
+    active_again.revoked_at,
+    "active tool revoked_at after refresh rollback",
+  )
+  let grants_again = raw_grant_rows(db.handle, active_tool.id)
+  assert_eq(grants_again.length(), 1)
+  expect_none(
+    grants_again[0].revoked_at,
+    "grant revoked_at after refresh rollback",
+  )
+  let after_refresh_block = unwrap_ok(
+    outbox_counts(home),
+    "counts after refresh block",
+  )
+  assert_eq(after_refresh_block.pending, baseline.pending)
+  assert_eq(after_refresh_block.failed, 0L)
+  assert_eq(after_refresh_block.done, 0L)
+  let open_after_refresh_block = unwrap_ok(
+    list_open_outbox(home, 10),
+    "open after refresh block",
+  )
+  assert_eq(open_after_refresh_block.length(), 2)
+  raw_exec_ok(db.handle, "DROP TRIGGER block_refresh_outbox")
+  // With the blockers gone, the same mutations commit and enqueue both rows in order:
+  // catalog first (lower id), tool-active second.
+  unwrap_ok(
+    activate_tool(
+      home,
+      pending_tool.id,
+      grant_id("a"),
+      "session",
+      "alice",
+      "person",
+      "{}",
+      150L,
+    ),
+    "activate after drop",
+  )
+  let open = unwrap_ok(list_open_outbox(home, 10), "open after activation")
+  assert_eq(open.length(), 4)
+  assert_eq(open[2].action, outbox_action_refresh_mcp_catalogs)
+  assert_eq(open[3].action, outbox_action_sync_tool_active)
+  check(
+    open[2].id < open[3].id,
+    "activation refresh row should have the lower id",
+  )
+  assert_eq(open[2].created_at, 150L)
+  assert_eq(open[3].created_at, 150L)
+  assert_eq(open[2].fact_id, pending_tool.id)
+  assert_eq(open[3].fact_id, pending_tool.id)
+  assert_eq(open[2].detail_json, "{\"reason\":\"activate_tool\"}")
+  assert_eq(open[3].detail_json, "{\"reason\":\"activate_tool\"}")
+  assert_eq(
+    unwrap_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "count open refresh after activation",
+    ),
+    2L,
+  )
+  assert_eq(
+    unwrap_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "count open sync after activation",
+    ),
+    2L,
+  )
+  unwrap_ok(revoke_tool(home, active_tool.id, 180L), "revoke after drop")
+  let open2 = unwrap_ok(list_open_outbox(home, 10), "open after revocation")
+  assert_eq(open2.length(), 6)
+  assert_eq(open2[4].action, outbox_action_refresh_mcp_catalogs)
+  assert_eq(open2[5].action, outbox_action_sync_tool_active)
+  check(
+    open2[4].id < open2[5].id,
+    "revocation refresh row should have the lower id",
+  )
+  assert_eq(open2[4].created_at, 180L)
+  assert_eq(open2[5].created_at, 180L)
+  assert_eq(open2[4].fact_id, active_tool.id)
+  assert_eq(open2[5].fact_id, active_tool.id)
+  assert_eq(open2[4].target, outbox_target_mcp_catalogs)
+  assert_eq(open2[5].target, outbox_target_tool_active)
+  assert_eq(open2[4].detail_json, "{\"reason\":\"revoke_tool\"}")
+  assert_eq(open2[5].detail_json, "{\"reason\":\"revoke_tool\"}")
 }
 
 ///|

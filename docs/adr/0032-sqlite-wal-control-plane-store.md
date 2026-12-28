@@ -712,3 +712,16 @@ is added. The v4 ownership note above that named `console/launcher/tools.mbt` as
 store (and the later launcher secret-write ownership) is historical: `console/durable/tools.mbt`
 and `console/durable/secrets.mbt` are the current writers, with `console/server` calling
 `@durable` for those stores.
+
+## Update 2026-12-28 — no schema change (wave 6)
+
+[ADR 0037](0037-durable-and-sqlite-layers.md) wave 6 adds a second outbox **action**
+(`sync_tool_active`, target `tools/active`) for the derived tool active directories. Schema is
+still **v7** and nothing in this ADR's tables, columns, indexes, migrations, WAL/pragmas, backup
+set or single-writer rule changes; only action values in the existing `outbox` table grow.
+`activate_tool` and `revoke_tool` enqueue two rows (refresh + sync) in the same transaction;
+other mutations still enqueue one refresh row. Revoke is DB-first, so the tool row/grant commit
+before the active directory is touched; a failed active-dir sync is a failed outbox fact, not a
+DB rollback. The server serializes active-directory DB commits, syncs and marks with a
+process-local mutex (single console process; no schema/table/index change). An older wave-5 v7 console treats `sync_tool_active` as an unknown action failed
+fact and does not maintain active dirs.

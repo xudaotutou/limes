@@ -10,7 +10,8 @@
 /// file-session mode, and `projects` (persistent repository/instructions records). Schema v4
 /// adds tool sedimentation; v5 adds the ADR 0035 person registries; v6 adds
 /// `console_audit.detail`, the JSON object identifying what a registry action targeted;
-/// v7 adds the ADR 0037 Phase 4 transactional `outbox` for derived MCP catalog projections.
+/// v7 adds the ADR 0037 Phase 4 transactional `outbox` for derived host-owned projections
+/// (MCP catalogs and tool active dirs).
 /// Artifact snapshot bytes, repo seeds, session records, the gateway usage ledger,
 /// config/keys and MCP files stay files. See ADR 0032 and the P1a/P1b contracts.
 ///

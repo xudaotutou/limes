@@ -2,7 +2,7 @@
 /// Whitebox tests for `tools.mbt` (ADR 0033 Phase 1; durable owner from ADR 0037
 /// Phase 2): manifest validation, permission emptiness (including the full forge-style
 /// empty grammar), path/symlink/digest/size checks, candidate/active materialization and
-/// modes.
+/// modes, candidate artifact readback and full active-directory sync (wave 6).
 
 ///|
 fn tw_check(cond : Bool, message : String) -> Unit raise {
@@ -165,6 +165,53 @@ fn tw_stage(
   let dist = "ephemeral/" + session + "/work/dist/"
   write_fixture(home, dist + "tool.manifest.json", manifest_text)
   write_fixture_bytes(home, dist + entry, wasm)
+}
+
+///|
+/// Stage, validate and store one candidate through the public proposal/candidate pipeline.
+async fn tw_store_candidate(
+  home : String,
+  tool_id : String,
+  name : String,
+  version : String,
+  permissions : @json.Json,
+  wasm : Bytes,
+) -> Unit {
+  let session = "s-" + tool_id
+  let manifest_text = tw_manifest_text(name, version, permissions, wasm)
+  tw_stage(home, session, manifest_text, wasm, "tool.wasm")
+  let artifact = match
+    read_tool_proposal(home, session, "dist/tool.manifest.json") {
+    Ok(value) => value
+    Err(error) => abort("proposal for " + name + " rejected: " + error)
+  }
+  match store_tool_candidate(home, tool_id, artifact) {
+    Ok(_) => ()
+    Err(error) => abort("storing candidate " + tool_id + " failed: " + error)
+  }
+}
+
+///|
+/// Create a fixture symlink (POSIX only; tests are skipped on Windows).
+#cfg(not(platform="windows"))
+async fn tw_symlink(target : String, link : String) -> Unit {
+  @afs.symlink(target~, link) catch {
+    error =>
+      abort("could not create symlink " + link + ": " + error.to_string())
+  }
+}
+
+///|
+/// List a directory's entry names in UTF-8 byte order. MoonBit's default `String` ordering
+/// is shortlex (length first), so `list_dir_sorted` would put "beta" before "alpha".
+fn tw_byte_sorted_dir(path : String) -> Array[String] {
+  let names = list_dir_sorted(path)
+  let sorted : Array[String] = []
+  for name in names {
+    sorted.push(name)
+  }
+  sorted.sort_by((left, right) => utf8_byte_compare(left, right))
+  sorted
 }
 
 ///|
@@ -739,4 +786,918 @@ async test "tools: tools_active_nonempty ignores missing/hidden entries and sees
   )
   tw_mkdir(join_path(active_root, "real-tool"))
   tw_check(tools_active_nonempty(home), "a materialized active tool -> true")
+}
+
+///|
+async test "tools: read_tool_candidate_artifact returns a validated artifact and rejects corrupt or missing candidates" {
+  let home = fixture_root("tools-candidate-read")
+  defer cleanup_tree(home)
+  let permissions = tw_empty_forge_permissions()
+  let wasm = tw_wasm_v1()
+  let id = "tl_" + "1".repeat(24)
+  tw_store_candidate(home, id, "demo", "1.0.0", permissions, wasm)
+  let manifest_text = tw_manifest_text("demo", "1.0.0", permissions, wasm)
+  let artifact = match read_tool_candidate_artifact(home, id) {
+    Ok(value) => value
+    Err(error) => fail("valid candidate rejected: " + error)
+  }
+  assert_eq(artifact.manifest.name, "demo")
+  assert_eq(artifact.manifest.version, "1.0.0")
+  assert_eq(artifact.manifest.entry, "tool.wasm")
+  assert_eq(artifact.manifest_text, manifest_text)
+  tw_check(
+    artifact.manifest_bytes == @utf8.encode(manifest_text),
+    "candidate manifest bytes round-trip",
+  )
+  assert_eq(artifact.manifest_sha256, sha256_hex(@utf8.encode(manifest_text)))
+  tw_check(artifact.wasm_bytes == wasm, "candidate wasm bytes round-trip")
+  assert_eq(artifact.wasm_sha256, sha256_hex(wasm))
+  assert_eq(
+    artifact.requested_permissions_json,
+    canonical_tool_json(permissions),
+  )
+  tw_check(artifact.permissions_empty, "candidate permissions are empty")
+
+  // Invalid ids are refused before any candidate directory is inspected.
+  for
+    bad_id in [
+      "nope",
+      "tl_",
+      "tl_" + "A".repeat(24),
+      "tl_" + "a".repeat(23),
+      "tl_" + "a".repeat(25),
+      "tl_" + "a".repeat(23) + "/",
+      "../tl_" + "a".repeat(24),
+    ] {
+    let error = match read_tool_candidate_artifact(home, bad_id) {
+      Ok(_) => fail("invalid tool id accepted: " + debug_quote(bad_id))
+      Err(error) => error
+    }
+    tw_check(error.contains("invalid tool id"), "invalid id error: " + error)
+  }
+
+  // A home with no tools directory has no candidates; nothing is created.
+  let fresh = fixture_root("tools-candidate-fresh")
+  defer cleanup_tree(fresh)
+  let no_root = match read_tool_candidate_artifact(fresh, id) {
+    Ok(_) => fail("missing candidates root must fail")
+    Err(error) => error
+  }
+  tw_check(
+    no_root.contains("does not exist") && no_root.contains("candidates"),
+    "missing candidates root error: " + no_root,
+  )
+  tw_check(
+    !tw_exists(join_path(fresh, "tools")),
+    "candidate read creates no tools directory",
+  )
+
+  // A regular file where the candidates root or a candidate directory belongs is refused.
+  let file_root_home = join_path(home, "file-candidates-root")
+  write_fixture(file_root_home, "tools/candidates", "not a directory")
+  let file_root_error = match read_tool_candidate_artifact(file_root_home, id) {
+    Ok(_) => fail("file candidates root must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    file_root_error.contains("candidates") &&
+    file_root_error.contains("real directory"),
+    "file candidates root error: " + file_root_error,
+  )
+  let file_candidate_home = join_path(home, "file-candidate-dir")
+  write_fixture(
+    file_candidate_home,
+    "tools/candidates/" + id,
+    "not a directory",
+  )
+  let file_candidate_error = match
+    read_tool_candidate_artifact(file_candidate_home, id) {
+    Ok(_) => fail("file candidate directory must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    file_candidate_error.contains("tool candidate") &&
+    file_candidate_error.contains("real directory"),
+    "file candidate directory error: " + file_candidate_error,
+  )
+
+  // Missing candidate directory.
+  let missing_id = "tl_" + "2".repeat(24)
+  let missing_error = match read_tool_candidate_artifact(home, missing_id) {
+    Ok(_) => fail("missing candidate must fail")
+    Err(error) => error
+  }
+  tw_check(
+    missing_error.contains("does not exist") &&
+    missing_error.contains("tool candidate"),
+    "missing candidate error: " + missing_error,
+  )
+
+  // Missing manifest: store a valid candidate, then remove its manifest.
+  let no_manifest_id = "tl_" + "3".repeat(24)
+  tw_store_candidate(
+    home, no_manifest_id, "nomanifest", "1.0.0", permissions, wasm,
+  )
+  @afs.remove(
+    join_path(tool_candidate_dir(home, no_manifest_id), tool_manifest_filename),
+  ) catch {
+    error => fail("could not remove fixture manifest: " + error.to_string())
+  }
+  let manifest_error = match
+    read_tool_candidate_artifact(home, no_manifest_id) {
+    Ok(_) => fail("missing manifest must fail")
+    Err(error) => error
+  }
+  tw_check(
+    manifest_error.contains("does not exist") &&
+    manifest_error.contains("manifest"),
+    "missing manifest error: " + manifest_error,
+  )
+
+  // Missing wasm entry named by the manifest.
+  let no_entry_id = "tl_" + "4".repeat(24)
+  tw_store_candidate(home, no_entry_id, "noentry", "1.0.0", permissions, wasm)
+  @afs.remove(join_path(tool_candidate_dir(home, no_entry_id), "tool.wasm")) catch {
+    error => fail("could not remove fixture wasm: " + error.to_string())
+  }
+  let entry_error = match read_tool_candidate_artifact(home, no_entry_id) {
+    Ok(_) => fail("missing wasm entry must fail")
+    Err(error) => error
+  }
+  tw_check(
+    entry_error.contains("does not exist") &&
+    entry_error.contains("candidate tool wasm"),
+    "missing entry error: " + entry_error,
+  )
+
+  // Corrupted wasm: the bytes no longer hash to the manifest's wasmSha256.
+  let corrupt_id = "tl_" + "5".repeat(24)
+  tw_store_candidate(home, corrupt_id, "corrupt", "1.0.0", permissions, wasm)
+  write_fixture_bytes(
+    home,
+    "tools/candidates/" + corrupt_id + "/tool.wasm",
+    tw_wasm_v2(),
+  )
+  let digest_error = match read_tool_candidate_artifact(home, corrupt_id) {
+    Ok(_) => fail("corrupted wasm must fail")
+    Err(error) => error
+  }
+  tw_check(
+    digest_error.contains("candidate wasm sha256 does not match the manifest"),
+    "digest mismatch error: " + digest_error,
+  )
+  tw_check(
+    digest_error.contains("expected " + sha256_hex(wasm)) &&
+    digest_error.contains("got " + sha256_hex(tw_wasm_v2())),
+    "digest mismatch facts: " + digest_error,
+  )
+
+  // Empty wasm entry.
+  let empty_id = "tl_" + "6".repeat(24)
+  tw_store_candidate(home, empty_id, "empty", "1.0.0", permissions, wasm)
+  write_fixture_bytes(home, "tools/candidates/" + empty_id + "/tool.wasm", b"")
+  let empty_error = match read_tool_candidate_artifact(home, empty_id) {
+    Ok(_) => fail("empty wasm must fail")
+    Err(error) => error
+  }
+  tw_check(
+    empty_error.contains("candidate tool wasm") &&
+    empty_error.contains("is empty"),
+    "empty wasm error: " + empty_error,
+  )
+
+  // Invalid UTF-8 manifest and invalid manifest JSON.
+  let utf8_id = "tl_" + "7".repeat(24)
+  tw_store_candidate(home, utf8_id, "badutf8", "1.0.0", permissions, wasm)
+  write_fixture_bytes(
+    home,
+    "tools/candidates/" + utf8_id + "/tool.manifest.json",
+    b"\xff\xfe",
+  )
+  let utf8_error = match read_tool_candidate_artifact(home, utf8_id) {
+    Ok(_) => fail("non-UTF-8 manifest must fail")
+    Err(error) => error
+  }
+  tw_check(
+    utf8_error.contains("candidate tool manifest is not valid UTF-8"),
+    "non-UTF-8 manifest error: " + utf8_error,
+  )
+  let invalid_id = "tl_" + "8".repeat(24)
+  tw_store_candidate(home, invalid_id, "badjson", "1.0.0", permissions, wasm)
+  write_fixture(
+    home,
+    "tools/candidates/" + invalid_id + "/tool.manifest.json",
+    "not json",
+  )
+  let json_error = match read_tool_candidate_artifact(home, invalid_id) {
+    Ok(_) => fail("invalid manifest must fail")
+    Err(error) => error
+  }
+  tw_check(
+    json_error.contains("not valid JSON"),
+    "invalid JSON error: " + json_error,
+  )
+
+  // An oversized candidate manifest is refused before parsing.
+  let big_id = "tl_" + "9".repeat(24)
+  write_fixture(
+    home,
+    "tools/candidates/" + big_id + "/tool.manifest.json",
+    "{\"a\":\"" + "x".repeat(262200) + "\"}",
+  )
+  let big_error = match read_tool_candidate_artifact(home, big_id) {
+    Ok(_) => fail("oversize candidate manifest must fail")
+    Err(error) => error
+  }
+  tw_check(
+    big_error.contains("candidate tool manifest is too large"),
+    "oversize manifest error: " + big_error,
+  )
+}
+
+///|
+// Windows skip: creating the fixture symlinks requires SeCreateSymbolicLinkPrivilege.
+#cfg(not(platform="windows"))
+async test "tools: candidate read and sync refuse symlinked roots, dirs, manifests and entries and unlink symlinked active entries" {
+  let home = fixture_root("tools-symlink-safety")
+  defer cleanup_tree(home)
+  let permissions = tw_empty_forge_permissions()
+  let wasm = tw_wasm_v1()
+  let manifest_text = tw_manifest_text("demo", "1.0.0", permissions, wasm)
+  let id = "tl_" + "a".repeat(24)
+
+  // Case 1: the candidates root itself is a symlink to a valid candidate tree.
+  let root_link_home = join_path(home, "root-link")
+  tw_mkdir(join_path(root_link_home, "tools"))
+  write_fixture(
+    root_link_home,
+    "alt/candidates/" + id + "/tool.manifest.json",
+    manifest_text,
+  )
+  write_fixture_bytes(
+    root_link_home,
+    "alt/candidates/" + id + "/tool.wasm",
+    wasm,
+  )
+  tw_symlink(
+    join_path(join_path(root_link_home, "alt"), "candidates"),
+    join_path(join_path(root_link_home, "tools"), "candidates"),
+  )
+  let root_link_error = match read_tool_candidate_artifact(root_link_home, id) {
+    Ok(_) => fail("symlinked candidates root must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    root_link_error.contains("candidates") &&
+    (
+      root_link_error.contains("real directory") ||
+      root_link_error.contains("symlink")
+    ),
+    "symlinked candidates root error: " + root_link_error,
+  )
+
+  // Case 2: the candidate directory is a symlink to a valid candidate tree.
+  let dir_link_home = join_path(home, "dir-link")
+  tw_mkdir(join_path(dir_link_home, "tools/candidates"))
+  write_fixture(
+    dir_link_home,
+    "alt/" + id + "/tool.manifest.json",
+    manifest_text,
+  )
+  write_fixture_bytes(dir_link_home, "alt/" + id + "/tool.wasm", wasm)
+  tw_symlink(
+    join_path(join_path(dir_link_home, "alt"), id),
+    join_path(join_path(dir_link_home, "tools/candidates"), id),
+  )
+  let dir_link_error = match read_tool_candidate_artifact(dir_link_home, id) {
+    Ok(_) => fail("symlinked candidate dir must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    dir_link_error.contains("tool candidate") &&
+    (
+      dir_link_error.contains("real directory") ||
+      dir_link_error.contains("symlink")
+    ),
+    "symlinked candidate dir error: " + dir_link_error,
+  )
+
+  // Case 3: the manifest is a symlink to a valid manifest elsewhere.
+  let manifest_link_home = join_path(home, "manifest-link")
+  let manifest_link_dir = tool_candidate_dir(manifest_link_home, id)
+  tw_mkdir(manifest_link_dir)
+  write_fixture(manifest_link_home, "alt/manifest.json", manifest_text)
+  write_fixture_bytes(
+    manifest_link_home,
+    "tools/candidates/" + id + "/tool.wasm",
+    wasm,
+  )
+  tw_symlink(
+    join_path(join_path(manifest_link_home, "alt"), "manifest.json"),
+    join_path(manifest_link_dir, tool_manifest_filename),
+  )
+  let manifest_link_error = match
+    read_tool_candidate_artifact(manifest_link_home, id) {
+    Ok(_) => fail("symlinked candidate manifest must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    manifest_link_error.contains("manifest") &&
+    (
+      manifest_link_error.contains("regular file") ||
+      manifest_link_error.contains("symlink")
+    ),
+    "symlinked manifest error: " + manifest_link_error,
+  )
+
+  // Case 4: the wasm entry is a symlink to a valid wasm file elsewhere.
+  let entry_link_home = join_path(home, "entry-link")
+  let entry_link_dir = tool_candidate_dir(entry_link_home, id)
+  tw_mkdir(entry_link_dir)
+  write_fixture(
+    entry_link_home,
+    "tools/candidates/" + id + "/tool.manifest.json",
+    manifest_text,
+  )
+  write_fixture_bytes(entry_link_home, "alt/tool.wasm", wasm)
+  tw_symlink(
+    join_path(join_path(entry_link_home, "alt"), "tool.wasm"),
+    join_path(entry_link_dir, "tool.wasm"),
+  )
+  let entry_link_error = match
+    read_tool_candidate_artifact(entry_link_home, id) {
+    Ok(_) => fail("symlinked candidate wasm must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    entry_link_error.contains("wasm") &&
+    (
+      entry_link_error.contains("regular file") ||
+      entry_link_error.contains("symlink")
+    ),
+    "symlinked wasm error: " + entry_link_error,
+  )
+
+  // Case 5: the tools root itself is a symlink.
+  let tools_link_home = join_path(home, "tools-link")
+  tw_mkdir(tools_link_home)
+  write_fixture(
+    tools_link_home,
+    "alt/tools/candidates/" + id + "/tool.manifest.json",
+    manifest_text,
+  )
+  write_fixture_bytes(
+    tools_link_home,
+    "alt/tools/candidates/" + id + "/tool.wasm",
+    wasm,
+  )
+  tw_symlink(
+    join_path(join_path(tools_link_home, "alt"), "tools"),
+    join_path(tools_link_home, "tools"),
+  )
+  let tools_link_error = match
+    read_tool_candidate_artifact(tools_link_home, id) {
+    Ok(_) => fail("symlinked tools root must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    tools_link_error.contains("tool directory") &&
+    (
+      tools_link_error.contains("real directory") ||
+      tools_link_error.contains("symlink")
+    ),
+    "symlinked tools root error: " + tools_link_error,
+  )
+
+  // Case 6: sync refuses a symlinked active root and a symlinked tools root, and never
+  // removes entries behind the link.
+  let active_link_home = join_path(home, "active-link")
+  write_fixture(active_link_home, "alt/active/keep/sentinel.txt", "sentinel")
+  tw_mkdir(join_path(active_link_home, "tools"))
+  tw_symlink(
+    join_path(join_path(active_link_home, "alt"), "active"),
+    join_path(join_path(active_link_home, "tools"), "active"),
+  )
+  let active_link_error = match sync_active_tools(active_link_home, []) {
+    Ok(_) => fail("symlinked active root must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    active_link_error.contains("active") &&
+    (
+      active_link_error.contains("not a directory") ||
+      active_link_error.contains("symlink")
+    ),
+    "symlinked active root error: " + active_link_error,
+  )
+  tw_check(
+    tw_exists(join_path(active_link_home, "alt/active/keep/sentinel.txt")),
+    "symlinked active root target is untouched",
+  )
+
+  let sync_tools_link_home = join_path(home, "sync-tools-link")
+  write_fixture(
+    sync_tools_link_home, "alt/tools/active/keep/sentinel.txt", "sentinel",
+  )
+  tw_symlink(
+    join_path(join_path(sync_tools_link_home, "alt"), "tools"),
+    join_path(sync_tools_link_home, "tools"),
+  )
+  let sync_tools_link_error = match
+    sync_active_tools(sync_tools_link_home, []) {
+    Ok(_) => fail("symlinked tools root must be refused by sync")
+    Err(error) => error
+  }
+  tw_check(
+    sync_tools_link_error.contains("tools") &&
+    (
+      sync_tools_link_error.contains("not a directory") ||
+      sync_tools_link_error.contains("symlink")
+    ),
+    "symlinked tools root sync error: " + sync_tools_link_error,
+  )
+  tw_check(
+    tw_exists(
+      join_path(sync_tools_link_home, "alt/tools/active/keep/sentinel.txt"),
+    ),
+    "symlinked tools root target is untouched",
+  )
+
+  // Case 7: sync unlinks a symlinked active entry without following it or touching its
+  // target, while the desired tool stays materialized.
+  let entry_remove_home = join_path(home, "entry-remove")
+  let entry_remove_id = "tl_" + "b".repeat(24)
+  tw_store_candidate(
+    entry_remove_home, entry_remove_id, "alpha", "1.0.0", permissions, wasm,
+  )
+  let entry_remove_specs = [
+    ToolActiveSpec::{ name: "alpha", tool_id: entry_remove_id, },
+  ]
+  match sync_active_tools(entry_remove_home, entry_remove_specs) {
+    Ok(_) => ()
+    Err(error) => fail("materializing alpha failed: " + error)
+  }
+  let entry_remove_active = join_path(
+    join_path(entry_remove_home, "tools"),
+    "active",
+  )
+  write_fixture(entry_remove_home, "alt/target/sentinel.txt", "keep")
+  tw_symlink(
+    join_path(join_path(entry_remove_home, "alt"), "target"),
+    join_path(entry_remove_active, "linked"),
+  )
+  match sync_active_tools(entry_remove_home, entry_remove_specs) {
+    Ok(_) => ()
+    Err(error) => fail("sync with a symlinked active entry failed: " + error)
+  }
+  tw_check(
+    tw_exists(join_path(entry_remove_home, "alt/target/sentinel.txt")),
+    "symlinked active entry target is untouched",
+  )
+  let entry_remove_names = tw_byte_sorted_dir(entry_remove_active)
+  assert_eq(entry_remove_names.length(), 1)
+  assert_eq(entry_remove_names[0], "alpha")
+}
+
+///|
+async test "tools: sync_active_tools materializes the desired set, removes stale entries and is idempotent" {
+  let home = fixture_root("tools-sync-basic")
+  defer cleanup_tree(home)
+  // Empty desired set on a fresh home: neither tools/ nor tools/active/ is created.
+  match sync_active_tools(home, []) {
+    Ok(_) => ()
+    Err(error) => fail("empty sync on a fresh home failed: " + error)
+  }
+  tw_check(
+    !tw_exists(join_path(home, "tools")),
+    "empty sync creates no tools root",
+  )
+  let permissions = tw_empty_forge_permissions()
+  let alpha_wasm = tw_wasm_v1()
+  let beta_wasm = tw_wasm_v2()
+  let gamma_wasm = @utf8.encode("test-wasm-bytes-gamma")
+  let alpha_id = "tl_" + "a".repeat(24)
+  let beta_id = "tl_" + "b".repeat(24)
+  let gamma_id = "tl_" + "c".repeat(24)
+  tw_store_candidate(home, alpha_id, "alpha", "1.0.0", permissions, alpha_wasm)
+  tw_store_candidate(home, beta_id, "beta", "0.2.0", permissions, beta_wasm)
+  tw_store_candidate(home, gamma_id, "gamma", "0.3.0", permissions, gamma_wasm)
+  let active_root = join_path(join_path(home, "tools"), "active")
+  let alpha_beta = [
+    ToolActiveSpec::{ name: "alpha", tool_id: alpha_id, },
+    ToolActiveSpec::{ name: "beta", tool_id: beta_id, },
+  ]
+  let alpha_beta_gamma = [
+    ToolActiveSpec::{ name: "alpha", tool_id: alpha_id, },
+    ToolActiveSpec::{ name: "beta", tool_id: beta_id, },
+    ToolActiveSpec::{ name: "gamma", tool_id: gamma_id, },
+  ]
+  let alpha_only = [ToolActiveSpec::{ name: "alpha", tool_id: alpha_id, }]
+  match sync_active_tools(home, alpha_beta) {
+    Ok(_) => ()
+    Err(error) => fail("first sync failed: " + error)
+  }
+  let first_names = tw_byte_sorted_dir(active_root)
+  assert_eq(first_names.length(), 2)
+  assert_eq(first_names[0], "alpha")
+  assert_eq(first_names[1], "beta")
+  let alpha_dir = tool_active_dir(home, "alpha")
+  tw_assert_mode(alpha_dir, "755")
+  tw_assert_mode(join_path(alpha_dir, tool_manifest_filename), "644")
+  tw_assert_mode(join_path(alpha_dir, "tool.wasm"), "644")
+  assert_eq(
+    @afs.read_text(join_path(alpha_dir, tool_manifest_filename)) catch {
+      _ => ""
+    },
+    tw_manifest_text("alpha", "1.0.0", permissions, alpha_wasm),
+  )
+  tw_check(
+    (@afs.read_binary(join_path(alpha_dir, "tool.wasm")) catch { _ => b"" }) ==
+    alpha_wasm,
+    "alpha wasm bytes",
+  )
+  tw_check(
+    (@afs.read_binary(join_path(tool_active_dir(home, "beta"), "tool.wasm")) catch {
+      _ => b""
+    }) ==
+    beta_wasm,
+    "beta wasm bytes",
+  )
+
+  // Repeat sync is idempotent: same entries/contents, no staging leftovers.
+  match sync_active_tools(home, alpha_beta) {
+    Ok(_) => ()
+    Err(error) => fail("repeat sync failed: " + error)
+  }
+  let repeat_names = tw_byte_sorted_dir(active_root)
+  assert_eq(repeat_names.length(), 2)
+  assert_eq(repeat_names[0], "alpha")
+  assert_eq(repeat_names[1], "beta")
+  assert_eq(
+    @afs.read_text(join_path(alpha_dir, tool_manifest_filename)) catch {
+      _ => ""
+    },
+    tw_manifest_text("alpha", "1.0.0", permissions, alpha_wasm),
+  )
+
+  // Materialize a third tool, then add hidden staging leftovers, an orphan dir, a stray file
+  // and a sibling tools/state dir; a narrower desired set removes the revoked tool and every
+  // stale/orphan/hidden entry without touching tools/state or candidates.
+  match sync_active_tools(home, alpha_beta_gamma) {
+    Ok(_) => ()
+    Err(error) => fail("three-tool sync failed: " + error)
+  }
+  tw_mkdir(join_path(active_root, ".tmp-alpha-deadbeef"))
+  tw_mkdir(join_path(active_root, ".old-beta-cafebabe"))
+  tw_mkdir(join_path(active_root, "orphan"))
+  write_fixture(home, "tools/active/orphan/leftover.txt", "x")
+  write_fixture(home, "tools/active/stray.txt", "stray")
+  write_fixture(home, "tools/state/idempotency.json", "{}")
+  match sync_active_tools(home, alpha_only) {
+    Ok(_) => ()
+    Err(error) => fail("revoking sync failed: " + error)
+  }
+  let revoked_names = tw_byte_sorted_dir(active_root)
+  assert_eq(revoked_names.length(), 1)
+  assert_eq(revoked_names[0], "alpha")
+  tw_check(
+    tw_exists(join_path(join_path(home, "tools"), "state/idempotency.json")),
+    "tools/state is not touched",
+  )
+  tw_check(
+    tw_exists(tool_candidate_dir(home, beta_id)) &&
+    tw_exists(tool_candidate_dir(home, gamma_id)),
+    "sync never deletes candidates",
+  )
+
+  // Empty specs on an existing active root removes every entry and leaves the empty root.
+  match sync_active_tools(home, []) {
+    Ok(_) => ()
+    Err(error) => fail("empty sync on an existing active root failed: " + error)
+  }
+  tw_check(tw_exists(active_root), "empty active root is kept")
+  assert_eq(tw_byte_sorted_dir(active_root).length(), 0)
+  // A later sync materializes again.
+  match sync_active_tools(home, alpha_beta) {
+    Ok(_) => ()
+    Err(error) => fail("re-sync after empty failed: " + error)
+  }
+  let final_names = tw_byte_sorted_dir(active_root)
+  assert_eq(final_names.length(), 2)
+  assert_eq(final_names[0], "alpha")
+  assert_eq(final_names[1], "beta")
+}
+
+///|
+async test "tools: sync_active_tools validates specs up front and keeps last-good active dirs on per-tool failures" {
+  let home = fixture_root("tools-sync-failures")
+  defer cleanup_tree(home)
+  let permissions = tw_empty_forge_permissions()
+  let wasm = tw_wasm_v1()
+  let good_id = "tl_" + "1".repeat(24)
+  let bad_id = "tl_" + "2".repeat(24)
+  let huge_id = "tl_" + "3".repeat(24)
+  let gone_id = "tl_" + "4".repeat(24)
+  let revoked_id = "tl_" + "5".repeat(24)
+  tw_store_candidate(home, good_id, "good", "1.0.0", permissions, wasm)
+  tw_store_candidate(home, bad_id, "bad", "1.0.0", permissions, wasm)
+  tw_store_candidate(home, huge_id, "huge", "1.0.0", permissions, wasm)
+  tw_store_candidate(home, gone_id, "gone", "1.0.0", permissions, wasm)
+  tw_store_candidate(home, revoked_id, "revoked", "1.0.0", permissions, wasm)
+  let all = [
+    ToolActiveSpec::{ name: "good", tool_id: good_id, },
+    ToolActiveSpec::{ name: "bad", tool_id: bad_id, },
+    ToolActiveSpec::{ name: "huge", tool_id: huge_id, },
+    ToolActiveSpec::{ name: "gone", tool_id: gone_id, },
+    ToolActiveSpec::{ name: "revoked", tool_id: revoked_id, },
+  ]
+  match sync_active_tools(home, all) {
+    Ok(_) => ()
+    Err(error) => fail("initial sync failed: " + error)
+  }
+  let active_root = join_path(join_path(home, "tools"), "active")
+
+  // Spec validation happens before any removal: invalid names and duplicate names/ids leave
+  // the existing active set untouched.
+  for bad_name in ["Bad", "../escape", "a/b", "_demo", ""] {
+    let error = match
+      sync_active_tools(home, [
+        ToolActiveSpec::{ name: bad_name, tool_id: good_id, },
+      ]) {
+      Ok(_) =>
+        fail("invalid active tool name accepted: " + debug_quote(bad_name))
+      Err(error) => error
+    }
+    tw_check(
+      error.contains("invalid tool name"),
+      "invalid name error: " + error,
+    )
+  }
+  let duplicate_names = match
+    sync_active_tools(home, [
+      ToolActiveSpec::{ name: "good", tool_id: good_id, },
+      ToolActiveSpec::{ name: "good", tool_id: bad_id, },
+    ]) {
+    Ok(_) => fail("duplicate active tool names must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    duplicate_names.contains("duplicate active tool name") &&
+    duplicate_names.contains("\"good\""),
+    "duplicate names error: " + duplicate_names,
+  )
+  let duplicate_ids = match
+    sync_active_tools(home, [
+      ToolActiveSpec::{ name: "good", tool_id: good_id, },
+      ToolActiveSpec::{ name: "alias", tool_id: good_id, },
+    ]) {
+    Ok(_) => fail("duplicate active tool ids must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    duplicate_ids.contains("duplicate active tool id") &&
+    duplicate_ids.contains(good_id),
+    "duplicate ids error: " + duplicate_ids,
+  )
+  tw_check(
+    tw_exists(tool_active_dir(home, "revoked")),
+    "invalid/duplicate specs do not remove active entries",
+  )
+
+  // A non-directory active root (a regular file) is refused without touching it.
+  let file_root_home = join_path(home, "file-root")
+  write_fixture(file_root_home, "tools/active", "not a directory")
+  let file_root_error = match sync_active_tools(file_root_home, []) {
+    Ok(_) => fail("file active root must be refused")
+    Err(error) => error
+  }
+  tw_check(
+    file_root_error.contains("is not a directory"),
+    "file active root error: " + file_root_error,
+  )
+  assert_eq(
+    @afs.read_text(join_path(file_root_home, "tools/active")) catch {
+      _ => ""
+    },
+    "not a directory",
+  )
+
+  // Corrupt one candidate's wasm, oversize another's manifest and delete a third candidate;
+  // drop revoked from the desired set.
+  write_fixture_bytes(
+    home,
+    "tools/candidates/" + bad_id + "/tool.wasm",
+    tw_wasm_v2(),
+  )
+  write_fixture(
+    home,
+    "tools/candidates/" + huge_id + "/tool.manifest.json",
+    "{\"a\":\"" + "x".repeat(262200) + "\"}",
+  )
+  match remove_tool_candidate(home, gone_id) {
+    Ok(_) => ()
+    Err(error) => fail("removing gone candidate failed: " + error)
+  }
+  let desired = [
+    ToolActiveSpec::{ name: "good", tool_id: good_id, },
+    ToolActiveSpec::{ name: "bad", tool_id: bad_id, },
+    ToolActiveSpec::{ name: "huge", tool_id: huge_id, },
+    ToolActiveSpec::{ name: "gone", tool_id: gone_id, },
+  ]
+  let error = match sync_active_tools(home, desired) {
+    Ok(_) => fail("partial-failure sync must return an error")
+    Err(error) => error
+  }
+  tw_check(
+    error.contains("could not materialize active tool \"bad\":") &&
+    error.contains("candidate wasm sha256 does not match the manifest"),
+    "bad candidate error: " + error,
+  )
+  tw_check(
+    error.contains("could not materialize active tool \"huge\":") &&
+    error.contains("candidate tool manifest is too large"),
+    "huge candidate error: " + error,
+  )
+  tw_check(
+    error.contains("could not materialize active tool \"gone\":") &&
+    error.contains("does not exist"),
+    "missing candidate error: " + error,
+  )
+  tw_check(
+    !error.contains("could not materialize active tool \"good\""),
+    "valid tool must not error: " + error,
+  )
+
+  // Undesired entries are removed even when desired tools fail; failed desired tools keep
+  // their last-good active directories; the valid tool is materialized; no leftovers remain.
+  tw_check(
+    !tw_exists(tool_active_dir(home, "revoked")),
+    "revoked active dir removed despite failures",
+  )
+  let failure_names = tw_byte_sorted_dir(active_root)
+  assert_eq(failure_names.length(), 4)
+  for name in ["good", "bad", "huge", "gone"] {
+    tw_check(tw_exists(tool_active_dir(home, name)), "active dir kept: " + name)
+  }
+  assert_eq(
+    @afs.read_text(
+      join_path(tool_active_dir(home, "bad"), tool_manifest_filename),
+    ) catch {
+      _ => ""
+    },
+    tw_manifest_text("bad", "1.0.0", permissions, wasm),
+  )
+  tw_check(
+    (@afs.read_binary(join_path(tool_active_dir(home, "bad"), "tool.wasm")) catch {
+      _ => b""
+    }) ==
+    wasm,
+    "failed bad tool keeps its last-good wasm bytes",
+  )
+  assert_eq(
+    @afs.read_text(
+      join_path(tool_active_dir(home, "gone"), tool_manifest_filename),
+    ) catch {
+      _ => ""
+    },
+    tw_manifest_text("gone", "1.0.0", permissions, wasm),
+  )
+  tw_check(
+    (@afs.read_binary(join_path(tool_active_dir(home, "huge"), "tool.wasm")) catch {
+      _ => b""
+    }) ==
+    wasm,
+    "failed huge tool keeps its last-good wasm bytes",
+  )
+  tw_check(
+    tw_exists(tool_candidate_dir(home, revoked_id)),
+    "revoking an active tool never deletes its candidate",
+  )
+
+  // Fixing the bad candidate and shrinking the desired set repairs cleanly.
+  write_fixture_bytes(home, "tools/candidates/" + bad_id + "/tool.wasm", wasm)
+  let repaired = [
+    ToolActiveSpec::{ name: "good", tool_id: good_id, },
+    ToolActiveSpec::{ name: "bad", tool_id: bad_id, },
+  ]
+  match sync_active_tools(home, repaired) {
+    Ok(_) => ()
+    Err(error) => fail("repair sync failed: " + error)
+  }
+  let repaired_names = tw_byte_sorted_dir(active_root)
+  assert_eq(repaired_names.length(), 2)
+  assert_eq(repaired_names[0], "bad")
+  assert_eq(repaired_names[1], "good")
+}
+
+///|
+async test "tools: sync_active_tools requires the candidate manifest name to match the desired tool name" {
+  let home = fixture_root("tools-sync-name-mismatch")
+  defer cleanup_tree(home)
+  let permissions = tw_empty_forge_permissions()
+  let wasm = tw_wasm_v1()
+  let spare_wasm = @utf8.encode("test-wasm-bytes-spare")
+  let good_id = "tl_" + "a".repeat(24)
+  let kept_id = "tl_" + "b".repeat(24)
+  let spare_id = "tl_" + "c".repeat(24)
+  let revoked_id = "tl_" + "d".repeat(24)
+  tw_store_candidate(home, good_id, "good", "1.0.0", permissions, wasm)
+  tw_store_candidate(home, kept_id, "kept", "1.0.0", permissions, wasm)
+  tw_store_candidate(home, spare_id, "spare", "2.0.0", permissions, spare_wasm)
+  tw_store_candidate(home, revoked_id, "revoked", "1.0.0", permissions, wasm)
+  let active_root = join_path(join_path(home, "tools"), "active")
+  let initial = [
+    ToolActiveSpec::{ name: "good", tool_id: good_id, },
+    ToolActiveSpec::{ name: "kept", tool_id: kept_id, },
+    ToolActiveSpec::{ name: "revoked", tool_id: revoked_id, },
+  ]
+  match sync_active_tools(home, initial) {
+    Ok(_) => ()
+    Err(error) => fail("initial sync failed: " + error)
+  }
+  let kept_dir = tool_active_dir(home, "kept")
+  let kept_manifest = tw_manifest_text("kept", "1.0.0", permissions, wasm)
+  assert_eq(
+    @afs.read_text(join_path(kept_dir, tool_manifest_filename)) catch {
+      _ => ""
+    },
+    kept_manifest,
+  )
+  tw_check(
+    (@afs.read_binary(join_path(kept_dir, "tool.wasm")) catch { _ => b"" }) ==
+    wasm,
+    "kept initial wasm bytes",
+  )
+
+  // Re-point desired names at candidates whose manifest names differ: `kept` keeps its
+  // last-good active dir, `brandnew` gets no dir materialized, `good` still materializes and
+  // `revoked` is still removed.
+  let mismatched = [
+    ToolActiveSpec::{ name: "good", tool_id: good_id, },
+    ToolActiveSpec::{ name: "kept", tool_id: spare_id, },
+    ToolActiveSpec::{ name: "brandnew", tool_id: kept_id, },
+  ]
+  let error = match sync_active_tools(home, mismatched) {
+    Ok(_) => fail("manifest name mismatch must fail")
+    Err(error) => error
+  }
+  tw_check(
+    error.contains(
+      "could not materialize active tool \"kept\": candidate manifest names tool \"spare\", not the desired active tool name \"kept\"",
+    ),
+    "kept mismatch error: " + error,
+  )
+  tw_check(
+    error.contains(
+      "could not materialize active tool \"brandnew\": candidate manifest names tool \"kept\", not the desired active tool name \"brandnew\"",
+    ),
+    "brandnew mismatch error: " + error,
+  )
+  tw_check(
+    !error.contains("could not materialize active tool \"good\""),
+    "valid tool must not error: " + error,
+  )
+  let names = tw_byte_sorted_dir(active_root)
+  assert_eq(names.length(), 2)
+  assert_eq(names[0], "good")
+  assert_eq(names[1], "kept")
+  tw_check(
+    !tw_exists(tool_active_dir(home, "brandnew")),
+    "name-mismatched candidate is not materialized under the desired name",
+  )
+  tw_check(
+    !tw_exists(tool_active_dir(home, "revoked")),
+    "revoked active dir removed despite name mismatches",
+  )
+  // The last-good kept dir is unchanged: spare's manifest/wasm were not written into it.
+  assert_eq(
+    @afs.read_text(join_path(kept_dir, tool_manifest_filename)) catch {
+      _ => ""
+    },
+    kept_manifest,
+  )
+  tw_check(
+    (@afs.read_binary(join_path(kept_dir, "tool.wasm")) catch { _ => b"" }) ==
+    wasm,
+    "kept last-good wasm bytes preserved",
+  )
+  // Candidates are untouched.
+  tw_check(
+    tw_exists(tool_candidate_dir(home, spare_id)) &&
+    tw_exists(tool_candidate_dir(home, kept_id)),
+    "candidates remain after name mismatches",
+  )
+  // A subsequent valid sync succeeds and leaves the same desired set.
+  let repaired = [
+    ToolActiveSpec::{ name: "good", tool_id: good_id, },
+    ToolActiveSpec::{ name: "kept", tool_id: kept_id, },
+  ]
+  match sync_active_tools(home, repaired) {
+    Ok(_) => ()
+    Err(error) => fail("repair sync failed: " + error)
+  }
+  let repaired_names = tw_byte_sorted_dir(active_root)
+  assert_eq(repaired_names.length(), 2)
+  assert_eq(repaired_names[0], "good")
+  assert_eq(repaired_names[1], "kept")
 }

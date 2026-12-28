@@ -9,8 +9,9 @@ they settled. Current track and next come first, then release history, then refu
   person-console registries) shipped 2026-12-24; **post-release on main** (2026-12-25) adds
   schema-v6 audit detail/API, the K8s secret store + lease-only provider wiring, Proposals
   alerts and secret-file health; **storage layers** (2026-12-27/28) land ADR 0037 Phases 1–3,
-  the Phase 4 first slice (schema-v7 outbox + MCP-catalog reconciler) and the Phase 2a
-  file-store slice (console secret store + tool artifact store move to `console/durable`).
+  the Phase 4 first slice (schema-v7 outbox + MCP-catalog reconciler), the Phase 2a
+  file-store slice (console secret store + tool artifact store move to `console/durable`) and
+  Phase 4b (tool active-directory outbox + DB-first revoke).
   Next track: security and
   evidence, with K8s toolhost/skills as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
@@ -41,7 +42,7 @@ fixes, and [v0.21.2](#v0212--mcp-tool-discovery) adds explicit **MCP Discover to
 (`initialize` → `tools/list`, JSON/SSE, paginated, saved to the server row): one principal
 (`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v7** with
 providers, MCP servers, skills, secret metadata and the toolhost singleton (v7 adds the
-transactional outbox for derived MCP catalog projections), a console-owned
+transactional outbox for two derived projections — MCP catalogs and tool active dirs), a console-owned
 secret store (values outside the DB; DB refs only), write-only secrets, Git-imported skills
 mounted at `/skills`, and a console-managed local `limes-toolhost` from the dedicated
 `ghcr.io/xudaotutou/limes-toolhost` image. The old operator-role files/envs
@@ -70,7 +71,7 @@ writes only in `console/durable/{retention,mcp_catalog,secrets,tools}.mbt` (scan
 the transactional `outbox` table, same-transaction enqueue for six MCP/tool/toolhost facts, an
 explicit boundary that repairs a deleted/stale catalog, and the person-triggered
 `GET,HEAD /api/outbox` facts + `POST /api/outbox/reconcile` reconciler for **derived MCP catalog
-projections only**; a fresh home records one `toolhost` row marked done at startup, and startup is
+projections**; a fresh home records one `toolhost` row marked done at startup, and startup is
 an existing explicit boundary that materializes the catalogs and may resolve open refresh rows,
 then warns about remaining pending/failed rows (no background loop, no automatic reconciler, no
 UI, rows never pruned). **Wave 5 — Phase 2a (2026-12-28)** moves the **console secret store**
@@ -79,12 +80,59 @@ reader/writer) and the **tool artifact store** (manifest validation + candidates
 `console/durable/tools.mbt`) out of `console/launcher`; server calls `@durable`; 10 tests move
 with the modules (launcher **146**, durable **37**; MoonBit **831** unchanged at wave 5; the
 later Windows-safe test port adds 2 launcher skill-symlink tests → launcher 148 / MoonBit 833); the toolhost stays
-runtime and reads `active/` read-only; active dirs are still explicit-boundary, not outbox-backed;
-no schema/API/route/audit/WIT change. Remaining: the **remaining** main file store (`files.mbt`,
+runtime and reads `active/` read-only; at wave 5 active dirs were still explicit-boundary, not outbox-backed;
+no schema/API/route/audit/WIT change. **Wave 6 — Phase 4b (2026-12-28)** adds the second outbox-backed
+projection: tool active dirs (`sync_tool_active`, target `tools/active`; schema stays **v7**, no
+table/index/migration change). `activate_tool`/`revoke_tool` enqueue **two rows each in one
+transaction** (`refresh_mcp_catalogs` first, then `sync_tool_active`; failure of either rolls the
+fact and both rows back); the other four mutations keep one refresh row. `console/durable/tools.mbt`
+adds validated candidate read (`read_tool_candidate_artifact`; operator grant no longer reads
+candidates directly in the server) and full idempotent active-dir sync (`sync_active_tools`:
+requires each candidate manifest `name` to equal the desired active name — mismatch is a per-tool
+error with last-good preserved and others proceeding; removes stale/orphan/hidden entries first,
+materializes desired tools atomically, joins per-tool failures, preserves last-good dirs, refuses
+symlinked roots, empty specs create no dirs, candidates never deleted). **Concurrency (P1 fix):** the
+package-level process-local `@async.Mutex` `tool_active_lock` in `console/server/mcp_registry.mbt`
+serializes the DB commit, candidate/pre-materialize, active-dir sync and `sync_tool_active` marks
+across person grant, auto `propose_and_activate`, revoke, the reconciler's sync group and startup
+refresh; the lock is acquired before the pending/live status check, so a concurrent second grant
+sees the committed state (one 200, one 409), a stale DB snapshot cannot re-materialize a revoked
+tool or mark newer rows done, and a failed DB activation rolls back through a **DB-derived**
+active-dir refresh (other active tools preserved, pending orphan removed; no blind
+`remove_active_tool`). It is process-local only (one console process per home; no cross-process
+lock). Revoke is **DB-first** (`repo.revoke_tool` before active-dir work; a DB failure
+leaves the dir untouched and returns 500; a committed revoke whose sync fails warns, keeps the DB
+fact revoked, removes the tool from the catalog when its refresh succeeds, leaves a failed `sync_tool_active` row retried at
+startup/reconcile, and returns 200; the old pre-DB `remove_active_tool` is gone). Startup runs
+`refresh_tool_active_dirs` (self-locking) before the existing lazy toolhost start/refresh check (so DB-active dirs
+are repaired and orphans removed before the "nonempty" check; the existing lazy rule may then start
+the managed toolhost; sync itself never starts/stops; a failed startup sync does not block the lazy
+rule), then provider reload, catalog refresh and the
+startup report; the reconciler handles both actions (load/sync failures are 200 failed facts; only
+outbox-table errors 500; both actions at most once per batch; the sync group's load+sync+mark runs
+under `tool_active_lock`); warning text ends `retries host-owned
+projection writes (MCP catalogs, tool active dirs)`. Freehand: DB active rows decide the desired set;
+candidates are authority; active dirs are derived/non-authoritative; last-good preserved; a missing
+candidate is a failed fact; no secret/argv; the model cannot write the store; person-triggered only;
+no background loop. Tests: **849** MoonBit (console **560** = src 98, server **104**, core 66,
+launcher **148**, session 41, db **58**, repo **3**, durable **42**; native **622**; wave 6 adds 16
+tests: db +1, repo +1, durable +5, server +9); shell **1931**,
+Node **151**, production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94 unchanged.
+Compatibility: an older wave-5 v7 console treats `sync_tool_active` as an unknown action failed fact
+and does not maintain active dirs (no data loss; keep the pre-upgrade backup). Remaining: the
+**remaining** main file store (`files.mbt`,
 `human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`, `skills.mbt`) and toolhost lifecycle still
-in `console/launcher` (Phase 2 not complete; manifest validation placement debt), a journal UI,
-the target repository/runtime/durable ports and the Postgres seam (Phase 3), and the rest of
-Phase 4 — outbox rows for other cross-store writes, outbox pruning/retention, a person UI and a
+in `console/launcher` (Phase 2 not complete; manifest validation placement debt); other cross-store
+projections still have no outbox row (uploads/sources/workspaces/snapshot blobs, human files, Git
+seeds, skills bytes/enable state); the pre-existing toolhost start/stop-before-row gap remains;
+a persistently failing revoke active-dir removal is a stale-dir residual risk (a hot-reloading
+toolhost may still serve it until a boundary/reconcile succeeds); last-good active bytes can still be
+served while a candidate read fails; `lstat` non-not-found errors are treated as `Unknown`/absent
+(host-FS EACCES/EIO edge); a failed startup sync does not block the lazy rule; candidate read is
+lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); no
+cross-process lock; a journal UI; the target
+repository/runtime/durable ports and the Postgres seam (Phase 3); and the rest of Phase 4 — outbox
+rows for other cross-store projections, outbox pruning/retention, a person UI and a
 background/automatic reconciler. **K8s toolhost
 lifecycle and skill delivery remain the platform follow-up**; a browser Audit view and narrow
 concurrency/real-runtime coverage are still open.
@@ -1004,7 +1052,7 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
 [architecture](architecture.md#storage-layers-durable-facts-and-the-sqlite-control-plane),
 [limitations](limitations.md), [verification](verification.md).
 
-The storage-layering decision shipped in five waves on main; it adds no DB, schema version or WIT
+The storage-layering decision shipped in six waves on main; it adds no DB, schema version or WIT
 import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt measurable;
 **wave 2 (Phase 2 read model + Phase 3 repository layer)** adds `console/durable` with
 `GET /api/sessions/{id}/journal` and `console/repo`, closing the direct-`@db` debt;
@@ -1012,7 +1060,8 @@ import. **Wave 1 (Phase 1)** closes the worst leaks and makes the remaining debt
 read, MCP catalog writes and secret read/health into `console/durable` behind core ports;
 **wave 4** adds the schema-v7 outbox and MCP-catalog reconciler (Phase 4 first slice); **wave 5
 (Phase 2a, 2026-12-28)** moves the console secret store and tool artifact store to
-`console/durable`.
+`console/durable`; **wave 6 (Phase 4b, 2026-12-28)** adds the second outbox projection (tool active
+directories) and DB-first revoke, schema stays v7.
 
 ### Wave 1 — Phase 1
 
@@ -1041,8 +1090,8 @@ read, MCP catalog writes and secret read/health into `console/durable` behind co
 - **Not implemented in wave 1 (partly closed in wave 2 and wave 4 below):** the console journal/
   checkpoint read model (`console/durable`, now read-only + API), moving the file store out of
   `console/launcher` (still pending), the server/launcher `@db` burn-down (now 0/0 via
-  `console/repo`), the schema-v7 outbox and reconciler (first slice in wave 4 below; the rest of
-  Phase 4 remains debt). Console continuation is
+  `console/repo`), the schema-v7 outbox and reconciler (first slice in wave 4 below; wave 6 adds the
+  second projection; the rest of Phase 4 remains debt). Console continuation is
   person-triggered only; the host builds the briefing. `session.db`/`usage.db` and Postgres
   remain ADR 0032 Phase 2/3.
 - **Verification:** host journal tests for `--resume <task>` and the no-journal legacy case; the
@@ -1079,8 +1128,8 @@ read, MCP catalog writes and secret read/health into `console/durable` behind co
   extraction out of `console/launcher`
   (Phase 2); a journal UI; core's remaining filesystem reads/writes (closed in wave 3: retention,
   usage-ledger read, MCP catalog writes and secret read/health move behind core ports); the
-  Postgres seam (Phase 3); the schema-v7 outbox and reconciler (first slice in wave 4 below; the
-  rest of Phase 4 remains debt); K8s toolhost
+  Postgres seam (Phase 3); the schema-v7 outbox and reconciler (first slice in wave 4 below, second
+  projection in wave 6; the rest of Phase 4 remains debt); K8s toolhost
   lifecycle/skill delivery (parked). The target rule is durable-first, but a crash between a DB row and
   a derived file can leave the projection missing/stale until the next explicit boundary;
   today nothing auto-adopts/repairs/retries/resumes (the wave-4 outbox would retry only the
@@ -1141,10 +1190,11 @@ read, MCP catalog writes and secret read/health into `console/durable` behind co
 
 ### Wave 4 — Phase 4 first vertical slice: schema v7 outbox and MCP-catalog reconciler
 
-**2026-12-27.** [ADR 0037](adr/0037-durable-and-sqlite-layers.md), [mcp.md](mcp.md#derived-mcp-catalogs-outbox-and-reconciler-adr-0037-phase-4-first-slice),
+**2026-12-27.** [ADR 0037](adr/0037-durable-and-sqlite-layers.md), [mcp.md](mcp.md#derived-projections-outbox-and-reconciler-adr-0037-phase-4a4b),
 [operations](operations.md#console-state-store-sqlite-wal), [verification](verification.md). This is
-the **first vertical slice of Phase 4**, not the whole phase: only derived MCP catalog projections
-are outbox-backed; other cross-store writes, outbox pruning, a UI and a background/automatic
+the **first vertical slice of Phase 4**, not the whole phase: at wave 4 only derived MCP catalog projections
+are outbox-backed (the wave-6 section below adds the second projection, tool active dirs, and DB-first
+revoke); other cross-store writes, outbox pruning, a UI and a background/automatic
 reconciler remain debt.
 
 - **Schema v7 + same-transaction enqueue.** A new `outbox` table (`id`, `created_at`, `fact_kind`,
@@ -1229,19 +1279,22 @@ reconciler remain debt.
   facts, detail parsing and unknown-action message, and a restart test showing the startup
   explicit boundary resolves a failed refresh row once the blocker is gone). `console/repo` now
   has its own tests; the old "repo has no tests of its own" claim no longer holds.
-- **Still pending, stated honestly:** the rest of Phase 4 — outbox rows for the other cross-store
+- **Still pending, stated honestly (wave-4 state; wave 5 moves two stores and wave 6 adds the
+  tool active-dir projection + DB-first revoke):** the rest of Phase 4 — outbox rows for the other cross-store
   writes (file seeds/uploads/workspaces/snapshot blobs, human files, Git seeds, skills
   staging/index, tool artifact/candidate/active directories), outbox pruning/retention, a person
   UI for outbox/reconciler, and a background/automatic reconciler (none today; startup/explicit
   boundaries may materialize idempotent catalogs). Pre-existing cross-store rollback gaps outside
-  the catalog projection (e.g. tool revoke removes the active directory before the DB revoke;
-  toolhost start/stop acts before persisting the row) remain and are not covered by the outbox.
-  The main file/blob store still lives in `console/launcher` (Phase 2 remainder; wave 5 moves the
+  the catalog projection (e.g. tool revoke removes the active directory before the DB revoke —
+  replaced by DB-first + visible repair in wave 6; toolhost start/stop acts before persisting the
+  row) remained/remain. The main file/blob store still lives in `console/launcher` (Phase 2
+  remainder; wave 5 moves the
   secret store and tool artifact store, leaving the rest); target
   repository/runtime/durable ports for the remaining file/store operations and the Postgres seam
   (Phase 3); a journal/checkpoint UI (API only); `session.db`/`usage.db` (ADR 0032 Phase 2) and
-  Postgres (ADR 0032 Phase 3); K8s toolhost lifecycle/skill delivery (parked). Only MCP catalog
-  projections are outbox-backed; nothing else claims durable-first/outbox coverage yet.
+  Postgres (ADR 0032 Phase 3); K8s toolhost lifecycle/skill delivery (parked). At wave 4 only MCP catalog
+  projections were outbox-backed; wave 6 adds the tool active-dir projection, while other cross-store
+  projections still have no outbox row.
 
 ### Wave 5 — Phase 2a: console secret store + tool artifact store move to durable
 
@@ -1249,8 +1302,8 @@ reconciler remain debt.
 [operations](operations.md#console-state-store-sqlite-wal),
 [mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1), [limitations](limitations.md),
 [verification](verification.md). Phase 2a is the first file-store slice of Phase 2, not the whole
-phase: the remaining main file store and toolhost lifecycle stay in `console/launcher`, and tool
-active dirs are not outbox-backed.
+phase: the remaining main file store and toolhost lifecycle stay in `console/launcher`, and at
+wave 5 tool active dirs are not outbox-backed (the wave-6 section below adds `sync_tool_active`).
 
 - **Secret store — `console/durable/secrets.mbt` is the sole value owner.** Existing sync
   `secret_health`/`secret_read_sync` (mapped onto core's `SecretReadPort` by the server) plus
@@ -1284,8 +1337,8 @@ active dirs are not outbox-backed.
   `mcp_registry.mbt` calls `@durable.tools_active_nonempty`; launcher `toolhost_wbtest.mbt`
   imports durable test-only. Durable production imports no core/repo/DB and spawns nothing
   (`async/process` test-only for `stat -c %a` mode checks). Tool manifest validation now lives
-  with the durable store rather than core (target-placement debt); active dirs remain
-  explicit-boundary, **not outbox-backed**; the toolhost stays runtime and reads `active/`
+  with the durable store rather than core (target-placement debt); at wave 5 active dirs remain
+  explicit-boundary, **not outbox-backed** (wave 6 below adds `sync_tool_active`); the toolhost stays runtime and reads `active/`
   read-only.
 - **Freehand (tool artifacts).** Candidates/active are host-owned derived files written only at
   explicit validated boundaries (proposal store, auto/person activation, revoke); the model
@@ -1308,16 +1361,134 @@ active dirs are not outbox-backed.
   **10 tests** with no net total: launcher −10 (tools −6, secrets −4), durable +10 (tools +6,
   secret write/delete +4; durable secrets total 6 incl. 2 read/health). `durable 37 + launcher
   146 + server 95 = 278` passed.
-- **Still pending, stated honestly:** the **remaining main file/blob store stays in
+- **Still pending, stated honestly (wave-5 state; wave 6 below adds the tool active-dir outbox
+  projection):** the **remaining main file/blob store stays in
   `console/launcher`** — `files.mbt` (uploads, sources, workspaces, snapshots, declared
   `outputs/artifacts.json` manifest), `human_files.mbt`, `git.mbt` (repo seeds/clone/push/
   projects), `skills.mbt` (Git clone + skill bytes/enable/disable/delete), plus runtime and
   toolhost lifecycle; Phase 2 is not complete and the launcher is not yet runtime-only. Tool
-  manifest validation moved to durable instead of core (core policy/validation target debt); tool
-  active dirs have no outbox rows; the rest of Phase 3's repository/runtime ports and the
+  manifest validation moved to durable instead of core (core policy/validation target debt); at
+  wave 5 tool active dirs have no outbox rows (wave 6 adds them); the rest of Phase 3's repository/runtime ports and the
   Postgres seam, the rest of Phase 4 (other cross-store projections, outbox pruning, UI,
   background/automatic reconciler retry), a journal UI, `session.db`/`usage.db`, and K8s toolhost
   lifecycle/skill delivery remain open.
+
+### Wave 6 — Phase 4b: tool active-directory outbox projection, DB-first revoke, startup sync
+
+**2026-12-28.** [ADR 0037](adr/0037-durable-and-sqlite-layers.md#update--2026-12-28-wave-6-phase-4b--tool-active-directory-outbox-projection-db-first-revoke-startup-sync),
+[mcp.md](mcp.md#derived-projections-outbox-and-reconciler-adr-0037-phase-4a4b),
+[operations](operations.md#console-state-store-sqlite-wal), [limitations](limitations.md),
+[verification](verification.md). Phase 4b adds the **second derived projection** to the transactional
+outbox — the tool active directories — and moves tool revoke to **DB-first**. Schema stays **v7**;
+no table, column, index, migration, API shape, route, audit action, interface or package changes.
+
+- **Two outbox actions; double same-transaction enqueue.** `refresh_mcp_catalogs` → `mcp/catalogs`
+  (wave 4) and `sync_tool_active` → `tools/active` (new; `outbox_action_sync_tool_active`/
+  `outbox_target_tool_active` exported by `console/db` and `console/repo`). `activate_tool` and
+  `revoke_tool` enqueue **two rows each in one transaction**: `refresh_mcp_catalogs` first (lower
+  id), then `sync_tool_active`, same `created_at`/reason (`activate_tool`/`revoke_tool`), fact kind
+  `tool`, fact id = tool id. The other four mutations (`upsert_mcp_server`, `delete_mcp_server`,
+  `set_mcp_server_allowlist`, `save_toolhost`) still enqueue one refresh row. Failure of either
+  insert rolls the tool/grant/revocation and both rows back; missing/failed/rolled-back mutations
+  enqueue nothing; conservative semantics for upserts/allowlist re-sets/toolhost saves unchanged.
+  `sync_tool_active` rows carry no secret/credential/argv; bounded `last_error` may name the failed
+  catalog/active/candidate path. Compatibility: an older wave-5 v7 console treats `sync_tool_active`
+  as an unknown action failed fact and does not maintain active dirs (no data loss; keep the
+  pre-upgrade backup).
+- **Durable tool store (`console/durable/tools.mbt`).** `read_tool_candidate_artifact(home, tool_id)`
+  validates and returns a candidate artifact (id `tl_`+24 hex; lstat chain with no symlink following;
+  candidates root/candidate dir real dirs; manifest regular ≤ cap, valid UTF-8, parsed; entry regular
+  non-empty ≤ cap; wasm SHA-256 must match the manifest; writes nothing). Operator grant now reads
+  candidates through it; the server's direct candidate `@fs` reader is removed. `sync_active_tools(home, specs)`
+  is a full idempotent sync of `<home>/tools/active/`: validate names and duplicate name/id up front
+  (tool-id format is checked when the candidate is read; duplicate name/id refused before any FS change); remove every entry not in the desired set first (revoked/
+  stale/orphan files and hidden `.tmp-*`/`.old-*`, unlinking symlinks never followed); materialize
+  each desired tool from its candidate via the existing atomic `0755`/`0644` materializer, requiring
+  the candidate manifest `name` to equal the desired active name (mismatch is a per-tool error with
+  last-good preserved and others proceeding); per-tool
+  failures are joined (`could not materialize active tool "name": ...`), other tools proceed, and an
+  existing last-good active dir for a failed tool is preserved; empty specs create no `tools/`/
+  `active` when absent (or empty an existing active root); symlinked/non-directory roots are
+  refused; no DB/toolhost/policy/candidate deletion.
+- **Server explicit boundaries and concurrency (`mcp_registry.mbt`, `tool_control.mbt`, `outbox.mbt`).** Shared
+  `load_active_tool_specs` (via `@repo.list_active_tools`) + `sync_tool_active_dirs` (durable) +
+  `refresh_tool_active_dirs` (sync, then mark all open `sync_tool_active` rows done; on error warn
+  and mark failed; mark failures warn only), plus the package-level **process-local** `@async.Mutex`
+  `tool_active_lock`. Person grant reads the candidate through durable
+  (tampered/missing candidate → 500 before DB/active-dir/events), pre-materializes before DB
+  (failure → 500, DB pending unchanged; **DB failure rolls back through a DB-derived active-dir
+  refresh — pending orphan removed, other active tools preserved, no blind remove-by-name — and
+  returns 500**), then after the committed DB activation runs `refresh_tool_active_dirs` (warn/
+  failed fact, never 500) before ensure-toolhost/events/catalog refresh. Auto activation
+  (`propose_and_activate`) has the same pre-materialize/rollback behavior and post-commit sync.
+  Grant, auto activation and revoke run in locked critical sections that acquire `tool_active_lock`
+  **before** the pending/live status check and hold it across candidate read/pre-materialize, the DB
+  commit and the active-dir sync + marks: a concurrent second grant observes the committed state
+  (one 200, one 409), a stale DB snapshot cannot re-materialize a revoked tool or mark newer rows
+  done. **Revoke is DB-first:** `repo.revoke_tool` commits first (2 rows), then
+  `refresh_tool_active_dirs` removes the active dir and repairs
+  stale/orphans; DB failure leaves the active dir untouched and returns 500; a committed revoke with
+  sync failure returns 200 with the DB revoked, the sync row failed, the catalog removes the tool
+  when its refresh succeeds, and retry/startup repairs. The old pre-DB `remove_active_tool` is gone. This closes the old
+  "remove active dir before DB revoke" gap by making the DB win; a stale active dir from a failed
+  removal remains visible as a failed fact and could still be served by a hot-reloading toolhost
+  until a boundary/reconcile succeeds (residual risk).
+- **Startup order; reconciler; warning.** `initialize_registries` runs `refresh_tool_active_dirs`
+  (self-locking) **before** the existing lazy toolhost start/refresh check (repairs missing/stale DB-active dirs
+  and removes orphans/hidden entries first; marks open sync rows done/failed; never starts/stops a
+  toolhost or calls reconcile), then the existing managed-toolhost lazy rule (if active dirs remain
+  nonempty on the socket backend it may start the managed toolhost; sync itself no container action;
+  external override/Noop unaffected; **a failed startup sync does not block the lazy rule**),
+  provider reload, `refresh_mcp_registry` (catalog explicit
+  boundary, resolves refresh rows) and the startup report. Fresh-home baseline unchanged: no
+  `tools/`/`tools/active`, one done `toolhost` row. `POST /api/outbox/reconcile` handles both actions
+  at most once per batch in first-appearance action order (rows within a group are id order): `sync_tool_active` loads DB active tools →
+  durable sync → marks only that group's ids, with the load+sync+mark sequence under
+  `tool_active_lock`; load/sync failures are failed facts with 200; only
+  outbox-table read/mark/summary errors are 500; no DB facts/grants/toolhost/session/audit/journal
+  changes, no toolhost start/stop; person-triggered only, no background loop. `GET,HEAD /api/outbox`
+  shape unchanged (actions/targets values now two kinds); rows never pruned; no outbox UI. Warning
+  text: `N derived-projection outbox row(s) need reconciliation (pending P, failed F); POST
+  /api/outbox/reconcile retries host-owned projection writes (MCP catalogs, tool active dirs)`;
+  startup explicit boundaries may resolve rows before the warning.
+- **Freehand.** DB active tool rows decide the desired active set; candidates are authority for
+  artifact bytes and the candidate manifest `name` must equal the desired active name (mismatch is a
+  per-tool error, last-good preserved); active dirs are derived/non-authoritative and now outbox-backed; last-good active
+  dirs are preserved on per-tool failure; candidate missing/invalid → failed fact (may name
+  candidate/active path; no secret); model still cannot write the store; no new model route/prompt/
+  tool/capability; toolhost reads `active/` read-only; no auto-enable/grant/capture; no auto-adopt/
+  resume/replay; person triggers reconcile or the next explicit boundary; startup never calls the
+  reconcile API or runs a background loop. Active-dir mutations/syncs serialize on the process-local
+  `tool_active_lock` (one console process per home; no cross-process lock); a failed activation
+  rolls back from the DB active set (not blind remove-by-name).
+- **Verification.** Wave 6 adds **16** tests: `console/db` +1 (57→58; tool activate/revoke
+  enqueue catalog and tool-active rows with the operation timestamp, and a failing second enqueue
+  rolls tool/grant/revocation + first row back), `console/repo` +1 (2→3; tool two-row enqueue and
+  per-action mark isolation), `console/durable` +5 (37→42; candidate read/corruption, symlink
+  refusals, sync materialize/remove/idempotence, spec/last-good failure, candidate-manifest-name
+  mismatch; tools tests 6→11), `console/server` +9 (95→104; outbox 7→13 — activation/revoke both
+  rows done, forced sync failure→reconcile repair, startup resolves failed sync row, startup
+  orphan removal + baseline, startup recreates missing active dir, both actions in one batch;
+  tool_control 6→9 — operator grant reads/verifies the candidate through durable, concurrent
+  double grant serializes to one 200/one 409 with consistent dir+rows, failed grant rolls back
+  through DB-derived sync repairing another active tool and removing the pending orphan).
+  Console **560** = src 98, server **104**,
+  core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; native **622**;
+  MoonBit total **849**; shell **1931**/Node **151** unchanged; production files **94**; layer
+  gate 7 `ok`/94/8; security gate 6 ok/94; 37 ADRs; 25 audit actions; 20 interfaces; 43 golden.
+- **Still pending, stated honestly:** other cross-store projections still have no outbox row
+  (uploads/sources/workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state)
+  and the remaining main file store stays in `console/launcher` (Phase 2 not complete); tool
+  manifest validation sits in durable rather than core; the pre-existing toolhost
+  start/stop-before-row gap remains; a persistently failing revoked active-dir removal is a
+  stale-dir residual risk (may be served by a hot-reloading toolhost until a boundary/reconcile
+  succeeds; if removal keeps failing, startup sync also fails and the lazy rule may still see the stale dir);
+  last-good active bytes can still be served while a candidate read fails; `lstat` non-not-found
+  errors are treated as `Unknown`/absent (EACCES/EIO edge; a sync could mark done with inaccessible
+  remnants); a failed startup sync does not block the lazy rule; candidate read is lstat-then-read
+  (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local
+  only (no cross-process lock); outbox rows are never pruned, no outbox UI, no background/automatic reconciler, no
+  journal UI, `session.db`/`usage.db`, Postgres seam or K8s toolhost lifecycle/skill delivery yet.
 
 ## v0.21.2 — MCP tool discovery
 

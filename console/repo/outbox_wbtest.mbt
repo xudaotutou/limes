@@ -135,11 +135,63 @@ fn repo_entry_by_id(rows : Array[OutboxEntry], id : Int64) -> OutboxEntry raise 
 }
 
 ///|
+fn repo_tool_row(
+  hex_digit : String,
+  name : String,
+  created_at : Int64,
+) -> @db.ToolRow {
+  {
+    id: "tl_" + hex_digit.repeat(24),
+    name,
+    version: "1.0.0",
+    description: "does " + name,
+    manifest_json: "{\"name\":\"" + name + "\",\"version\":\"1.0.0\"}",
+    manifest_sha256: "a".repeat(64),
+    wasm_sha256: "b".repeat(64),
+    entry: name + ".wasm",
+    requested_permissions: "{}",
+    status: "pending",
+    scope: "session",
+    session_id: Some("s1"),
+    created_by: "session:s1",
+    created_at,
+    activated_at: None,
+    revoked_at: None,
+  }
+}
+
+///|
+fn repo_tool_build_row(
+  hex_digit : String,
+  tool : @db.ToolRow,
+  created_at : Int64,
+) -> @db.ToolBuildRow {
+  {
+    id: "tb_" + hex_digit.repeat(24),
+    tool_id: tool.id,
+    session_id: tool.session_id,
+    source_sha256: "c".repeat(64),
+    wasm_sha256: tool.wasm_sha256,
+    artifact_dir: "candidates/" + tool.id,
+    validation_json: "{\"ok\":true}",
+    validation_status: "valid",
+    created_at,
+  }
+}
+
+///|
+fn repo_grant_id(hex_digit : String) -> String {
+  "tg_" + hex_digit.repeat(24)
+}
+
+///|
 test "repo outbox: exposes the agreed constants and maps/filters/counts enqueued rows" {
   let home = repo_temp_path("mapping")
   defer repo_remove_tree(home)
   assert_eq(outbox_action_refresh_mcp_catalogs, "refresh_mcp_catalogs")
   assert_eq(outbox_target_mcp_catalogs, "mcp/catalogs")
+  assert_eq(outbox_action_sync_tool_active, "sync_tool_active")
+  assert_eq(outbox_target_tool_active, "tools/active")
   // Two MCP server writes and one toolhost save enqueue three pending rows.
   let _ = repo_ok(
     @db.upsert_mcp_server(
@@ -429,4 +481,289 @@ test "repo outbox: marks by id affect only listed non-done rows and empty ids re
   )
   assert_eq(repo_ok(list_outbox(home, "done", 10), "done final").length(), 2)
   assert_eq(repo_ok(list_open_outbox(home, 10), "open final").length(), 1)
+}
+
+///|
+test "repo outbox: tool activate and revoke enqueue two rows and per-action marks stay independent" {
+  let home = repo_temp_path("tool-two-rows")
+  defer repo_remove_tree(home)
+  assert_eq(outbox_action_sync_tool_active, "sync_tool_active")
+  assert_eq(outbox_target_tool_active, "tools/active")
+  let tool = repo_tool_row("a", "hello", 100L)
+  let _ = repo_ok(
+    @db.insert_tool_proposal(home, tool, repo_tool_build_row("a", tool, 100L)),
+    "propose tool",
+  )
+  // Proposing derives nothing: no outbox row yet.
+  assert_eq(
+    repo_ok(list_open_outbox(home, 10), "open after propose").length(),
+    0,
+  )
+  // Activation enqueues two rows in one transaction: catalog first (id 1), tool-active second
+  // (id 2), both fact tool/<id>, created_at = ts, reason activate_tool, pending, attempts 0.
+  let _ = repo_ok(
+    @db.activate_tool(
+      home,
+      tool.id,
+      repo_grant_id("a"),
+      "session",
+      "alice",
+      "person",
+      "{}",
+      150L,
+    ),
+    "activate tool",
+  )
+  let open = repo_ok(list_open_outbox(home, 10), "open after activate")
+  assert_eq(open.length(), 2)
+  repo_expect_ids(open, [1L, 2L], "activation rows oldest-first")
+  let refresh = open[0]
+  assert_eq(refresh.created_at, 150L)
+  assert_eq(refresh.fact_kind, "tool")
+  assert_eq(refresh.fact_id, tool.id)
+  assert_eq(refresh.action, "refresh_mcp_catalogs")
+  assert_eq(refresh.action, outbox_action_refresh_mcp_catalogs)
+  assert_eq(refresh.target, "mcp/catalogs")
+  assert_eq(refresh.target, outbox_target_mcp_catalogs)
+  assert_eq(refresh.attempts, 0L)
+  assert_eq(refresh.status, "pending")
+  assert_eq(refresh.last_error, "")
+  assert_eq(refresh.detail_json, "{\"reason\":\"activate_tool\"}")
+  let sync = open[1]
+  assert_eq(sync.created_at, 150L)
+  assert_eq(sync.fact_kind, "tool")
+  assert_eq(sync.fact_id, tool.id)
+  assert_eq(sync.action, "sync_tool_active")
+  assert_eq(sync.action, outbox_action_sync_tool_active)
+  assert_eq(sync.target, "tools/active")
+  assert_eq(sync.target, outbox_target_tool_active)
+  assert_eq(sync.attempts, 0L)
+  assert_eq(sync.status, "pending")
+  assert_eq(sync.last_error, "")
+  assert_eq(sync.detail_json, "{\"reason\":\"activate_tool\"}")
+  // Open counts are separate per action.
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "count refresh after activate",
+    ),
+    1L,
+  )
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "count sync after activate",
+    ),
+    1L,
+  )
+  let counts_after_activate = repo_ok(
+    outbox_counts(home),
+    "counts after activate",
+  )
+  assert_eq(counts_after_activate.pending, 2L)
+  assert_eq(counts_after_activate.failed, 0L)
+  assert_eq(counts_after_activate.done, 0L)
+  // Failing the catalog action touches only the catalog row; the tool-active row stays open.
+  assert_eq(
+    repo_ok(
+      mark_open_outbox_failed(
+        home, outbox_action_refresh_mcp_catalogs, "catalog write failed",
+      ),
+      "mark refresh failed",
+    ),
+    1,
+  )
+  let after_refresh_failed = repo_ok(
+    list_outbox(home, "all", 10),
+    "after refresh failed",
+  )
+  let refresh_failed = repo_entry_by_id(after_refresh_failed, 1L)
+  assert_eq(refresh_failed.status, "failed")
+  assert_eq(refresh_failed.attempts, 1L)
+  assert_eq(refresh_failed.last_error, "catalog write failed")
+  let sync_pending = repo_entry_by_id(after_refresh_failed, 2L)
+  assert_eq(sync_pending.status, "pending")
+  assert_eq(sync_pending.attempts, 0L)
+  assert_eq(sync_pending.last_error, "")
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "refresh open after failed",
+    ),
+    1L,
+  )
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "sync open after refresh failed",
+    ),
+    1L,
+  )
+  // Marking the catalog action done leaves the tool-active row open and untouched.
+  assert_eq(
+    repo_ok(
+      mark_open_outbox_done(home, outbox_action_refresh_mcp_catalogs),
+      "mark refresh done",
+    ),
+    1,
+  )
+  let after_refresh_done = repo_ok(
+    list_outbox(home, "all", 10),
+    "after refresh done",
+  )
+  let refresh_done = repo_entry_by_id(after_refresh_done, 1L)
+  assert_eq(refresh_done.status, "done")
+  assert_eq(refresh_done.attempts, 2L)
+  assert_eq(refresh_done.last_error, "")
+  let sync_still_pending = repo_entry_by_id(after_refresh_done, 2L)
+  assert_eq(sync_still_pending.status, "pending")
+  assert_eq(sync_still_pending.attempts, 0L)
+  assert_eq(
+    repo_ok(list_open_outbox(home, 10), "open after refresh done").length(),
+    1,
+  )
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "refresh open after done",
+    ),
+    0L,
+  )
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "sync open after refresh done",
+    ),
+    1L,
+  )
+  let counts_after_refresh_done = repo_ok(
+    outbox_counts(home),
+    "counts after refresh done",
+  )
+  assert_eq(counts_after_refresh_done.pending, 1L)
+  assert_eq(counts_after_refresh_done.failed, 0L)
+  assert_eq(counts_after_refresh_done.done, 1L)
+  // A failed mark on the already-done catalog action is a no-op and leaves sync open.
+  assert_eq(
+    repo_ok(
+      mark_open_outbox_failed(home, outbox_action_refresh_mcp_catalogs, "noop"),
+      "failed on done catalog action",
+    ),
+    0,
+  )
+  // Failing the tool-active action leaves the catalog row done; a later done mark clears it.
+  assert_eq(
+    repo_ok(
+      mark_open_outbox_failed(
+        home, outbox_action_sync_tool_active, "active dir write failed",
+      ),
+      "mark sync failed",
+    ),
+    1,
+  )
+  let after_sync_failed = repo_ok(
+    list_outbox(home, "all", 10),
+    "after sync failed",
+  )
+  assert_eq(repo_entry_by_id(after_sync_failed, 1L).status, "done")
+  let sync_failed = repo_entry_by_id(after_sync_failed, 2L)
+  assert_eq(sync_failed.status, "failed")
+  assert_eq(sync_failed.attempts, 1L)
+  assert_eq(sync_failed.last_error, "active dir write failed")
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "refresh open after sync failed",
+    ),
+    0L,
+  )
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "sync open after failed",
+    ),
+    1L,
+  )
+  assert_eq(
+    repo_ok(
+      mark_open_outbox_done(home, outbox_action_sync_tool_active),
+      "mark sync done",
+    ),
+    1,
+  )
+  let after_sync_done = repo_ok(list_outbox(home, "all", 10), "after sync done")
+  let sync_done = repo_entry_by_id(after_sync_done, 2L)
+  assert_eq(sync_done.status, "done")
+  assert_eq(sync_done.attempts, 2L)
+  assert_eq(sync_done.last_error, "")
+  let counts_after_sync_done = repo_ok(
+    outbox_counts(home),
+    "counts after sync done",
+  )
+  assert_eq(counts_after_sync_done.pending, 0L)
+  assert_eq(counts_after_sync_done.failed, 0L)
+  assert_eq(counts_after_sync_done.done, 2L)
+  // Revocation enqueues two more rows in the same order: catalog (id 3), tool-active (id 4),
+  // both created_at = ts with reason revoke_tool.
+  let _ = repo_ok(@db.revoke_tool(home, tool.id, 170L), "revoke tool")
+  let open_after_revoke = repo_ok(
+    list_open_outbox(home, 10),
+    "open after revoke",
+  )
+  assert_eq(open_after_revoke.length(), 2)
+  repo_expect_ids(open_after_revoke, [3L, 4L], "revocation rows oldest-first")
+  let revoke_refresh = open_after_revoke[0]
+  assert_eq(revoke_refresh.created_at, 170L)
+  assert_eq(revoke_refresh.fact_kind, "tool")
+  assert_eq(revoke_refresh.fact_id, tool.id)
+  assert_eq(revoke_refresh.action, "refresh_mcp_catalogs")
+  assert_eq(revoke_refresh.target, outbox_target_mcp_catalogs)
+  assert_eq(revoke_refresh.detail_json, "{\"reason\":\"revoke_tool\"}")
+  let revoke_sync = open_after_revoke[1]
+  assert_eq(revoke_sync.created_at, 170L)
+  assert_eq(revoke_sync.fact_kind, "tool")
+  assert_eq(revoke_sync.fact_id, tool.id)
+  assert_eq(revoke_sync.action, "sync_tool_active")
+  assert_eq(revoke_sync.target, outbox_target_tool_active)
+  assert_eq(revoke_sync.detail_json, "{\"reason\":\"revoke_tool\"}")
+  // Open counts stay per action after the second mutation; the old pair remains done.
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_refresh_mcp_catalogs),
+      "refresh open after revoke",
+    ),
+    1L,
+  )
+  assert_eq(
+    repo_ok(
+      count_open_outbox_action(home, outbox_action_sync_tool_active),
+      "sync open after revoke",
+    ),
+    1L,
+  )
+  let all_after_revoke = repo_ok(
+    list_outbox(home, "all", 10),
+    "all after revoke",
+  )
+  assert_eq(all_after_revoke.length(), 4)
+  let counts_after_revoke = repo_ok(outbox_counts(home), "counts after revoke")
+  assert_eq(counts_after_revoke.pending, 2L)
+  assert_eq(counts_after_revoke.failed, 0L)
+  assert_eq(counts_after_revoke.done, 2L)
+  // A second revoke fails and enqueues nothing.
+  match @db.revoke_tool(home, tool.id, 180L) {
+    Ok(_) => fail("second revoke should be refused")
+    Err(error) =>
+      if !error.contains("not active") {
+        fail("expected a not-active revoke error, got: " + error)
+      }
+  }
+  assert_eq(
+    repo_ok(outbox_counts(home), "counts after second revoke").pending,
+    2L,
+  )
+  assert_eq(
+    repo_ok(list_outbox(home, "all", 10), "all after second revoke").length(),
+    4,
+  )
 }

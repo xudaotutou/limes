@@ -214,7 +214,10 @@ K8s toolhost lifecycle and skill delivery remain out of scope. See
 The toolhost is now **optional and lazy** on the local socket path: with no materialized tool
 under `<home>/tools/active/`, console startup starts no toolhost container and reports
 `stopped`; it starts on demand when a tool is activated (auto-activation or a person grant),
-on explicit `POST /api/toolhost/start`, or at startup only if active tools already exist. A
+on explicit `POST /api/toolhost/start`, or at startup only if active tools already exist
+(wave 6: startup syncs derived active dirs from DB active tools + candidates before this lazy
+rule, so a DB-active tool whose dir was missing can satisfy it; the sync itself starts/stops
+no container). A
 previously started owned toolhost keeps running until `stop`/`down`. A missing toolhost image
 remains a soft `failed` with a build hint. `GET /api/toolhost`, the `start`/`stop`/`restart`
 actions, labels, mounts, network and DB row are unchanged; `served` follows the running

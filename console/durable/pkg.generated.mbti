@@ -55,6 +55,8 @@ pub fn prune(String, UInt64, UInt64) -> PruneReport
 
 pub fn read_session_journal(String, String, max_events? : Int32) -> SessionJournalFacts
 
+pub async fn read_tool_candidate_artifact(String, String) -> Result[ToolProposalArtifact, String]
+
 pub async fn read_tool_proposal(String, String, String) -> Result[ToolProposalArtifact, String]
 
 pub fn read_usage_ledger(String) -> Result[String, String]
@@ -78,6 +80,8 @@ pub fn secret_read_sync(String, String) -> Result[String, String]
 pub async fn secret_write(String, String, String) -> Result[Unit, String]
 
 pub async fn store_tool_candidate(String, String, ToolProposalArtifact) -> Result[Unit, String]
+
+pub async fn sync_active_tools(String, Array[ToolActiveSpec]) -> Result[Unit, String]
 
 pub fn tool_active_dir(String, String) -> String
 
@@ -173,6 +177,12 @@ pub(all) struct SessionJournalFacts {
   warnings : Array[String]
 }
 pub fn SessionJournalFacts::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToolActiveSpec {
+  name : String
+  tool_id : String
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ToolManifest {

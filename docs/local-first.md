@@ -4,7 +4,7 @@ The Limes console is the MoonBit control plane and browser UI: it reads the sess
 launcher. It is **single-person** — one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
 `LIMES_PERSON_LABEL` (default `person`) labels the person on owner, audit and gateway-ledger fields. Since v0.21.0 ([ADR
 0035](adr/0035-person-console-registries-and-toolhost.md)) the console owns the person-managed **Providers**, **MCP servers**, **Skills** and
-**Toolhost** registries in `console.db` schema v7 (v7 adds the ADR 0037 Phase 4 outbox for derived MCP catalog projections), plus a console-owned secret store; it leases a provider or MCP credential only to a session
+**Toolhost** registries in `console.db` schema v7 (v7 adds the ADR 0037 Phase 4 outbox for two derived projections: MCP catalogs and tool active dirs), plus a console-owned secret store; it leases a provider or MCP credential only to a session
 gateway, and the value never enters the agent environment, argv, DB, audit or logs.
 
 Since 2026-12-20 the console server **always runs in a container** ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). "Local-first"
@@ -507,7 +507,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v7: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, the registry tables for providers/MCP servers/skills/secrets metadata/toolhost, and the v7 outbox for derived MCP catalog projections), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts written by `console/durable/tools.mbt`, plus the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (Windows/Kiri default `<WSL home>/.limes` on ext4; macOS console state is the `limes-console-state` volume, `~/.limes` is only bridge state) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v7: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, the registry tables for providers/MCP servers/skills/secrets metadata/toolhost, and the v7 outbox for derived MCP catalogs + tool active dirs), `sessions/` (the session record, incl. the host's durable journal/checkpoint), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts written by `console/durable/tools.mbt` — candidates authoritative, `active/` a derived outbox-backed projection; plus the managed toolhost's `state/` idempotency facts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -974,8 +974,8 @@ allowed only for upload content.
 | `POST /api/mcp-servers/{name}/discover` | Person-triggered discovery: bounded `initialize` → `tools/list` (JSON/SSE, pages) with the stored credential; saves tools → 200 `{server, discovered}`; 400 missing credential, 404 unknown, 409 concurrent URL/auth/credential change, 502 upstream/protocol, 500 credential-read/DB/save; failures keep the old tools; audits `mcp_server_update` (ok, including 404/DB-read false) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only plus `available`/`problem`; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target detail |
 | `GET,HEAD /api/audit` | Schema-v6 audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; events carry `detail` with the target name/id (`source:"discover"` for MCP discovery); never a secret value |
-| `GET,HEAD /api/outbox` | ADR 0037 Phase 4 derived-projection outbox facts (first slice, schema v7): newest-first `{summary:{pending,failed,done}, status, limit, rows:[{id,created_at,fact_kind,fact_id,action,target,attempts,status,last_error,detail}]}`; `status` default `open` (`open`/`pending`/`failed`/`done`/`all`), `limit` default 50/max 200 (400 invalid); `summary` covers every status; `detail` parsed tolerantly; reads only, no audit row, no model route |
-| `POST /api/outbox/reconcile` | Strictly person-triggered reconciler: bounded open-row batch (oldest first; `limit` default 20/max 100, 400 invalid), grouped by action (the handler key), materializes the derived MCP catalogs once per batch for `refresh_mcp_catalogs`, marks rows done/failed, unknown actions fail with the factual `no reconciler handler for outbox action "<action>"` and remain failed for later passes (no head-of-line guarantee for manually seeded rows); 200 facts `{processed, done, failed, summary, results:[…]}` even when rows failed — only outbox-table read/mark/summary errors are 500, while an effective-control/registry load failure, catalog write failure or unknown action is a failed fact with 200; idempotent for the produced action; no audit row, no fact/policy/enablement/grant/toolhost/session/launch change, no task/tool/LLM retry |
+| `GET,HEAD /api/outbox` | ADR 0037 Phase 4a/4b derived-projection outbox facts (schema v7, two actions: `refresh_mcp_catalogs` → `mcp/catalogs`, `sync_tool_active` → `tools/active`): newest-first `{summary:{pending,failed,done}, status, limit, rows:[{id,created_at,fact_kind,fact_id,action,target,attempts,status,last_error,detail}]}`; `status` default `open` (`open`/`pending`/`failed`/`done`/`all`), `limit` default 50/max 200 (400 invalid); `summary` covers every status; `detail` parsed tolerantly; reads only, no audit row, no model route |
+| `POST /api/outbox/reconcile` | Strictly person-triggered reconciler: bounded open-row batch (oldest first; `limit` default 20/max 100, 400 invalid), grouped by action (the handler key), runs each group's handler at most once per batch in first-appearance action order (rows within a group are id order) — `refresh_mcp_catalogs` materializes the derived MCP catalogs, `sync_tool_active` loads DB active tools and syncs the derived active dirs under the process-local `tool_active_lock` — marks only that group's ids done/failed, unknown actions fail with the factual `no reconciler handler for outbox action "<action>"` and remain failed for later passes (no head-of-line guarantee for manually seeded rows); 200 facts `{processed, done, failed, summary, results:[…]}` even when rows failed — only outbox-table read/mark/summary errors are 500, while an effective-control/registry load failure, active-tool load/sync failure, catalog write failure or unknown action is a failed fact with 200; idempotent for the produced actions; no audit row, no fact/policy/enablement/grant/toolhost/session/launch change, no toolhost start/stop, no task/tool/LLM retry |
 | `GET /api/skills`; `POST /api/skills/import`; `PUT /api/skills/{name}`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}` (preflight + rollback; re-import replaces/re-enables); `PUT {enabled}` moves bytes between `<name>` and `.disabled-<name>`, returns `{skill}`; delete removes row + bytes atomically (staged, restore on DB failure); audits `skill_import`/`skill_update`/`skill_delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | Managed local toolhost / external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
 
@@ -994,8 +994,9 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
                                       metadata, human_files metadata, projects, tools/tool_builds/
                                       capability_grants/control_events, providers/provider_sessions,
                                       mcp_servers/mcp_server_sessions, skills, secrets metadata,
-                                      toolhost, outbox (ADR 0037 Phase 4 first slice: refresh_mcp_catalogs
-                                      rows for derived MCP catalog projections; never pruned yet)
+                                      toolhost, outbox (ADR 0037 Phase 4a/4b: refresh_mcp_catalogs
+                                      for derived MCP catalogs, sync_tool_active for derived tool
+                                      active dirs; never pruned yet)
                                       (host-owned, 0600; never secret values)
   host-bridge.json                    local host bridge pid/state (P2; host-owned, 0600,
                                       {pid,url,origins,started_at}; never the token; no folder
@@ -1103,10 +1104,10 @@ SQLite database, `<home>/console.db`, not in JSON/JSONL files:
 | human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (dirs `0755`, files `0644`; readable at `/human/files/…` even for a different uid; read-only mount; not private/secret) |
 | project instructions (P1b) | files on the human channel: `<home>/human/<session>/project.md` (person-authored; read-only at `/human/project.md` when the human claim is shared; on the human claim on K8s when configured; not a DB blob) |
 | repository seed bytes (P1b) | files: `<home>/workspaces/<session>/` including `.git` (not a DB blob; the source row records only URL/ref/resolved commit) |
-| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the toolhost), written only by `console/durable/tools.mbt` at explicit validated proposal/activation/revoke boundaries; active dirs are **not outbox-backed** |
+| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` (authoritative bytes, written at proposal) and `<home>/tools/active/<name>/` (derived, outbox-backed `sync_tool_active` projection synced by `console/durable/tools.mbt` at activation/revoke/startup/reconcile boundaries from DB active tools + candidates; read-only for the toolhost; last-good preserved on per-tool failure; a stale revoked dir can persist if removal keeps failing) |
 | person registries (ADR 0035) | `console.db` → `providers` (+ `provider_sessions`), `mcp_servers` (+ `mcp_server_sessions`), `skills` (metadata + commit + manifest SHA-256), `secrets` (metadata + fingerprint only), singleton `toolhost`; secret values are files in the console secret store `<secrets_dir>/<sec_…>` (local `/config/secrets`); imported skill bytes are files under `<home>/skills/<name>/` (enabled) and hidden `<home>/skills/.disabled-<name>/` (disabled) |
 | MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived from DB `mcp_servers` + active DB tools + `limes_control`; written by `console/durable/mcp_catalog.mbt` behind core's `McpCatalogSink`; the gateway's lease/policy is authoritative); outbox-backed since wave 4 (an open `refresh_mcp_catalogs` row forces an actual idempotent write) |
-| derived-projection outbox rows (ADR 0037 Phase 4 first slice) | `console.db` → `outbox` (schema v7; `fact_kind`/`fact_id`, `action`/`target`, `attempts`, `status` pending/done/failed, bounded `last_error`, fixed `detail_json`; never a secret/credential/value/argv; rows are not deleted/pruned yet); read through `GET,HEAD /api/outbox`, consumed by `POST /api/outbox/reconcile` and the explicit MCP/tool/toolhost boundaries; **only** derived MCP catalog projections are outbox-backed so far |
+| derived-projection outbox rows (ADR 0037 Phase 4a/4b) | `console.db` → `outbox` (schema v7; `fact_kind`/`fact_id`, `action`/`target`, `attempts`, `status` pending/done/failed, bounded `last_error`, fixed `detail_json`; never a secret/credential/value/argv; rows are not deleted/pruned yet); read through `GET,HEAD /api/outbox`, consumed by `POST /api/outbox/reconcile` and the explicit MCP/tool/toolhost boundaries; **two** derived projections are outbox-backed: MCP catalogs (`refresh_mcp_catalogs`) and tool active dirs (`sync_tool_active`) |
 | provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` by default); owned solely by `console/durable/secrets.mbt` (read/health through core's `SecretReadPort`; write/delete only from the person-authenticated registry API); `console/launcher/secrets.mbt` is removed; DB/audit/catalogs hold only `credential_ref` ids |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
@@ -1125,9 +1126,9 @@ live name, unique `(name, version)`, one live grant per tool, scope/session chec
 `declared`; **v3** added nullable `sources.url/ref/commit`, rebuilt `file_sessions` for mode `repo`, and created `projects`; **v4** added `tools`,
 `tool_builds`, `capability_grants`, `control_events`; **v5** adds `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`,
 `secrets` and `toolhost`; **v6** (ADR 0036) adds `console_audit.detail` (`TEXT NOT NULL DEFAULT ''`; existing rows `''`, append-only triggers kept) and
-`GET,HEAD /api/audit` reads it; **v7** (ADR 0037 Phase 4 first slice) adds the `outbox` table and its `(status, id)` index (existing tables/rows/triggers
-untouched; outbox starts empty; never pruned yet). A v1–v6 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
-tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v7; an older console refuses a v7 DB (no downgrade).
+`GET,HEAD /api/audit` reads it; **v7** (ADR 0037 Phase 4a/4b) adds the `outbox` table and its `(status, id)` index (existing tables/rows/triggers
+untouched; outbox starts empty; never pruned yet; wave 6 adds two action values with no schema/migration change). A v1–v6 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
+tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v7; an older console refuses a v7 DB (no downgrade), while wave 6 adds no schema bump: an older wave-5 v7 console opens the same DB but treats `sync_tool_active` as an unknown action failed fact and does not maintain active dirs (no data loss).
 `request_id` is not unique (stop copies repeat it; replay uses the newest row). Per-table schema: [operations: Console state
 store](operations.md#console-state-store-sqlite-wal).
 
@@ -1156,8 +1157,8 @@ the managed toolhost's `tools/state/idempotency.json`).
   catalogs through the port) and `secrets.mbt` (read/health through the port; write/delete moved here in wave 5, below). At wave 3 the
   security gate allowed durable writes only for `retention.mbt` and `mcp_catalog.mbt`; wave 5 widens it to
   `console/durable/{retention,mcp_catalog,secrets,tools}.mbt` and scans both `@fs.` and `@afs.` writes.
-- **Phase 4 first vertical slice (2026-12-27, wave 4):** schema **v7** adds the `outbox` table and the explicit, person-triggered reconciler
-  for **derived MCP catalog projections only**. MCP server, allowlist, active-tool and toolhost mutations enqueue one `refresh_mcp_catalogs`
+- **Phase 4 first vertical slice (2026-12-27, wave 4; wave 6 below adds the second projection `sync_tool_active` and DB-first revoke):** schema **v7** adds the `outbox` table and the explicit, person-triggered reconciler
+  for **derived MCP catalog projections** (only catalogs at wave 4). MCP server, allowlist, active-tool and toolhost mutations enqueue one `refresh_mcp_catalogs`
   row in the same SQLite transaction as the fact (upserts, allowlist re-sets and toolhost saves enqueue conservatively even when stored
   values are unchanged; missing deletes or rolled-back transactions enqueue nothing; a failed server request can leave a pending row from an
   intermediate write, resolved at the next boundary); explicit boundaries materialize the catalogs when the effective control changes **or**
@@ -1176,7 +1177,7 @@ the managed toolhost's `tools/state/idempotency.json`).
   mount — locally the agent gets `<home>` read-only at `/state`, and `console.db` is `0600` there, so its readability follows the existing
   uid/permissions and mount boundary (ADR 0032); `last_error` is bounded factual text (≤1000 code units) that may name the failed catalog
   path, never a secret/credential/value/argv, and is visible only to the person-token API/console log. Details:
-  [mcp.md](mcp.md#derived-mcp-catalogs-outbox-and-reconciler-adr-0037-phase-4-first-slice),
+  [mcp.md](mcp.md#derived-projections-outbox-and-reconciler-adr-0037-phase-4a4b),
   [operations](operations.md#console-state-store-sqlite-wal), [verification](verification.md).
 - **Phase 2a — secret store + tool artifact store move to durable (2026-12-28, wave 5):** `console/durable/secrets.mbt` is
   now the sole producer of secret-value reads and writes (existing sync `secret_health`/`secret_read_sync` mapped onto core's
@@ -1197,14 +1198,56 @@ the managed toolhost's `tools/state/idempotency.json`).
   `SecretReadPort`/person-triggered discovery; never DB/audit/logs/argv/catalog/errors; no new route; the model can't call it), and
   tool candidates/active are host-owned derived files written only at explicit validated proposal/activation/revoke boundaries (the
   model cannot write the store; the toolhost reads `active/` read-only; no auto-capture/auto-grant/auto-activation change;
-  validation/digest/size/symlink checks are environment facts; capability policy/grants stay server/core; active dirs are **not
-  outbox-backed**).
-- **Still debt (Phase 4 remainder and beyond):** only MCP catalog projections are outbox-backed; other cross-store writes (file seeds/uploads/
-  workspaces/snapshot blobs, human files, Git seeds, skills staging/index, and the durable-owned tool artifact/candidate/active directories) still use
-  explicit-boundary materialization plus rollback-on-known-error without outbox rows, and pre-existing cross-store rollback gaps outside the
-  catalog projection (e.g. tool revoke removes the active directory before the DB revoke; toolhost start/stop acts before persisting the row)
-  remain and are not covered by the outbox. There is no outbox pruning/retention, no UI panel for outbox/reconciler (API, startup explicit boundary + warning
-  only), and no background/automatic reconciler (startup/explicit boundaries may materialize idempotent catalogs). **Phase 2 is not complete:**
+  validation/digest/size/symlink checks are environment facts; capability policy/grants stay server/core; at wave 5 active dirs were **not
+  outbox-backed** — wave 6 adds the `sync_tool_active` projection below).
+- **Phase 4b — tool active-directory outbox + DB-first revoke (2026-12-28, wave 6):** the second outbox-backed projection is the derived
+  `<home>/tools/active/` set (`sync_tool_active`, target `tools/active`; new constants `outbox_action_sync_tool_active`/`outbox_target_tool_active`
+  in `console/db` and `console/repo`; schema stays **v7**, no table/index/migration change). `activate_tool` and `revoke_tool` enqueue **two rows
+  each in one transaction** — `refresh_mcp_catalogs` first (lower id), then `sync_tool_active`, same `created_at`/reason; failure of either
+  insert rolls the tool/grant/revocation and both rows back; the other four mutations still enqueue one refresh row; a missing/failed/rolled-back
+  mutation enqueues nothing. `console/durable/tools.mbt` adds `read_tool_candidate_artifact` (validated read: id `tl_`+24 hex, lstat chain no
+  symlinks, manifest/entry regular and within caps, valid UTF-8, wasm SHA-256 must match the manifest; writes nothing; operator grant uses it
+  instead of a server `@fs` reader) and `sync_active_tools(home, specs)` (full idempotent sync: validate names and reject duplicate name/id up front — tool-id format is checked when its candidate is read;
+  remove every entry not in the desired set first, including revoked/stale/orphan files and hidden `.tmp-*`/`.old-*`, unlinking symlinks without
+  following; materialize desired tools from candidates via the existing atomic `0755`/`0644` replacement, **requiring the candidate manifest
+  `name` to equal the desired active name** (mismatch is a per-tool error with last-good preserved, others proceed); join per-tool failures as
+  `could not materialize active tool "name": ...`; preserve an existing last-good active dir for a failed tool; refuse symlinked/non-directory
+  roots; empty specs create no `tools/`/`active` dirs; no DB/toolhost/policy/candidate deletion). Server `mcp_registry.mbt` adds
+  `load_active_tool_specs`/`sync_tool_active_dirs`/`refresh_tool_active_dirs` and the package-level process-local `@async.Mutex`
+  `tool_active_lock`; `tool_control.mbt` reads candidates through durable for grant, pre-materializes before the DB activation
+  (candidate/materialize failure → 500, DB pending unchanged; **DB failure rolls back via a DB-derived active-dir refresh — pending orphan
+  removed, other active tools preserved, no blind remove-by-name — and returns 500**), runs the sync after committed
+  activation/auto-activation (warn/failed fact, never a post-commit 500), and revokes **DB-first**
+  (`repo.revoke_tool` commits, then the sync; DB failure leaves the active dir untouched and returns 500; committed revoke with sync failure
+  returns 200, keeps the revoked fact, still removes the tool from the catalog when its refresh succeeds, leaves a failed `sync_tool_active` row retried at startup or
+  reconcile; the old pre-DB `remove_active_tool` is gone). Grant, auto activation and revoke run in locked critical sections that acquire
+  `tool_active_lock` **before** the pending/live status check and hold it across candidate read/pre-materialize, DB commit and sync + marks
+  (a concurrent second grant sees the committed state — one 200, one 409; a stale snapshot cannot re-materialize a revoked tool or mark newer
+  rows done). `outbox.mbt` adds the `sync_tool_active` handler (load DB active tools → durable sync → mark only that group's ids, under
+  `tool_active_lock`; load/sync failure is a `200` failed fact; only outbox-table read/mark/summary errors are `500`; both actions at
+  most once per batch; unknown actions failed factually; no DB facts/grants/toolhost/audit/journal changes, no toolhost start/stop). Startup
+  runs `refresh_tool_active_dirs` (self-locking) **before** the existing lazy-start/refresh check (repairing DB-active dirs and removing orphans/hidden entries
+  first; sync itself never starts/stops a toolhost, but the existing lazy rule may then start the managed toolhost when active dirs remain
+  nonempty on the socket backend; external override/Noop unaffected; **a failed startup sync does not block the lazy rule**), then provider reload, catalog refresh and the startup warning; a fresh
+  home still records one done `toolhost` row and creates no `tools/`/`tools/active` dirs; warning text now ends `retries host-owned projection
+  writes (MCP catalogs, tool active dirs)`. **Compatibility:** an older wave-5 v7 console treats `sync_tool_active` as an unknown action failed
+  fact and does not maintain active dirs (no data loss; keep the pre-upgrade backup). **Freehand:** DB active rows decide the desired active
+  set; candidates are authority for artifact bytes; active dirs are derived/non-authoritative and now outbox-backed; last-good active dirs are
+  preserved on per-tool failure; missing/invalid candidates are failed facts (may name the candidate/active path; no secret/argv); revoke is
+  DB-first; the model still cannot write the store and gets no new route/prompt/tool/capability; no auto-enable/grant/capture; person-triggered
+  reconcile or next explicit boundary only; no background loop. **Residuals:** a persistently failing revoked active-dir removal can leave a
+  stale dir that a hot-reloading toolhost may still serve until a boundary/reconcile succeeds (catalog no longer advertises it; failed fact
+  visible; person can retry); last-good bytes can still be served while a candidate read fails; `lstat` non-not-found errors are treated as
+  `Unknown`/absent (EACCES/EIO edge; a sync could mark done with inaccessible remnants); a failed startup sync does not block the lazy rule;
+  candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
+  console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
+  change; tests **db 58, repo 3, durable 42, server 104; console 560, native 622, MoonBit 849**; shell 1931/Node 151 unchanged; production
+  files 94; layer gate 7 `ok`/94/8; security gate 6 ok/94.
+- **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
+  workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use
+  explicit-boundary materialization plus rollback-on-known-error without outbox rows; the pre-existing toolhost start/stop-before-row gap
+  remains, and a persistently failing revoke active-dir removal is a stale-dir residual risk (repaired when a boundary/reconcile succeeds; if it keeps failing, startup sync also fails and the lazy rule may still see the stale dir). There is no outbox pruning/retention, no UI panel for outbox/reconciler (API, startup explicit boundary + warning
+  only), and no background/automatic reconciler (startup/explicit boundaries may materialize idempotent catalogs and sync active dirs). **Phase 2 is not complete:**
   the remaining main file/blob store (`files.mbt` incl. `artifact_manifest.mbt`, `human_files.mbt`, `git.mbt`, `skills.mbt`) and toolhost
   lifecycle still live in `console/launcher`; tool manifest validation sits in durable rather than core (core policy/validation target
   debt). The Postgres seam (and the target repository/runtime/durable ports for the remaining file/store operations) remains
@@ -1248,9 +1291,11 @@ up together with the secret store and the rest of the state:
 - **Offline:** stop the console and copy `console.db` **together with** `console.db-wal` and `console.db-shm`; copying only `console.db` while it runs
   can lose committed transactions.
 - **Restore:** stopped, put the backup (and its `-wal`/`-shm` if copied) back at `<home>/console.db`; `.imported` files are not needed.
-- Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` + `tools/active/`; written only by
+- Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` — authoritative artifact bytes — and the derived
+  outbox-backed `tools/active/` projection; both are written only by
   `console/durable/tools.mbt` at explicit validated boundaries, and the toolhost serves the
-  materialized files) **and `<home>/tools/state/`** (the managed toolhost's idempotency facts; a restored `tools/` without it loses
+  materialized files; active dirs regenerate from DB active tools + candidates at the next boundary/startup/reconcile, so a backup
+  without `tools/active/` is recoverable) **and `<home>/tools/state/`** (the managed toolhost's idempotency facts; a restored `tools/` without it loses
   idempotency history), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`
   (the journal/checkpoint/transcript inside `sessions/<id>/` are the facts `GET /api/sessions/{id}/journal` reads; a restored session missing them
   reads as `available:false`/warnings, never invented).
@@ -1330,8 +1375,9 @@ limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.
 ```
 
 The console reads only `<home>/ephemeral/<session>/work/<manifest_path>` and copies candidates to `<home>/tools/candidates/<tl_id>/`
-(host-owned derived files written only by `console/durable/tools.mbt` at explicit validated boundaries; the model cannot write the store, and
-the active dirs are not outbox-backed). Limits: manifest
+(host-owned derived files written only by `console/durable/tools.mbt` at explicit validated boundaries; the model cannot write the store; candidates are
+authoritative artifact bytes and the active dirs are the derived outbox-backed `sync_tool_active` projection, synced at activation/revoke/startup/reconcile,
+with a stale-dir residual risk if a revoked removal keeps failing). Limits: manifest
 ≤ 256 KiB, Wasm 1 B–32 MiB, 200 live/64 pending tools, one live name and one row per `(name, version)`; invalid proposals are not stored and append
 `tool_propose_denied`. Pure-compute tools auto-activate (**session** scope; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises **shared**; the model cannot
 widen scope); pending proposals show a count badge on the sidebar **Proposals** button while the view is closed (the session-list poll refreshes it; the list itself is not refetched while the view is open), and opening, in-view **Refresh** and successful actions refresh toolhost state before loading so `served` is current (an open waits for an in-flight refresh). Capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
@@ -1449,8 +1495,16 @@ tool-first policy, and a call is one shell + CLI round trip (no typed `tools` im
 **Limits and safety.** The toolhost reads `<home>/tools/active` and its own `<home>/tools/state/idempotency.json`, writes only that state, never `console.db`, and
 holds no DB/compiler/provider/MCP key. The active directory is mounted read-only and the state directory read-write; the toolhost stays on the
 private console network and is never published publicly (it executes artifacts). Tool candidates/active are written only by
-`console/durable/tools.mbt` at explicit validated proposal/activation/revoke boundaries (manifest/digest/size/symlink validation, `0755`/`0644`
-modes, atomic replacement); the launcher no longer owns them, and the active dirs are **not outbox-backed**.
+`console/durable/tools.mbt` at explicit validated boundaries (candidate read/validation for grant, full sync at activation/revoke/startup/reconcile;
+manifest/digest/size/symlink validation, `0755`/`0644` modes, atomic replacement); the launcher no longer owns them. Active dirs are the second
+outbox-backed projection (`sync_tool_active`, target `tools/active`, schema still v7): DB active rows decide the desired set, candidates are
+authority and the candidate manifest `name` must equal the desired active name (mismatch is a per-tool error, last-good preserved), last-good
+dirs are preserved on per-tool failure, revoke is DB-first, and grant/auto/revoke/reconcile/startup active-dir work serializes on the
+process-local `tool_active_lock` (one console process per home; no cross-process lock) with DB-derived rollback on a failed activation (no
+blind remove-by-name). A persistently failing revoked-dir removal is a stale-dir residual risk until a boundary/reconcile succeeds; last-good
+bytes can still be served while a candidate read fails; `lstat` non-not-found errors are treated as `Unknown`/absent (EACCES/EIO edge); a
+failed startup sync does not block the lazy toolhost rule; candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked
+entries (pre-existing).
 `limes:code-moonbit` is the only builder image. Quotas, size limits and digest validation reject clearly and never truncate. The **Proposals** view
 is the UI for DB tools; the **MCP** view configures person MCP servers; no marketplace or OCI publication. Back up `<home>/tools/`, `console.db` and
 the secret store together; catalogs are derived. A separated sandbox cannot reach the gateway, so networked MCP there waits for the broker in

@@ -333,6 +333,16 @@ pub(all) struct ToolProposalArtifact {
 }
 
 ///|
+/// One desired active tool for `sync_active_tools`: the active directory name
+/// (`<home>/tools/active/<name>/`) and the candidate tool id whose validated artifact is
+/// materialized there.
+#derive(Eq, Debug)
+pub(all) struct ToolActiveSpec {
+  name : String
+  tool_id : String
+}
+
+///|
 fn tool_is_lower_hex_64(value : String) -> Bool {
   if value.length() != 64 {
     return false
@@ -986,6 +996,220 @@ pub async fn read_tool_proposal(
   Ok(artifact)
 }
 
+///|
+/// Read and validate the artifact stored in one candidate directory
+/// (`<home>/tools/candidates/<tool_id>/tool.manifest.json` plus the entry it names). The
+/// tool id must be `tl_<24 lowercase hex>`; the tools, candidates and candidate directories
+/// must be real directories (never a symlink), the manifest a regular non-symlink file within
+/// the manifest size cap, and the entry a regular non-symlink, non-empty Wasm file within the
+/// Wasm size cap whose SHA-256 matches `wasmSha256`. Nothing is written and no symlink is
+/// followed.
+pub async fn read_tool_candidate_artifact(
+  home : String,
+  tool_id : String,
+) -> Result[ToolProposalArtifact, String] {
+  if !is_valid_prefixed_id(tool_id, tool_id_prefix) {
+    return Err(
+      "invalid tool id " + debug_quote(tool_id) + ": expected tl_<24 hex>",
+    )
+  }
+  let tools_root = join_path(home, "tools")
+  let candidates_root = join_path(tools_root, "candidates")
+  match tool_kind(tools_root) {
+    @afs.Directory => ()
+    @afs.Unknown =>
+      return Err(
+        not_found_prefix +
+        "the tool candidates directory " +
+        debug_quote(candidates_root) +
+        " does not exist",
+      )
+    _ =>
+      return Err(
+        "invalid path: the tool directory " +
+        debug_quote(tools_root) +
+        " must be a real directory, not a symlink or file (symlinks are not followed)",
+      )
+  }
+  match tool_kind(candidates_root) {
+    @afs.Directory => ()
+    @afs.Unknown =>
+      return Err(
+        not_found_prefix +
+        "the tool candidates directory " +
+        debug_quote(candidates_root) +
+        " does not exist",
+      )
+    _ =>
+      return Err(
+        "invalid path: the tool candidates directory " +
+        debug_quote(candidates_root) +
+        " must be a real directory, not a symlink or file (symlinks are not followed)",
+      )
+  }
+  let dir = tool_candidate_dir(home, tool_id)
+  match tool_kind(dir) {
+    @afs.Directory => ()
+    @afs.Unknown =>
+      return Err(
+        not_found_prefix +
+        "tool candidate " +
+        debug_quote(tool_id) +
+        " does not exist at " +
+        debug_quote(dir),
+      )
+    _ =>
+      return Err(
+        "invalid path: tool candidate " +
+        debug_quote(tool_id) +
+        " must be a real directory, not a symlink or file (symlinks are not followed)",
+      )
+  }
+  let manifest_path = join_path(dir, tool_manifest_filename)
+  match tool_kind(manifest_path) {
+    @afs.Regular => ()
+    @afs.Unknown =>
+      return Err(
+        not_found_prefix +
+        "candidate tool manifest " +
+        debug_quote(manifest_path) +
+        " does not exist",
+      )
+    _ =>
+      return Err(
+        "invalid path: candidate tool manifest " +
+        debug_quote(manifest_path) +
+        " must be a regular file, not a symlink or directory",
+      )
+  }
+  let manifest_size = @afs.file_size(manifest_path) catch {
+    error =>
+      return Err("could not read the candidate manifest: " + error.to_string())
+  }
+  if manifest_size > max_tool_manifest_bytes.to_int64() {
+    return Err(
+      "candidate tool manifest is too large (" +
+      manifest_size.to_string() +
+      " bytes; at most " +
+      max_tool_manifest_bytes.to_string() +
+      " bytes)",
+    )
+  }
+  let manifest_bytes = @afs.read_binary(manifest_path) catch {
+    error =>
+      return Err("could not read the candidate manifest: " + error.to_string())
+  }
+  if manifest_bytes.length() > max_tool_manifest_bytes {
+    return Err(
+      "candidate tool manifest is too large (" +
+      manifest_bytes.length().to_string() +
+      " bytes; at most " +
+      max_tool_manifest_bytes.to_string() +
+      " bytes)",
+    )
+  }
+  let manifest_text = @utf8.decode(manifest_bytes) catch {
+    _ => return Err("candidate tool manifest is not valid UTF-8")
+  }
+  let manifest = match parse_tool_manifest(manifest_text) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let entry_path = join_path(dir, manifest.entry)
+  match tool_kind(entry_path) {
+    @afs.Regular => ()
+    @afs.Unknown =>
+      return Err(
+        not_found_prefix +
+        "the candidate tool wasm " +
+        debug_quote(manifest.entry) +
+        " named by the manifest does not exist next to it",
+      )
+    _ =>
+      return Err(
+        "invalid path: the candidate tool wasm " +
+        debug_quote(manifest.entry) +
+        " named by the manifest must be a regular file, not a symlink or directory",
+      )
+  }
+  let wasm_size = @afs.file_size(entry_path) catch {
+    error =>
+      return Err(
+        "could not read the candidate wasm " +
+        debug_quote(manifest.entry) +
+        ": " +
+        error.to_string(),
+      )
+  }
+  if wasm_size == 0L {
+    return Err(
+      "candidate tool wasm " +
+      debug_quote(manifest.entry) +
+      " is empty (at least 1 byte)",
+    )
+  }
+  if wasm_size > max_tool_wasm_bytes {
+    return Err(
+      "candidate tool wasm " +
+      debug_quote(manifest.entry) +
+      " is too large (" +
+      wasm_size.to_string() +
+      " bytes; at most " +
+      max_tool_wasm_bytes.to_string() +
+      " bytes)",
+    )
+  }
+  let wasm_bytes = @afs.read_binary(entry_path) catch {
+    error =>
+      return Err(
+        "could not read the candidate wasm " +
+        debug_quote(manifest.entry) +
+        ": " +
+        error.to_string(),
+      )
+  }
+  if wasm_bytes.length() == 0 {
+    return Err(
+      "candidate tool wasm " +
+      debug_quote(manifest.entry) +
+      " is empty (at least 1 byte)",
+    )
+  }
+  if wasm_bytes.length().to_int64() > max_tool_wasm_bytes {
+    return Err(
+      "candidate tool wasm " +
+      debug_quote(manifest.entry) +
+      " is too large (" +
+      wasm_bytes.length().to_string() +
+      " bytes; at most " +
+      max_tool_wasm_bytes.to_string() +
+      " bytes)",
+    )
+  }
+  let wasm_sha256 = sha256_hex(wasm_bytes)
+  if wasm_sha256 != manifest.wasm_sha256 {
+    return Err(
+      "candidate wasm sha256 does not match the manifest (expected " +
+      manifest.wasm_sha256 +
+      ", got " +
+      wasm_sha256 +
+      ")",
+    )
+  }
+  let manifest_sha256 = sha256_hex(manifest_bytes)
+  let requested_permissions_json = canonical_tool_json(manifest.permissions)
+  Ok(ToolProposalArtifact::{
+    manifest_bytes,
+    manifest_text,
+    manifest_sha256,
+    manifest,
+    wasm_bytes,
+    wasm_sha256,
+    requested_permissions_json,
+    permissions_empty: permissions_empty(manifest.permissions),
+  })
+}
+
 // --- store ------------------------------------------------------------------------------
 
 ///|
@@ -1283,4 +1507,149 @@ pub async fn remove_active_tool(
     )
   }
   remove_tool_path(tool_active_dir(home, name))
+}
+
+///|
+/// Prefix one per-tool sync error with the desired active tool name unless the underlying
+/// materialization error already starts with that exact sentence.
+fn tool_materialize_error(name : String, error : String) -> String {
+  let prefix = "could not materialize active tool " + debug_quote(name) + ": "
+  if error.has_prefix(prefix) {
+    error
+  } else {
+    prefix + error
+  }
+}
+
+///|
+/// Idempotently fully sync `<home>/tools/active/` to an explicit desired active set: the
+/// active directory is the host-owned projection of the DB's active tool rows, so the caller
+/// passes every desired `(name, tool_id)` pair at an explicit boundary/reconcile/startup.
+///
+/// The desired set is validated first (`valid_tool_name`, no duplicate names or ids) before
+/// any filesystem change. The tools and active roots are inspected without following
+/// symlinks; a symlinked or non-directory root is refused. Every existing active entry that
+/// is not a desired name (revoked tools, stale/orphan files and hidden `.tmp-*`/`.old-*`
+/// staging leftovers) is removed first, even if a desired tool fails later. Each desired tool
+/// is then materialized in order from its candidate directory atomically; the candidate
+/// manifest's `name` must equal the desired active tool name, and a mismatch is a per-tool
+/// error (nothing is materialized for that tool, and an existing active directory stays as
+/// last-good). A desired tool whose candidate cannot be read, validated or materialized keeps
+/// its existing active directory (the last-good copy) and the other desired tools still
+/// proceed; all errors are returned joined with `"; "`. Empty `specs` removes every entry of
+/// an existing active root (leaving the empty root) and creates no `tools/`/`active/`
+/// directory when they do not exist. No toolhost, database, candidate-file deletion or
+/// policy/grants action is taken.
+pub async fn sync_active_tools(
+  home : String,
+  specs : Array[ToolActiveSpec],
+) -> Result[Unit, String] {
+  let desired_names : Map[String, Bool] = Map([])
+  let desired_ids : Map[String, Bool] = Map([])
+  for spec in specs {
+    if !valid_tool_name(spec.name) {
+      return Err(
+        "invalid tool name " +
+        debug_quote(spec.name) +
+        ": it must match ^[a-z][a-z0-9_.-]{0,63}$",
+      )
+    }
+    if desired_names.get(spec.name) is Some(_) {
+      return Err(
+        "duplicate active tool name " +
+        debug_quote(spec.name) +
+        " in the desired active set",
+      )
+    }
+    desired_names[spec.name] = true
+    if desired_ids.get(spec.tool_id) is Some(_) {
+      return Err(
+        "duplicate active tool id " +
+        debug_quote(spec.tool_id) +
+        " in the desired active set",
+      )
+    }
+    desired_ids[spec.tool_id] = true
+  }
+  let tools_root = join_path(home, "tools")
+  let active_root = join_path(tools_root, "active")
+  let existing : Array[String] = []
+  match tool_kind(tools_root) {
+    @afs.Unknown => ()
+    @afs.Directory =>
+      match tool_kind(active_root) {
+        @afs.Unknown => ()
+        @afs.Directory => {
+          let names = @afs.readdir(active_root, sort=true) catch {
+            error =>
+              return Err(
+                "could not list the active tool directory " +
+                debug_quote(active_root) +
+                ": " +
+                error.to_string(),
+              )
+          }
+          for name in names {
+            existing.push(name)
+          }
+        }
+        _ =>
+          return Err(
+            conflict_prefix +
+            debug_quote(active_root) +
+            " is not a directory; the console will not write through a symlink",
+          )
+      }
+    _ =>
+      return Err(
+        conflict_prefix +
+        debug_quote(tools_root) +
+        " is not a directory; the console will not write through a symlink",
+      )
+  }
+  let errors : Array[String] = []
+  // Remove revoked, stale, orphan and hidden entries first. `remove_tool_path` removes by
+  // lstat kind, so a symlink entry is unlinked instead of followed.
+  for entry in existing {
+    if desired_names.get(entry) is None {
+      match remove_tool_path(join_path(active_root, entry)) {
+        Ok(_) => ()
+        Err(error) =>
+          errors.push(
+            "could not remove active entry " + debug_quote(entry) + ": " + error,
+          )
+      }
+    }
+  }
+  for spec in specs {
+    let artifact = match read_tool_candidate_artifact(home, spec.tool_id) {
+      Ok(value) => value
+      Err(error) => {
+        errors.push(tool_materialize_error(spec.name, error))
+        continue
+      }
+    }
+    // The active directory name is the tool name the toolhost serves; a candidate whose
+    // manifest names another tool must not be materialized under a DB name that would 404.
+    if artifact.manifest.name != spec.name {
+      errors.push(
+        tool_materialize_error(
+          spec.name,
+          "candidate manifest names tool " +
+          debug_quote(artifact.manifest.name) +
+          ", not the desired active tool name " +
+          debug_quote(spec.name),
+        ),
+      )
+      continue
+    }
+    match materialize_active_tool(home, spec.name, artifact) {
+      Ok(_) => ()
+      Err(error) => errors.push(tool_materialize_error(spec.name, error))
+    }
+  }
+  if errors.length() > 0 {
+    return Err(errors.join("; "))
+  }
+  Ok(())
 }

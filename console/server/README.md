@@ -16,15 +16,38 @@ and the durable secret read port (`install_durable_secret_read_port()`, mapping
 core, so the server does the mapping; `mcp_registry.mbt` loads provider/MCP/active-tool
 records over `console/repo` and maps them to core records, and `durable_facts.mbt` exposes the
 read-only `console/durable` facts as `GET /api/sessions/{id}/journal`. `outbox.mbt` exposes the
-ADR 0037 Phase 4 derived-projection outbox facts (`GET,HEAD /api/outbox`) and the strictly
-person-triggered reconciler (`POST /api/outbox/reconcile`); `mcp_registry.mbt` materializes the
+ADR 0037 Phase 4a/4b derived-projection outbox facts (`GET,HEAD /api/outbox`) and the strictly
+person-triggered reconciler (`POST /api/outbox/reconcile`, handling `refresh_mcp_catalogs` and
+`sync_tool_active`; load/sync failures are failed facts with 200, only outbox-table errors 500; no
+toolhost start/stop, no DB facts/audit/journal); `mcp_registry.mbt` materializes the
 derived catalogs at explicit boundaries when the effective control signature changed **or** an
 open `refresh_mcp_catalogs` outbox row exists (the signature advances only after a successful
 materialization; the global and per-session writes are both attempted and joined, so a partial
 failure may leave one new file and the rows stay failed, repaired at the next boundary), marks the
-open action rows done/failed through `console/repo` (DB mark failures warn only), and
-`initialize_registries` runs the startup explicit-boundary refresh (which can materialize the
-catalogs and resolve open refresh rows) before warning when pending+failed rows remain. There is no
+open action rows done/failed through `console/repo` (DB mark failures warn only), and (wave 6) adds
+`load_active_tool_specs`/`sync_tool_active_dirs`/`refresh_tool_active_dirs` and the package-level
+**process-local** `@async.Mutex` `tool_active_lock` for the derived
+`<home>/tools/active/` projection — full idempotent sync from DB active tools + candidates
+(requiring each candidate manifest `name` to equal the desired active name; mismatch is a per-tool
+error with last-good preserved), marked through `console/repo`, run at startup **before** the existing lazy toolhost start/refresh
+check (self-locking; a failed startup sync does not block the lazy rule), after committed
+activation/auto-activation and after DB-first revoke; `tool_control.mbt`
+reads candidates through durable (the server's direct candidate `@fs` reader is removed),
+acquires `tool_active_lock` **before** the pending/live status check and holds it across
+candidate/pre-materialize, DB commit and active-dir sync + marks for grant, auto activation and
+revoke (concurrent second grant → one 200, one 409; stale snapshot cannot re-materialize a revoked
+tool or mark newer rows done), pre-materializes before DB, rolls a failed DB activation back
+through a **DB-derived** active-dir refresh (pending orphan removed, other active tools preserved,
+no blind remove-by-name; 500), syncs post-commit (a sync failure warns and leaves a failed fact, never
+a post-commit 500; a later control-event/DB-read failure can still be 500) and
+revokes DB-first (DB failure leaves the dir untouched and returns 500; a committed revoke with
+sync failure returns 200, DB revoked, the catalog still removes the tool when its refresh
+succeeds, and the failed `sync_tool_active` row is retried at startup/reconcile; stale-dir
+residual risk if removal keeps failing — a hot-reloading toolhost may still serve it until a
+boundary/reconcile succeeds, and a persistently failing removal also makes startup sync fail).
+`outbox.mbt` runs the `sync_tool_active` group's load+sync+mark under the same lock. `initialize_registries` runs those startup explicit
+boundaries (active-dir sync before the existing lazy toolhost rule, then catalog refresh) before
+warning when pending+failed rows remain. There is no
 background loop or automatic reconciler, and it never calls `POST /api/outbox/reconcile`. Retention handlers use
 `@durable` (`candidates`/`prune`/`log_report`/`cutoff_for`/`EPHEMERAL_DIR`/`now_seconds`) and
 `enforce_spend_quota` composes `@durable.read_usage_ledger` with `@core.sum_spend_text`; the MCP registry,
@@ -151,13 +174,13 @@ table.
 | POST | `/api/sessions/{id}/human-files` | `{upload_id}` → attach to a running session (`201 {file}`); 400 bad body/upload/path or files off, 404 scope, 409 not running or name/count conflict, 413 over-limit, 501 K8s human channel unreachable; audits `human_file` (ok true/false after the attempt; not audited for malformed body/files-off/scope/K8s-claim refusals) |
 | POST | `/api/sessions/{id}/stop` | socket launcher: Engine API `kill?signal=SIGUSR1` to the agent container (200, 409 when it is not running or the record is missing); legacy local: `@session.Session::request_stop` (`host.pid`); 501 for k8s; audited as `ACTION_STOP` |
 | GET, HEAD | `/api/audit` | schema-v6 audit read API (ADR 0036): newest-first `{"events":[{seq,ts,user,action,session,ok,detail:{...}}],"next_before":N\|null}`; `limit` default 100/max 500 (400 invalid), exclusive `before=SEQ` cursor; detail is the recorded target JSON object (`{}` for legacy/session rows); never a secret value |
-| GET, HEAD | `/api/outbox` | ADR 0037 Phase 4 derived-projection outbox facts (first slice): newest-first `{"summary":{pending,failed,done},"status":"...","limit":N,"rows":[{id,created_at,fact_kind,fact_id,action,target,attempts,status,last_error,detail:{...}}]}`; `status` default `open`, allowed `open`/`pending`/`failed`/`done`/`all` (400 invalid); `limit` default 50/max 200 (400 invalid); `summary` always covers every status; `detail` is parsed tolerantly (empty/malformed → `{}`); reads only, records no audit row, no model route; exact path, `Allow: GET,HEAD` |
-| POST | `/api/outbox/reconcile` | strictly person-triggered reconciler (ADR 0037 Phase 4 first slice): lists open rows oldest-first, groups by action (the handler key; `target`/`fact_kind` are not part of it), materializes the derived MCP catalogs once per batch for `refresh_mcp_catalogs`, marks those rows done/failed (unknown actions fail with the factual `no reconciler handler for outbox action "<action>"` and remain failed for later passes; no head-of-line guarantee for manually seeded unknown rows); `limit` default 20/max 100 (400 invalid); returns 200 facts `{"processed":N,"done":N,"failed":N,"summary":{...},"results":[{id,action,fact_kind,fact_id,status,last_error}]}` even when rows failed; only **outbox-table** read/mark/summary errors are 500, while an effective-control/registry load failure, catalog write failure or unknown action is a failed fact with 200; idempotent for the produced action (a clean second pass returns `processed:0`); no request body required and any body ignored; changes no DB facts, records no audit row, adds no model route/prompt, retries no task/tool/LLM/session call; `Allow: POST` |
+| GET, HEAD | `/api/outbox` | ADR 0037 Phase 4a/4b derived-projection outbox facts (schema v7; two actions: `refresh_mcp_catalogs` → `mcp/catalogs`, `sync_tool_active` → `tools/active`): newest-first `{"summary":{pending,failed,done},"status":"...","limit":N,"rows":[{id,created_at,fact_kind,fact_id,action,target,attempts,status,last_error,detail:{...}}]}`; `status` default `open`, allowed `open`/`pending`/`failed`/`done`/`all` (400 invalid); `limit` default 50/max 200 (400 invalid); `summary` always covers every status; `detail` is parsed tolerantly (empty/malformed → `{}`); reads only, records no audit row, no model route; exact path, `Allow: GET,HEAD` |
+| POST | `/api/outbox/reconcile` | strictly person-triggered reconciler (ADR 0037 Phase 4a/4b): lists open rows oldest-first, groups by action (the handler key; `target`/`fact_kind` are not part of it), runs each group's handler at most once per batch in first-appearance action order (rows within a group are id order) — `refresh_mcp_catalogs` materializes the derived MCP catalogs, `sync_tool_active` loads DB active tools and syncs the derived active dirs under the shared process-local `tool_active_lock` — marks only that group's ids done/failed (unknown actions fail with the factual `no reconciler handler for outbox action "<action>"` and remain failed for later passes; no head-of-line guarantee for manually seeded unknown rows); `limit` default 20/max 100 (400 invalid); returns 200 facts `{"processed":N,"done":N,"failed":N,"summary":{...},"results":[{id,action,fact_kind,fact_id,status,last_error}]}` even when rows failed; only **outbox-table** read/mark/summary errors are 500, while an effective-control/registry load failure, active-tool load/sync failure, catalog write failure or unknown action is a failed fact with 200; idempotent for the produced actions (a clean second pass returns `processed:0`); no request body required and any body ignored; changes no DB facts, records no audit row, adds no model route/prompt, starts/stops no toolhost, retries no task/tool/LLM/session call; `Allow: POST` |
 | GET, HEAD | `/api/tool-proposals` | Phase 1 tool sedimentation: all DB tools newest first `{"tools":[view...]}` |
 | GET, HEAD | `/api/tool-proposals/{id}` | one DB tool `{"tool":view}`; unknown id 404 |
-| POST | `/api/tool-proposals/{id}/grant` | body `{scope?:"session"\|"shared"}` (empty/`{}` = session); pending only; 200 `{"tool":view}`; 400 bad body/scope, 404 unknown, 409 not pending, 500 store/materialize failure (rollback to pending, no active dir); appends `tool_granted`/`tool_activated` control events |
+| POST | `/api/tool-proposals/{id}/grant` | body `{scope?:"session"\|"shared"}` (empty/`{}` = session); pending only; 200 `{"tool":view}`; 400 bad body/scope, 404 unknown, 409 not pending, 500 candidate read/verify or materialize failure (before DB: rollback to pending, no active dir; candidate/file state only), 500 DB activation failure with **DB-derived active-dir rollback** (pending orphan removed, other active tools preserved, no blind remove-by-name); reads/validates the candidate through durable (`read_tool_candidate_artifact`), and pending check → candidate read → pre-materialize → DB activation → active-dir sync + marks run in one `grant_tool_locked` critical section under `tool_active_lock` (acquired before the pending check; a concurrent second grant gets 409 and the winner keeps a consistent active dir/rows), then after the committed activation syncs the derived active dirs (`refresh_tool_active_dirs`; sync failure warns and leaves a failed `sync_tool_active` fact, never a 500) before ensure-toolhost/events/catalog refresh; appends `tool_granted`/`tool_activated` control events |
 | POST | `/api/tool-proposals/{id}/reject` | optional `{reason?}`; pending only → 200 `{"tool":view}`; 404/409; appends `tool_rejected` |
-| POST | `/api/tool-proposals/{id}/revoke` | `{}`/empty; active only → 200 `{"tool":view}`; 404/409; removes the active dir and appends `tool_revoked` |
+| POST | `/api/tool-proposals/{id}/revoke` | `{}`/empty; active only; status check + DB-first `repo.revoke_tool` commit (tool/grant revoked + two outbox rows) + active-dir sync + marks run in one `revoke_tool_locked` critical section under `tool_active_lock` (acquired before the status check) → 200 `{"tool":view}`; a DB failure (e.g. not active) leaves the active dir untouched and returns 500 (404/409 as elsewhere); after commit `refresh_tool_active_dirs` syncs/removes the active dir (sync failure warns, keeps the DB revoked, still removes the tool from the catalog when its refresh succeeds, leaves a failed `sync_tool_active` row retried at startup/reconcile, and a sync failure never becomes a post-commit 500 — a later control-event/DB-read failure after commit can still be 500; a persistently failing removal can leave a stale dir a hot-reloading toolhost may still serve until a boundary/reconcile succeeds, and also makes startup sync fail); appends `tool_revoked` |
 | POST | `/mcp` | model-facing control MCP (ADR 0033), exact path, not `/api/*`: internal bearer `LIMES_MCP_INTERNAL_TOKEN` + `x-limes-session-id`; JSON-RPC `tools/call` `tool.propose`; success JSON-RPC result text JSON `{candidate,auto_activated,message}`; `-32600` invalid request shape, `-32601` unknown method (`initialize`/`tools/list` included), `-32602` unknown tool/missing or bad params/`manifest_path`, `-32000` validation/policy/quota/path/digest (with `tool_propose_denied`, no rows); proposals disabled → 200 JSON-RPC `-32000`; missing/wrong auth 401 `WWW-Authenticate: Bearer`; missing/invalid session header 400 JSON, nonexistent session 403 JSON; non-POST 405 `Allow: POST` |
 | GET, POST | `/api/providers` | person provider registry: list `{providers, default}`; create (201 `{provider}`, duplicate 409); inline `credential:{label?,value}` or `credential_ref` (both 400, unknown ref 400; an inline secret also audits `secret_set`); `is_default`/`enabled`/`make_default`; first enabled provider auto-defaults; audit rows carry `detail:{"name":...}`; an inline credential failure audits `secret_set` false and `provider_create` false; views include `credential_health` (`ok`/`missing`/`symlink`/`not-regular`/`invalid-id`/`no-dir`/`none`); audits `provider_create` |
 | PUT, DELETE | `/api/providers/{name}` | partial update (omitted fields, including `base_url`, keep; credential omitted keeps, null clears, value rotates and audits `secret_set`); disabling clears overrides naming the provider; delete 204 (default reassigned; overrides cascade); unknown 404; audits `provider_update`/`delete` |
@@ -184,8 +207,9 @@ DB tools are only through `/api/tool-proposals`, and all three proposal POSTs re
 actions; actors are `session:<sid>` for denied/proposed, `auto` for auto activation/rejection,
 and the person label (`LIMES_PERSON_LABEL`) for proposal actions; a grant appends
 `tool_granted` + `tool_activated`, reject records the optional reason in `tool_rejected`, and
-candidate artifacts are kept on pending/reject/revoke (only the active directory is removed on
-revoke). `served` is true only for an active tool when the managed local toolhost is running
+candidate artifacts are kept on pending/reject/revoke (revoke removes the active directory through
+the DB-first derived sync; a persistently failing removal can leave a stale dir until a boundary/reconcile
+succeeds). `served` is true only for an active tool when the managed local toolhost is running
 or an external `LIMES_TOOLHOST_URL` is set; otherwise active tools are `served:false`,
 absent from catalogs, and their lease is 403. A control lease with proposals off/self URL
 unset is 403 with the disabled/not-configured message. Proposal names are not reserved-checked;
@@ -257,13 +281,13 @@ rejected before the body).
   auth 401 before 405/404, 400 traversal/malformed ids, the same 404 as `/events`, 200 for
   verified and stale checkpoints / unknown operation / torn journal, the six-key JSON shape,
   raw event number spelling, launch-only `available:false`, no token/audit row/file writes,
-  trailing-slash and sibling 404, and no recommendation wording. `console/durable`'s **37**
+  trailing-slash and sibling 404, and no recommendation wording. `console/durable`'s **42**
   tests live beside it (13 journal model, retention 6, usage-ledger 3, MCP-catalog 3, secret
-  store 6 — 2 read/health + 4 write/delete moved in wave 5 — and tool artifact store 6 moved
-  in wave 5). The composition's installed audit/catalog/secret ports and the `@durable`
+  store 6 — 2 read/health + 4 write/delete moved in wave 5 — and tool artifact store 11: 6 moved
+  in wave 5 plus 5 wave-6 candidate-read/symlink/sync/last-good/manifest-name-mismatch tests). The composition's installed audit/catalog/secret ports and the `@durable`
   retention and spend-quota composition are exercised by the existing audit, catalog, registry,
   retention and quota tests; the server still writes no files.
-- `outbox_wbtest.mbt` (ADR 0037 Phase 4 first slice): exact route matching with `Allow:
+- `outbox_wbtest.mbt` (ADR 0037 Phase 4a/4b; 13 tests): exact route matching with `Allow:
   GET,HEAD` for `/api/outbox` and `Allow: POST` for `/api/outbox/reconcile`, auth 401 before
   404/405, `GET` default `open`/filters/limits/400s and the all-status summary, tolerant `detail`
   parsing, an enqueued row forcing an explicit-boundary catalog write (including repairing a
@@ -273,8 +297,19 @@ rejected before the body).
   audit) with no audit row; a **restart test** (`a startup explicit boundary resolves failed
   catalog rows once the blocker is gone`) runs a failed startup with a blocking `<home>/mcp`
   file, removes the blocker, starts a new process and asserts the startup explicit boundary
-  resolves the row (catalog exists, row done, `attempts` 1→2) without calling reconcile. Server
-  package total is **95** (was 88; +7 outbox tests, including the restart test).
+  resolves the row (catalog exists, row done, `attempts` 1→2) without calling reconcile. Wave 6
+  adds: activation and revoke explicit boundaries syncing active dirs and marking both rows done;
+  a forced active-dir sync failure after the DB commit leaving a failed fact that reconcile
+  repairs; a startup explicit boundary resolving a failed `sync_tool_active` row; startup sync
+  removing an orphan active entry with the baseline unchanged; startup sync recreating a missing
+  active dir for an active DB tool; and reconcile handling both projection actions in one bounded
+  batch in id order. `tool_control_wbtest.mbt` (9 tests; +3) pins operator grant reading and
+  verifying the candidate through durable; **concurrent double grant** serializing to one 200,
+  one 409 (`is not pending`), one event pair, one consistent active dir and no open/failed row
+  from the loser; and a **failed grant** rolling back through DB-derived sync, repairing another
+  active tool's removed dir, removing a stale/orphan entry and the pending tool's orphan without
+  blind name removal. Server package total is **104** (was 95; wave 6 +9:
+  outbox 7→13 and tool_control 6→9).
 - `api_wbtest.mbt`: sessions list/detail/events/messages/stop with a fixture home; one
   token seeing every session and launch-only record (owner fields exposed, ownerless CLI
   sessions included, malformed ids 400, missing ids 404); create/quota/delete/message/audit
@@ -327,34 +362,51 @@ group.
   `kill?signal=SIGUSR1` request is unit-tested with a fake exchange, and legacy local
   SIGUSR1 delivery is the session package's contract. The server tests cover the 200/409/501
   handler wiring and the audit rows.
-- **Outbox/reconciler first slice only.** The outbox and reconciler cover derived MCP catalog
-  projections: `refresh_mcp_catalogs` rows enqueued in the DB transaction for MCP server,
-  allowlist, active-tool and toolhost mutations (upserts/allowlist re-sets/toolhost saves enqueue
+- **Outbox/reconciler covers two projections (Phase 4a/4b), not the whole phase.** The outbox and
+  reconciler cover derived MCP catalogs (`refresh_mcp_catalogs`) and tool active dirs
+  (`sync_tool_active`): the four MCP/toolhost mutations enqueue one refresh row, while
+  `activate_tool`/`revoke_tool` enqueue two rows in one transaction (refresh first, then sync; a
+  failed insert rolls the fact and both rows back); upserts/allowlist re-sets/toolhost saves enqueue
   conservatively even when values are unchanged; missing deletes/rolled-back transactions enqueue
   nothing; a failed request can leave a pending row from an intermediate write, resolved at the
-  next boundary). Other cross-store writes (file seeds/uploads/workspaces/snapshot blobs, human
-  files, Git seeds, skills staging/index, tool artifact/candidate/active directories) still use
-  explicit-boundary materialization plus rollback-on-known-error without outbox rows; pre-existing
-  cross-store rollback gaps outside the catalog projection (e.g. tool revoke removes the active
-  directory before the DB revoke; toolhost start/stop acts before persisting the row) remain and
-  are not covered by the outbox. There is no outbox pruning/retention, no UI panel for
-  outbox/reconciler (API, startup explicit boundary + warning only), and no background loop or automatic reconciler:
-  the reconciler runs only on `POST /api/outbox/reconcile`; startup is an existing explicit
-  boundary that materializes the catalogs and may resolve open refresh rows, then reports
-  remaining unresolved rows as a warning. Unknown actions cannot currently be produced by this
+  next boundary. Other cross-store projections (file seeds/uploads/workspaces/snapshot blobs,
+  human files, Git seeds, skills bytes/enable state) still use
+  explicit-boundary materialization plus rollback-on-known-error without outbox rows. The old
+  "tool revoke removes the active directory before the DB revoke" gap is replaced by DB-first
+  revoke + visible pending repair: a persistently failing active-dir removal can leave a stale dir
+  a hot-reloading toolhost may still serve until a boundary/reconcile succeeds (catalog no longer
+  advertises it; failed fact visible); if the catalog refresh also fails the old catalog stays; the
+  pre-existing toolhost start/stop-before-row gap remains and is not covered by the outbox.
+  Concurrency: active-dir mutations/syncs serialize on the package-level process-local
+  `tool_active_lock` (grant/auto/revoke/reconcile/startup; lock acquired before the status check;
+  concurrent second grant → one 200, one 409; stale DB snapshot cannot re-materialize a revoked
+  tool or mark newer rows done; failed activation rolls back from the DB active set, not blind
+  remove-by-name); one console process per home, no cross-process lock. A candidate manifest
+  `name` must equal the desired active name (per-tool error, last-good preserved). Residuals:
+  last-good active bytes can still be served while a candidate read fails; `lstat` non-not-found
+  errors are treated as `Unknown`/absent (EACCES/EIO edge; a sync could mark done with inaccessible
+  remnants); a failed startup sync does not block the lazy rule; candidate read is lstat-then-read
+  (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing). There
+  is no outbox pruning/retention, no UI panel for
+  outbox/reconciler (API, startup explicit boundaries + warning only), and no background loop or automatic reconciler:
+  the reconciler runs only on `POST /api/outbox/reconcile`; startup explicit boundaries sync the
+  active dirs (before the existing lazy toolhost rule) and materialize the catalogs, and may
+  resolve open rows for both actions, then report remaining unresolved rows as a warning. Unknown
+  actions cannot currently be produced by this
   console (DB tests cover arbitrary rows; this package's tests cover the message); an unknown
   action is marked failed and remains failed for later passes, with no head-of-line guarantee for
   manually seeded rows. The handler key is the action only (`target`/`fact_kind` are not part of
   it). Outbox row transitions are facts and never change grants/enablement/policy/sessions/
   toolhost state or retry a task/tool/LLM/session call; `last_error` is bounded factual text
-  (≤1000 code units; may name the failed catalog path, visible only through the person token and
+  (≤1000 code units; may name the failed catalog/active/candidate path, visible only through the person token and
   the console log) and never holds a secret/credential/value/argv. No outbox row or `last_error`
   is exposed through a model route, prompt, tool, capability or catalog; the outbox API is
   person-token only and adds no new mount (locally the agent gets `<home>` read-only at `/state`;
   `console.db` is `0600` there, so readability follows the existing uid/permissions and mount
   boundary, ADR 0032). A partial global/session catalog write is possible (both are attempted and
   errors joined); catalogs are non-authoritative and the signature/rows stay failed until the next
-  explicit boundary or reconcile repairs them.
+  explicit boundary or reconcile repairs them; active-dir sync is per-tool fault-tolerant and
+  preserves the last-good dir.
 - **P1a/P1b/P1-tools scope.** Human files, the `outputs/artifacts.json` manifest, Projects, Git
   sources, patch export and push are not in the 43-case golden harness (they are covered by
   package/UI tests and the container smoke; `project_id` is omitted when absent so existing

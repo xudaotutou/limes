@@ -1,14 +1,22 @@
 ///|
-/// Derived-projection outbox API and reconciler tests (ADR 0037 Phase 4a): exact route and
-/// Allow rules, auth-before-404/405, GET validation and facts, POST validation, the explicit
-/// boundary marking rows done, a forced catalog write failure leaving a visible failed fact
-/// while the mutation still succeeds, explicit reconcile repair and idempotence, bounded
-/// batches in id order, and the guarantee that reconciling does not change MCP/tool/audit
-/// facts.
+/// Derived-projection outbox API and reconciler tests (ADR 0037 Phase 4a/4b): exact route
+/// and Allow rules, auth-before-404/405, GET validation and facts, POST validation, the
+/// explicit boundaries marking rows done, a forced catalog write failure leaving a visible
+/// failed fact while the mutation still succeeds, explicit reconcile repair and idempotence,
+/// bounded batches in id order, and the guarantee that reconciling does not change
+/// MCP/tool/audit facts. Phase 4b adds the second projection (`sync_tool_active` /
+/// `<home>/tools/active/`): activation (auto and person grant) and revoke mark both rows
+/// done and write/remove the active directory, a forced active-directory sync failure after
+/// the DB commit leaves a failed fact repaired by the person-triggered reconcile, startup
+/// sync resolves a failed sync row and repairs/orphan-removes active directories, and a
+/// mixed batch reconciles both projection actions.
 ///
 /// A fresh console home always records one `toolhost` outbox row at startup (`save_toolhost`
 /// during the initial toolhost state refresh), so the baseline summary is one `done` row;
-/// tests assert that baseline explicitly rather than hiding it.
+/// tests assert that baseline explicitly rather than hiding it. Tool activations and revokes
+/// enqueue two rows each (first `refresh_mcp_catalogs`/`mcp/catalogs`, then
+/// `sync_tool_active`/`tools/active`, same reason and timestamp), so every activation/revoke
+/// adds two done rows when both explicit boundaries succeed.
 
 ///|
 fn outbox_resp_object(resp : Resp) -> Map[String, @json.Json] {
@@ -64,6 +72,108 @@ fn outbox_toolhost_snapshot(toolhost : @db.ToolhostRow?) -> String {
       row.updated_at.to_string()
     None => "none"
   }
+}
+
+///|
+/// Config for tool-active outbox tests: token + internal MCP token + proposals enabled, with
+/// an external toolhost URL so managed-toolhost lifecycle is never involved (and active DB
+/// tools are included in the effective catalog when it is materialized).
+fn outbox_tools_config(home : String) -> @core.Config {
+  tw_configure(
+    config_token(home),
+    "http://console:18991",
+    "http://toolhost:19876",
+    false,
+    true,
+  )
+}
+
+///|
+/// Stable snapshot of every tool row's DB facts (status, scope, session, timestamps) so a
+/// reconcile test can prove it changed nothing.
+fn outbox_tool_rows_snapshot(home : String) -> String {
+  let tools = match @db.list_tools(home) {
+    Ok(value) => value
+    Err(error) => abort("list tools: " + error)
+  }
+  let parts : Array[String] = []
+  for tool in tools {
+    let session = match tool.session_id {
+      Some(value) => value
+      None => "none"
+    }
+    let activated = match tool.activated_at {
+      Some(value) => value.to_string()
+      None => "none"
+    }
+    let revoked = match tool.revoked_at {
+      Some(value) => value.to_string()
+      None => "none"
+    }
+    parts.push(
+      tool.id +
+      "|" +
+      tool.name +
+      "|" +
+      tool.status +
+      "|" +
+      tool.scope +
+      "|" +
+      session +
+      "|" +
+      activated +
+      "|" +
+      revoked,
+    )
+  }
+  parts.join(";")
+}
+
+///|
+/// Stable snapshot of the append-only control-event log.
+fn outbox_control_events_snapshot(home : String) -> String raise {
+  let events = tw_events(home)
+  let parts : Array[String] = []
+  for event in events {
+    let tool_id = match event.tool_id {
+      Some(value) => value
+      None => "none"
+    }
+    parts.push(
+      event.seq.to_string() +
+      "|" +
+      event.action +
+      "|" +
+      event.actor +
+      "|" +
+      tool_id +
+      "|" +
+      event.detail_json,
+    )
+  }
+  parts.join(";")
+}
+
+///|
+/// Assert one reconciled/complete outbox row has the exact projected action, target, fact,
+/// detail reason, attempts and empty error.
+fn outbox_assert_done_row(
+  row : Map[String, @json.Json],
+  action : String,
+  target : String,
+  fact_kind : String,
+  fact_id : String,
+  reason : String,
+  attempts : Int32,
+) -> Unit raise {
+  assert_eq(field_string(row, "action"), action)
+  assert_eq(field_string(row, "target"), target)
+  assert_eq(field_string(row, "fact_kind"), fact_kind)
+  assert_eq(field_string(row, "fact_id"), fact_id)
+  assert_eq(field_string(row, "status"), "done")
+  assert_eq(field_int(row, "attempts"), attempts)
+  assert_eq(field_string(row, "last_error"), "")
+  assert_eq(field_string(rj_object(row, "detail"), "reason"), reason)
 }
 
 ///|
@@ -193,6 +303,10 @@ async test "outbox API: auth-before-404/405, GET defaults and validation, POST l
     assert_eq(field_int(outbox_resp_summary(empty), "failed"), 0)
     assert_eq(field_int(outbox_resp_summary(empty), "done"), 1)
     assert_eq(outbox_resp_rows(empty).length(), 0)
+    // Fresh home baseline: no active tools, so startup's active-dir sync creates neither
+    // `<home>/tools` nor `<home>/tools/active`.
+    assert_true(!path_is_directory(home + "/tools"))
+    assert_true(!path_is_directory(home + "/tools/active"))
 
     // Every allowed status filter; the startup toolhost row is the one done fact.
     for status in ["open", "pending", "failed", "done", "all"] {
@@ -913,6 +1027,725 @@ async test "outbox: a startup explicit boundary resolves failed catalog rows onc
       None,
     )
     assert_eq(field_int(outbox_resp_object(reconciled), "processed"), 0)
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "outbox: activation and revoke explicit boundaries sync active dirs and mark both rows done" {
+  let home = new_home("limes-console-outbox-tool-active")
+  write_at(home + "/sessions/s-outbox/.keep", "")
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    // Baseline: one done toolhost row, no open rows.
+    let baseline = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(field_int(outbox_resp_summary(baseline), "done"), 1)
+    assert_eq(outbox_resp_rows(baseline).length(), 0)
+
+    // Auto activation: the DB transaction enqueues the catalog row then the active-dir row;
+    // the explicit boundary writes the active directory and marks both rows done.
+    let auto_path = tw_stage(
+      home,
+      "s-outbox",
+      "autotool",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let auto_resp = tw_propose(port, "s-outbox", auto_path)
+    assert_eq(auto_resp.status, 200, msg=auto_resp.body)
+    let auto_outcome = tw_content(auto_resp)
+    assert_eq(field_bool(auto_outcome, "auto_activated"), true)
+    let auto_id = field_string(tw_candidate(auto_outcome), "id")
+    assert_true(
+      path_is_regular(home + "/tools/active/autotool/tool.manifest.json"),
+      msg="auto activation materializes the active directory",
+    )
+    assert_true(path_is_regular(home + "/tools/active/autotool/tool.wasm"))
+    let after_auto = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(outbox_resp_rows(after_auto).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(after_auto), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(after_auto), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(after_auto), "done"), 3)
+    let auto_rows = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(auto_rows.length(), 3)
+    outbox_assert_done_row(
+      auto_rows[0],
+      "sync_tool_active",
+      "tools/active",
+      "tool",
+      auto_id,
+      "activate_tool",
+      1,
+    )
+    outbox_assert_done_row(
+      auto_rows[1],
+      "refresh_mcp_catalogs",
+      "mcp/catalogs",
+      "tool",
+      auto_id,
+      "activate_tool",
+      1,
+    )
+    assert_true(
+      field_int(auto_rows[0], "id") > field_int(auto_rows[1], "id"),
+      msg="the sync row is enqueued after the catalog row",
+    )
+    assert_eq(field_string(auto_rows[2], "fact_kind"), "toolhost")
+    let auto_catalog = read_text_or_empty(home + "/mcp/catalogs/s-outbox.json")
+    assert_true(auto_catalog.contains("limes_tool_autotool"), msg=auto_catalog)
+
+    // Person grant: the candidate is read through durable, the active directory is
+    // materialized before the DB activation, and the post-commit sync marks both rows done.
+    let grant_path = tw_stage(
+      home,
+      "s-outbox",
+      "grantedtool",
+      "1.0.0",
+      tw_elevated_permissions(),
+    )
+    let pending_resp = tw_propose(port, "s-outbox", grant_path)
+    assert_eq(pending_resp.status, 200, msg=pending_resp.body)
+    let pending_outcome = tw_content(pending_resp)
+    let pending_id = field_string(tw_candidate(pending_outcome), "id")
+    assert_eq(field_string(tw_candidate(pending_outcome), "status"), "pending")
+    assert_true(!path_is_directory(home + "/tools/active/grantedtool"))
+    let granted = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + pending_id + "/grant",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(granted.status, 200, msg=granted.body)
+    assert_eq(field_string(tw_view(granted), "status"), "active")
+    assert_true(
+      path_is_regular(home + "/tools/active/grantedtool/tool.manifest.json"),
+      msg="person grant materializes the active directory",
+    )
+    let after_grant = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(outbox_resp_rows(after_grant).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(after_grant), "done"), 5)
+    assert_eq(field_int(outbox_resp_summary(after_grant), "failed"), 0)
+    let grant_rows = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(grant_rows.length(), 5)
+    outbox_assert_done_row(
+      grant_rows[0],
+      "sync_tool_active",
+      "tools/active",
+      "tool",
+      pending_id,
+      "activate_tool",
+      1,
+    )
+    outbox_assert_done_row(
+      grant_rows[1],
+      "refresh_mcp_catalogs",
+      "mcp/catalogs",
+      "tool",
+      pending_id,
+      "activate_tool",
+      1,
+    )
+
+    // Revoke: DB-first commit enqueues both rows, the active-dir sync removes only the
+    // revoked tool's directory and marks both rows done; the other active tool stays.
+    let revoked = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + auto_id + "/revoke",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(revoked.status, 200, msg=revoked.body)
+    assert_eq(field_string(tw_view(revoked), "status"), "revoked")
+    assert_true(!path_is_directory(home + "/tools/active/autotool"))
+    assert_true(
+      !path_is_regular(home + "/tools/active/autotool/tool.manifest.json"),
+    )
+    assert_true(
+      path_is_regular(home + "/tools/active/grantedtool/tool.manifest.json"),
+      msg="revoking one tool leaves another active directory intact",
+    )
+    let after_revoke = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(outbox_resp_rows(after_revoke).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(after_revoke), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(after_revoke), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(after_revoke), "done"), 7)
+    let revoke_rows = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(revoke_rows.length(), 7)
+    outbox_assert_done_row(
+      revoke_rows[0],
+      "sync_tool_active",
+      "tools/active",
+      "tool",
+      auto_id,
+      "revoke_tool",
+      1,
+    )
+    outbox_assert_done_row(
+      revoke_rows[1],
+      "refresh_mcp_catalogs",
+      "mcp/catalogs",
+      "tool",
+      auto_id,
+      "revoke_tool",
+      1,
+    )
+    let revoked_catalog = read_text_or_empty(
+      home + "/mcp/catalogs/s-outbox.json",
+    )
+    assert_true(
+      !revoked_catalog.contains("limes_tool_autotool"),
+      msg=revoked_catalog,
+    )
+    assert_true(
+      revoked_catalog.contains("limes_tool_grantedtool"),
+      msg=revoked_catalog,
+    )
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "outbox: forced active-dir sync failure after the DB commit is a failed fact; reconcile repairs it" {
+  let home = new_home("limes-console-outbox-tool-active-repair")
+  write_at(home + "/sessions/s-repair/.keep", "")
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    let path = tw_stage(
+      home,
+      "s-repair",
+      "repairtool",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let resp = tw_propose(port, "s-repair", path)
+    assert_eq(resp.status, 200, msg=resp.body)
+    let tool_id = field_string(tw_candidate(tw_content(resp)), "id")
+    assert_true(
+      path_is_regular(home + "/tools/active/repairtool/tool.manifest.json"),
+    )
+    // Block the active-directory projection: replace `<home>/tools/active` with a regular
+    // file so the explicit-boundary sync cannot inspect or write the derived directory.
+    @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+    @fs.write_text(home + "/tools/active", "not a directory") catch {
+      error => abort("write active blocker: " + error.to_string())
+    }
+    // Revoke: the DB-first commit succeeds and the catalog refresh still removes the tool
+    // from the catalog, while the active-dir sync fails and records a failed fact. The
+    // request stays 200 after the committed DB fact.
+    let revoked = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + tool_id + "/revoke",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(revoked.status, 200, msg=revoked.body)
+    let revoked_view = tw_view(revoked)
+    assert_eq(field_string(revoked_view, "status"), "revoked")
+    let tool = match @db.get_tool(home, tool_id) {
+      Ok(Some(value)) => value
+      _ => fail("revoked tool row missing")
+    }
+    assert_eq(tool.status, "revoked")
+    assert_true(tool.revoked_at is Some(_), msg="DB revoke committed")
+    let catalog = read_text_or_empty(home + "/mcp/catalogs/s-repair.json")
+    assert_true(
+      !catalog.contains("limes_tool_repairtool"),
+      msg="catalog refresh still succeeded: " + catalog,
+    )
+    // Outbox: the catalog revoke row is done; the sync revoke row failed with the factual
+    // error (never the warning log prefix).
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(all.length(), 5)
+    let failed = all[0]
+    assert_eq(field_string(failed, "action"), "sync_tool_active")
+    assert_eq(field_string(failed, "target"), "tools/active")
+    assert_eq(field_string(failed, "fact_kind"), "tool")
+    assert_eq(field_string(failed, "fact_id"), tool_id)
+    assert_eq(field_string(failed, "status"), "failed")
+    assert_eq(field_int(failed, "attempts"), 1)
+    let last_error = field_string(failed, "last_error")
+    assert_true(
+      last_error.contains("could not sync the tool active directory"),
+      msg=last_error,
+    )
+    assert_true(last_error.contains("not a directory"), msg=last_error)
+    assert_true(
+      !last_error.has_prefix("limes-console: warning:"),
+      msg="last_error must be the factual error, not a log line: " + last_error,
+    )
+    assert_eq(
+      field_string(rj_object(failed, "detail"), "reason"),
+      "revoke_tool",
+    )
+    outbox_assert_done_row(
+      all[1],
+      "refresh_mcp_catalogs",
+      "mcp/catalogs",
+      "tool",
+      tool_id,
+      "revoke_tool",
+      1,
+    )
+    let open = request_ok(port, "GET", "/api/outbox", token, None, None)
+    let open_rows = outbox_resp_rows(open)
+    assert_eq(open_rows.length(), 1)
+    assert_eq(field_string(open_rows[0], "action"), "sync_tool_active")
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 1)
+    assert_eq(field_int(outbox_resp_summary(open), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 4)
+    // Capture the facts the reconcile must not change.
+    let tool_facts_before = outbox_tool_rows_snapshot(home)
+    let events_before = outbox_control_events_snapshot(home)
+    let audit_before = registry_audit(home).length()
+    let toolhost_before = outbox_toolhost_snapshot(
+      match @db.get_toolhost(home) {
+        Ok(value) => value
+        Err(error) => abort("get toolhost: " + error)
+      },
+    )
+    // Remove the blocker, restore a valid (empty) active root, then let the
+    // person-triggered reconcile sync and mark the failed row done.
+    @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+    @fs.mkdir(home + "/tools/active", recursive=true, allow_existing=true)
+    let reconciled = request_ok(
+      port,
+      "POST",
+      "/api/outbox/reconcile",
+      token,
+      None,
+      None,
+    )
+    assert_eq(reconciled.status, 200, msg=reconciled.body)
+    let reconciled_obj = outbox_resp_object(reconciled)
+    assert_eq(field_int(reconciled_obj, "processed"), 1)
+    assert_eq(field_int(reconciled_obj, "done"), 1)
+    assert_eq(field_int(reconciled_obj, "failed"), 0)
+    let results = outbox_resp_results(reconciled)
+    assert_eq(results.length(), 1)
+    assert_eq(field_string(results[0], "action"), "sync_tool_active")
+    assert_eq(field_string(results[0], "fact_kind"), "tool")
+    assert_eq(field_string(results[0], "fact_id"), tool_id)
+    assert_eq(field_string(results[0], "status"), "done")
+    assert_eq(field_string(results[0], "last_error"), "")
+    assert_eq(field_int(outbox_resp_summary(reconciled), "done"), 5)
+    assert_eq(field_int(outbox_resp_summary(reconciled), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(reconciled), "pending"), 0)
+    // The active directory is now a valid empty directory; the revoked tool stays absent.
+    assert_true(path_is_directory(home + "/tools/active"))
+    assert_true(!path_is_directory(home + "/tools/active/repairtool"))
+    let entries = @fs.readdir(home + "/tools/active", sort=true) catch {
+      error => abort("readdir active: " + error.to_string())
+    }
+    assert_eq(entries.length(), 0)
+    // The failed row is now done, attempts incremented and the error cleared.
+    let after_all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(after_all.length(), 5)
+    outbox_assert_done_row(
+      after_all[0],
+      "sync_tool_active",
+      "tools/active",
+      "tool",
+      tool_id,
+      "revoke_tool",
+      2,
+    )
+    // Reconcile changed no DB facts, control events, audit row or toolhost state.
+    assert_eq(
+      outbox_tool_rows_snapshot(home),
+      tool_facts_before,
+      msg="reconcile must not change tool facts",
+    )
+    assert_eq(
+      outbox_control_events_snapshot(home),
+      events_before,
+      msg="reconcile must record no control event",
+    )
+    assert_eq(
+      registry_audit(home).length(),
+      audit_before,
+      msg="reconcile records no audit row",
+    )
+    let toolhost_after = outbox_toolhost_snapshot(
+      match @db.get_toolhost(home) {
+        Ok(value) => value
+        Err(error) => abort("get toolhost: " + error)
+      },
+    )
+    assert_eq(
+      toolhost_after,
+      toolhost_before,
+      msg="reconcile must not start or stop the toolhost",
+    )
+    // A second reconcile has nothing left to do.
+    let again = request_ok(
+      port,
+      "POST",
+      "/api/outbox/reconcile",
+      token,
+      None,
+      None,
+    )
+    assert_eq(field_int(outbox_resp_object(again), "processed"), 0)
+    assert_eq(field_int(outbox_resp_object(again), "done"), 0)
+    assert_eq(field_int(outbox_resp_object(again), "failed"), 0)
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "outbox: a startup explicit boundary resolves a failed active-dir sync row once the blocker is gone" {
+  let home = new_home("limes-console-outbox-tool-active-restart")
+  write_at(home + "/sessions/s-restart/.keep", "")
+  // First process: activate a tool, block `<home>/tools/active`, then revoke so the DB fact
+  // commits while the active-dir sync row is left failed.
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    let path = tw_stage(
+      home,
+      "s-restart",
+      "restarttool",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let resp = tw_propose(port, "s-restart", path)
+    assert_eq(resp.status, 200, msg=resp.body)
+    let tool_id = field_string(tw_candidate(tw_content(resp)), "id")
+    assert_true(
+      path_is_regular(home + "/tools/active/restarttool/tool.manifest.json"),
+    )
+    @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+    @fs.write_text(home + "/tools/active", "not a directory") catch {
+      error => abort("write active blocker: " + error.to_string())
+    }
+    let revoked = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + tool_id + "/revoke",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(revoked.status, 200, msg=revoked.body)
+    let open = request_ok(port, "GET", "/api/outbox", token, None, None)
+    let open_rows = outbox_resp_rows(open)
+    assert_eq(open_rows.length(), 1)
+    assert_eq(field_string(open_rows[0], "action"), "sync_tool_active")
+    assert_eq(field_string(open_rows[0], "fact_id"), tool_id)
+    assert_eq(field_string(open_rows[0], "status"), "failed")
+    assert_eq(field_int(open_rows[0], "attempts"), 1)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 1)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 4)
+  })
+  // Remove the blocker, create a valid active root, and restart the console on the same
+  // home. Startup is an explicit boundary (not a background retry loop and not the reconcile
+  // API): it syncs the active directories and resolves the open failed sync row.
+  @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+  @fs.mkdir(home + "/tools/active", recursive=true, allow_existing=true)
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    let tools = match @db.list_tools(home) {
+      Ok(value) => value
+      Err(error) => abort("list tools: " + error)
+    }
+    assert_eq(tools.length(), 1)
+    let tool_id = tools[0].id
+    assert_eq(tools[0].status, "revoked")
+    let open = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(outbox_resp_rows(open).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 5)
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(all.length(), 5)
+    // The failed revoke sync row is done, attempts incremented and error cleared.
+    outbox_assert_done_row(
+      all[0],
+      "sync_tool_active",
+      "tools/active",
+      "tool",
+      tool_id,
+      "revoke_tool",
+      2,
+    )
+    // The active directory is valid and empty; the revoked tool stays gone and its catalog
+    // entry was already removed.
+    assert_true(path_is_directory(home + "/tools/active"))
+    assert_true(!path_is_directory(home + "/tools/active/restarttool"))
+    let entries = @fs.readdir(home + "/tools/active", sort=true) catch {
+      error => abort("readdir active: " + error.to_string())
+    }
+    assert_eq(entries.length(), 0)
+    let catalog = read_text_or_empty(home + "/mcp/catalogs/s-restart.json")
+    assert_true(!catalog.contains("limes_tool_restarttool"), msg=catalog)
+    // The person-triggered reconciler remains a no-op on the clean open set.
+    let reconciled = request_ok(
+      port,
+      "POST",
+      "/api/outbox/reconcile",
+      token,
+      None,
+      None,
+    )
+    assert_eq(field_int(outbox_resp_object(reconciled), "processed"), 0)
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "outbox: startup sync removes orphan active entries and leaves the baseline outbox unchanged" {
+  let home = new_home("limes-console-outbox-tool-active-orphan")
+  // Orphan/stale entries in the derived active directory with no active DB tool rows.
+  write_at(home + "/tools/active/orphan/tool.manifest.json", "{}")
+  write_at(home + "/tools/active/.tmp-leftover/tool.manifest.json", "{}")
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    // Startup's explicit-boundary sync removed every entry not backed by an active DB tool.
+    assert_true(path_is_directory(home + "/tools/active"))
+    assert_true(!path_is_directory(home + "/tools/active/orphan"))
+    assert_true(!path_is_directory(home + "/tools/active/.tmp-leftover"))
+    assert_true(
+      !path_is_regular(home + "/tools/active/orphan/tool.manifest.json"),
+    )
+    let entries = @fs.readdir(home + "/tools/active", sort=true) catch {
+      error => abort("readdir active: " + error.to_string())
+    }
+    assert_eq(entries.length(), 0)
+    // No active tools: no managed toolhost starts; the stored state is the external
+    // override row (never a managed running row) and the outbox baseline is unchanged.
+    let toolhost = match @db.get_toolhost(home) {
+      Ok(value) => value
+      Err(error) => abort("get toolhost: " + error)
+    }
+    match toolhost {
+      Some(row) => {
+        assert_eq(row.mode, "external")
+        assert_eq(row.status, "external")
+      }
+      None => fail("startup must record the toolhost state")
+    }
+    let open = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(outbox_resp_rows(open).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 1)
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(all.length(), 1)
+    assert_eq(field_string(all[0], "fact_kind"), "toolhost")
+    assert_eq(field_string(all[0], "status"), "done")
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "outbox: startup sync recreates a missing active dir for an active DB tool" {
+  let home = new_home("limes-console-outbox-tool-active-recreate")
+  write_at(home + "/sessions/s-recreate/.keep", "")
+  // First process: auto-activate a tool so DB, candidate and active dir all exist.
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let path = tw_stage(
+      home,
+      "s-recreate",
+      "recreatetool",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let resp = tw_propose(port, "s-recreate", path)
+    assert_eq(resp.status, 200, msg=resp.body)
+    assert_true(
+      path_is_regular(home + "/tools/active/recreatetool/tool.manifest.json"),
+    )
+    // Delete the derived active directory while the DB tool stays active.
+    @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+    assert_true(!path_is_directory(home + "/tools/active"))
+    let before_open = request_ok(
+      port,
+      "GET",
+      "/api/outbox",
+      Some(TOKEN),
+      None,
+      None,
+    )
+    assert_eq(outbox_resp_rows(before_open).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(before_open), "done"), 3)
+  })
+  // Restart: startup's explicit-boundary sync rebuilds the derived active directory from
+  // the DB active tool + candidate before the lazy-start/refresh block runs.
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    let tools = match @db.list_tools(home) {
+      Ok(value) => value
+      Err(error) => abort("list tools: " + error)
+    }
+    assert_eq(tools.length(), 1)
+    let tool_id = tools[0].id
+    assert_eq(tools[0].status, "active")
+    assert_true(path_is_directory(home + "/tools/active/recreatetool"))
+    assert_true(
+      path_is_regular(home + "/tools/active/recreatetool/tool.manifest.json"),
+    )
+    assert_true(path_is_regular(home + "/tools/active/recreatetool/tool.wasm"))
+    assert_eq(
+      read_text_or_empty(home + "/tools/active/recreatetool/tool.manifest.json"),
+      read_text_or_empty(
+        home + "/tools/candidates/" + tool_id + "/tool.manifest.json",
+      ),
+      msg="the recreated active manifest matches the candidate artifact",
+    )
+    assert_eq(
+      read_text_or_empty(home + "/tools/active/recreatetool/tool.wasm"),
+      "wasm-bytes-recreatetool-1.0.0",
+    )
+    // Startup sync creates no new outbox rows and leaves the activation rows done.
+    let open = request_ok(port, "GET", "/api/outbox", token, None, None)
+    assert_eq(outbox_resp_rows(open).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 3)
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(all.length(), 3)
+    for row in all {
+      assert_eq(field_string(row, "status"), "done")
+    }
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "outbox: reconcile handles both projection actions in one bounded batch in id order" {
+  let home = new_home("limes-console-outbox-two-projections")
+  write_at(home + "/sessions/s-two/.keep", "")
+  with_configured_app(outbox_tools_config(home), @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    let path = tw_stage(
+      home,
+      "s-two",
+      "twotool",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let resp = tw_propose(port, "s-two", path)
+    assert_eq(resp.status, 200, msg=resp.body)
+    let tool_id = field_string(tw_candidate(tw_content(resp)), "id")
+    // Block both projections: `<home>/tools/active` and `<home>/mcp` become regular files.
+    // A revoke commits in the DB, and both of its outbox rows fail independently.
+    @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+    @fs.write_text(home + "/tools/active", "not a directory") catch {
+      error => abort("write active blocker: " + error.to_string())
+    }
+    @fs.remove(home + "/mcp", recursive=true, allow_missing=true)
+    @fs.write_text(home + "/mcp", "not a directory") catch {
+      error => abort("write catalog blocker: " + error.to_string())
+    }
+    let revoked = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + tool_id + "/revoke",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(revoked.status, 200, msg=revoked.body)
+    let open = request_ok(port, "GET", "/api/outbox", token, None, None)
+    let open_rows = outbox_resp_rows(open)
+    assert_eq(open_rows.length(), 2)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 2)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 3)
+    // Newest first: the sync row (higher id) then the catalog row (lower id).
+    assert_eq(field_string(open_rows[0], "action"), "sync_tool_active")
+    assert_eq(field_string(open_rows[0], "status"), "failed")
+    assert_eq(field_int(open_rows[0], "attempts"), 1)
+    assert_eq(field_string(open_rows[1], "action"), "refresh_mcp_catalogs")
+    assert_eq(field_string(open_rows[1], "status"), "failed")
+    assert_eq(field_int(open_rows[1], "attempts"), 1)
+    assert_true(field_int(open_rows[1], "id") < field_int(open_rows[0], "id"))
+    // Remove both blockers and restore a valid active root; reconcile one batch containing
+    // both actions. Rows are processed in id order (catalog row first, then sync row) and
+    // each handler runs once for its whole group.
+    @fs.remove(home + "/tools/active", recursive=true, allow_missing=true)
+    @fs.mkdir(home + "/tools/active", recursive=true, allow_existing=true)
+    @fs.remove(home + "/mcp", recursive=true, allow_missing=true)
+    let reconciled = request_ok(
+      port,
+      "POST",
+      "/api/outbox/reconcile",
+      token,
+      None,
+      None,
+    )
+    assert_eq(reconciled.status, 200, msg=reconciled.body)
+    let obj = outbox_resp_object(reconciled)
+    assert_eq(field_int(obj, "processed"), 2)
+    assert_eq(field_int(obj, "done"), 2)
+    assert_eq(field_int(obj, "failed"), 0)
+    let results = outbox_resp_results(reconciled)
+    assert_eq(results.length(), 2)
+    assert_true(field_int(results[0], "id") < field_int(results[1], "id"))
+    assert_eq(field_string(results[0], "action"), "refresh_mcp_catalogs")
+    assert_eq(field_string(results[0], "status"), "done")
+    assert_eq(field_string(results[1], "action"), "sync_tool_active")
+    assert_eq(field_string(results[1], "status"), "done")
+    assert_eq(field_int(outbox_resp_summary(reconciled), "done"), 5)
+    assert_eq(field_int(outbox_resp_summary(reconciled), "failed"), 0)
+    // Both projections were repaired: the catalog exists without the revoked tool, the
+    // active root is valid and empty, and both rows are done with attempts incremented.
+    assert_true(path_is_regular(home + "/mcp/catalogs/s-two.json"))
+    let catalog = read_text_or_empty(home + "/mcp/catalogs/s-two.json")
+    assert_true(!catalog.contains("limes_tool_twotool"), msg=catalog)
+    assert_true(path_is_directory(home + "/tools/active"))
+    let entries = @fs.readdir(home + "/tools/active", sort=true) catch {
+      error => abort("readdir active: " + error.to_string())
+    }
+    assert_eq(entries.length(), 0)
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", token, None, None),
+    )
+    assert_eq(all.length(), 5)
+    outbox_assert_done_row(
+      all[0],
+      "sync_tool_active",
+      "tools/active",
+      "tool",
+      tool_id,
+      "revoke_tool",
+      2,
+    )
+    outbox_assert_done_row(
+      all[1],
+      "refresh_mcp_catalogs",
+      "mcp/catalogs",
+      "tool",
+      tool_id,
+      "revoke_tool",
+      2,
+    )
+    // The DB fact remains revoked; reconcile changed no tool state.
+    let tool = match @db.get_tool(home, tool_id) {
+      Ok(Some(value)) => value
+      _ => fail("revoked tool row missing")
+    }
+    assert_eq(tool.status, "revoked")
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }

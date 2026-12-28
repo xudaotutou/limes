@@ -307,7 +307,10 @@ force push or model push.
 > for its own use and imports durable test-only. `secrets_dir` still comes from
 > `LIMES_CONSOLE_SECRETS_DIR` (local container `/config/secrets`); the local `start`/`up` entry
 > mounts `<config>/secrets` rw at `/config/secrets`, the agent never mounts it, and `down`
-> removes nothing from the store.
+> removes nothing from the store. Wave 6 adds the derived tool active-dir projection
+> (`sync_tool_active`) in `console/durable/tools.mbt` + `console/server`, with DB-first revoke;
+> no launcher API changes — the managed toolhost still reads `<home>/tools/active` read-only and
+> the console starts/stops its container.
 
 ```moonbit
 pub async fn import_skill_repo(home, url, ref?, name?, limits?) -> Result[Array[SkillImportResult], String]
@@ -713,24 +716,34 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   package (`files` incl. `artifact_manifest`, `human_files`, `git`, `skills`, plus `toolhost` lifecycle)
   — moving it to `console/durable` is the remaining Phase 2 work; wave 5 moved the console secret store
   (`secrets.mbt`, read/write/delete/health) and the tool artifact store (`tools.mbt`, manifest validation
-  + candidates/active) to `console/durable`, and the package imports durable test-only
+  + candidates/active) to `console/durable`, wave 6 moves the active-dir projection there too
+  (`sync_active_tools`/`read_tool_candidate_artifact`, `sync_tool_active` outbox rows; DB-first revoke in
+  server), and the package imports durable test-only
   (`tools_active_nonempty`). The journal/checkpoint/transcript read model and the Phase 3 file adapters
-  (retention sweep, usage-ledger read, MCP catalog writes) are in `console/durable`. `console/launcher`
+  (retention sweep, usage-ledger read, MCP catalog writes, active-dir sync) are in `console/durable`. `console/launcher`
   production code has **0** direct `@db` references (it calls `console/repo`); production `console/core`
   is filesystem-free and the layer gate prints 7 `ok` lines / **94** production files (core/durable off
-  `@db`; server/launcher 0/0). Tool manifest validation now lives with the durable store rather than core
+  `@db`; server/launcher 0/0; wave 6 adds no file). Tool manifest validation now lives with the durable store rather than core
   (target-placement debt). The Postgres seam and the target repository/runtime/durable ports for the
-  remaining file/store operations remain Phase 3. ADR 0037 Phase 4 is only a first vertical slice: the
+  remaining file/store operations remain Phase 3. ADR 0037 Phase 4 is partial (Phase 4a/4b): the
   schema-v7 outbox and person-triggered reconciler live in `console/db`/`console/repo`/`console/server`
-  and cover derived MCP catalog projections only; other cross-store writes (including this package's
-  file seeds, uploads, workspaces, snapshot blobs, human files, Git seeds, skill bytes, and the
-  durable-owned tool candidate/active directories) still use explicit-boundary materialization with
-  rollback-on-known-error, and pre-existing cross-store rollback gaps outside the catalog projection
-  (e.g. tool revoke removes the active directory before the DB revoke; toolhost start/stop acts before
-  persisting the row) remain and are not covered by the outbox; tool active dirs are **not
-  outbox-backed**. Outbox
-  pruning, a UI and a background/automatic reconciler remain debt (startup is an existing explicit boundary
-  that may resolve open refresh rows). Continuation stays person-triggered only (no auto-resume/retry/replay).
+  and cover two derived projections — MCP catalogs and tool active dirs; other cross-store writes
+  (including this package's file seeds, uploads, workspaces, snapshot blobs, human files, Git seeds,
+  skill bytes) still use explicit-boundary materialization with rollback-on-known-error. The old
+  "tool revoke removes the active directory before the DB revoke" gap is replaced by DB-first revoke +
+  visible pending repair: a persistently failing removal can leave a stale dir a hot-reloading
+  toolhost may still serve until a boundary/reconcile succeeds (catalog no longer advertises it; failed
+  fact visible); active-dir mutations/syncs serialize on the server's process-local
+  `tool_active_lock` (one console process per home; no cross-process lock), a failed activation rolls
+  back from the DB active set (not blind remove-by-name), and the candidate manifest `name` must
+  equal the desired active name; last-good bytes can still be served while a candidate read fails;
+  `lstat` non-not-found errors are treated as `Unknown`/absent (EACCES/EIO edge); a failed startup
+  sync does not block the lazy rule; candidate read is lstat-then-read (TOCTOU); the toolhost scans
+  hidden/symlinked entries (pre-existing); the pre-existing toolhost start/stop-before-row gap
+  remains and is not covered by the outbox. Outbox
+  pruning, a UI and a background/automatic reconciler remain debt (startup explicit boundaries sync
+  active dirs before the existing lazy toolhost rule, materialize catalogs and may resolve open rows,
+  then warn). Continuation stays person-triggered only (no auto-resume/retry/replay).
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real

@@ -1,19 +1,24 @@
 ///|
-/// Derived-projection outbox read API and reconciler (ADR 0037 Phase 4a).
+/// Derived-projection outbox read API and reconciler (ADR 0037 Phase 4a/4b).
 ///
-/// `console.db` is the durable fact store; the derived MCP catalogs under `<home>/mcp/`
-/// are projections. Explicit boundaries (MCP server, active tool and toolhost mutations)
-/// enqueue an outbox row in the same transaction as the fact, then materialize the catalogs
-/// and mark the row done or failed. This module exposes the facts (`GET /api/outbox`) and
-/// the strictly person-triggered reconciler (`POST /api/outbox/reconcile`).
+/// `console.db` is the durable fact store; two derived projections are tracked by the
+/// outbox: the MCP catalogs under `<home>/mcp/` (`refresh_mcp_catalogs`) and the tool active
+/// directories under `<home>/tools/active/` (`sync_tool_active`). Explicit boundaries
+/// enqueue one row per projection in the same transaction as the fact: MCP server and
+/// toolhost mutations enqueue `refresh_mcp_catalogs`, while tool activation and revoke
+/// enqueue both `refresh_mcp_catalogs` and `sync_tool_active`. The boundary handlers then
+/// materialize the catalogs / sync the active directories and mark the rows done or failed.
+/// This module exposes the facts (`GET /api/outbox`) and the strictly person-triggered
+/// reconciler (`POST /api/outbox/reconcile`).
 ///
 /// Freehand boundary: the reconciler is host-owned storage maintenance only. It writes the
-/// derived MCP catalogs (an idempotent projection) and never changes DB facts: MCP servers,
-/// tools, grants, toolhost rows, secrets or sessions; it never launches or starts a
-/// toolhost, never reads the host journal or checkpoint, and never retries tasks, tool calls
-/// or LLM requests. It takes no model route or prompt, records no audit action and adds no
-/// background loop. Authentication is the existing person bearer token in `dispatch`.
-/// Output is facts only: row ids, statuses, attempts and factual `last_error` texts.
+/// derived MCP catalogs and the derived tool active directories (idempotent projections) and
+/// never changes DB facts: MCP servers, tools, grants, toolhost rows, secrets or sessions;
+/// it never launches or starts/stops a toolhost, never reads the host journal or checkpoint,
+/// and never retries tasks, tool calls or LLM requests. It takes no model route or prompt,
+/// records no audit action and adds no background loop. Authentication is the existing
+/// person bearer token in `dispatch`. Output is facts only: row ids, statuses, attempts and
+/// factual `last_error` texts.
 
 ///|
 const OUTBOX_STATUS_DEFAULT : String = "open"
@@ -258,16 +263,24 @@ fn outbox_reconcile_row_json(row : OutboxReconcileRow) -> @json.Json {
 
 ///|
 /// Reconcile up to `limit` open outbox rows: list them in id order, group by action, run
-/// the one handler per action (`refresh_mcp_catalogs` materializes the catalogs once per
-/// batch; unknown actions are marked failed with a factual error), and mark every row done
-/// or failed. Returns a 500 `ApiError` when an **outbox-table** read or mark fails; a failed
-/// effective-control load, catalog materialization failure or unknown action is recorded as a
-/// failed fact (200 with `failed` rows and their `last_error`), not a 500.
+/// the one handler per action once per batch (in first-appearance order):
+///   - `refresh_mcp_catalogs` loads the effective control and materializes the MCP catalogs;
+///   - `sync_tool_active` loads the DB active tools and syncs the derived
+///     `<home>/tools/active/` directories (no DB writes, no toolhost start/stop, no audit);
+///   - unknown actions are marked failed with a factual error.
+/// Every row is marked done or failed by id (only the group's ids). Returns a 500
+/// `ApiError` when an **outbox-table** read, mark or summary fails; a failed effective-
+/// control load, catalog materialization, active-tool load/sync or unknown action is
+/// recorded as a failed fact (200 with `failed` rows and their `last_error`), not a 500.
 ///
 /// State handling for `refresh_mcp_catalogs`: a successful materialization updates
 /// `state.mcp` and `state.mcp_signature`; a failed materialization keeps the last good
 /// state (and does not advance the signature) so a later explicit boundary retries.
-fn reconcile_outbox(
+/// `sync_tool_active` does not mutate server state; it derives the desired active set from
+/// `console.db` on each run and runs its load+sync+group-mark sequence under
+/// `tool_active_lock` (shared with activation/revoke/startup sync), so a reconciler batch
+/// cannot apply a stale snapshot after a newer commit or mark those newer rows done.
+async fn reconcile_outbox(
   state : ServerState,
   limit : Int32,
 ) -> Result[ApiReply, ApiError] {
@@ -333,6 +346,35 @@ fn reconcile_outbox(
             }
           }
       }
+    } else if action == @repo.outbox_action_sync_tool_active {
+      // Tool active-directory projection: load the desired active tools from the DB,
+      // sync the derived directories, then mark only this group's rows. The whole
+      // load+sync+mark sequence runs under `tool_active_lock` so a DB active-tool snapshot
+      // taken here cannot overwrite a newer activation/revoke commit, and startup/revoke
+      // cannot interleave. A load/sync failure is a failed fact with its factual error
+      // (200); only outbox marks can be 500.
+      tool_active_lock.acquire()
+      defer tool_active_lock.release()
+      match sync_tool_active_dirs(state) {
+        Ok(_) => {
+          match @repo.mark_outbox_done(home, ids) {
+            Ok(_) => ()
+            Err(mark_error) => return Err(api_error(500, mark_error))
+          }
+          for entry in group {
+            results.push(outbox_reconcile_row(entry, "done", ""))
+          }
+        }
+        Err(error) => {
+          match @repo.mark_outbox_failed(home, ids, error) {
+            Ok(_) => ()
+            Err(mark_error) => return Err(api_error(500, mark_error))
+          }
+          for entry in group {
+            results.push(outbox_reconcile_row(entry, "failed", error))
+          }
+        }
+      }
     } else {
       let error = outbox_unknown_action_error(action)
       match @repo.mark_outbox_failed(home, ids, error) {
@@ -387,8 +429,8 @@ fn reconcile_outbox(
 /// `limit` defaults to 20 and clamps to 100; invalid values are 400. No request body is
 /// required and any body is ignored. Response is 200 facts:
 /// `{"processed":N,"done":N,"failed":N,"summary":{...},"results":[...]}` even when some
-/// rows failed; DB list/mark errors are 500.
-fn handle_outbox_reconcile(
+/// rows failed; DB list/mark/summary errors are 500.
+async fn handle_outbox_reconcile(
   state : ServerState,
   req : @moonback.Request,
 ) -> Result[ApiReply, ApiError] {
@@ -406,8 +448,10 @@ fn handle_outbox_reconcile(
 
 ///|
 /// Startup report for unresolved derived-projection outbox rows. Warning only when
-/// `pending + failed > 0`; it never retries or reconciles anything — reconciliation is
-/// strictly the person-triggered `POST /api/outbox/reconcile`.
+/// `pending + failed > 0`; the report itself never retries or reconciles anything —
+/// reconciliation is strictly the person-triggered `POST /api/outbox/reconcile`. The
+/// startup explicit boundaries (active-directory sync and MCP catalog refresh) may already
+/// have resolved or failed rows before this report reads the summary.
 fn report_outbox_startup(state : ServerState) -> Unit {
   match @repo.outbox_counts(state.config.home) {
     Ok(counts) => {
@@ -420,7 +464,7 @@ fn report_outbox_startup(state : ServerState) -> Unit {
           counts.pending.to_string() +
           ", failed " +
           counts.failed.to_string() +
-          "); POST /api/outbox/reconcile retries host-owned catalog writes",
+          "); POST /api/outbox/reconcile retries host-owned projection writes (MCP catalogs, tool active dirs)",
         )
       }
     }

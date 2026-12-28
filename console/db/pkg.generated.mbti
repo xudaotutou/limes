@@ -98,9 +98,13 @@ pub fn open_control_db(String) -> Result[ControlDb, String]
 
 pub let outbox_action_refresh_mcp_catalogs : String
 
+pub let outbox_action_sync_tool_active : String
+
 pub fn outbox_counts(String) -> Result[OutboxCounts, String]
 
 pub let outbox_target_mcp_catalogs : String
+
+pub let outbox_target_tool_active : String
 
 pub fn reject_tool(String, String, Int64) -> Result[Unit, String]
 

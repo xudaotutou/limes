@@ -18,6 +18,22 @@
 /// operator's action is a capability/safety grant or deny, never a judgment on the
 /// abstraction. File writes stay in `console/durable/tools.mbt`; DB rows go through
 /// `console/repo`.
+///
+/// Derived tool active directories (`<home>/tools/active/`) are a projection of the DB
+/// active tools (ADR 0037 Phase 4b): after a committed activation/revoke, the handler runs
+/// the explicit-boundary active-directory sync (full sync + `sync_tool_active` row marks),
+/// which warns and records failed outbox facts instead of turning a committed fact into a
+/// 500. Revoke is DB-first so the DB fact wins; an active directory that cannot be removed
+/// becomes a failed outbox fact repaired at the next startup boundary or by the
+/// person-triggered reconcile, never a pre-DB filesystem rollback gap.
+///
+/// Concurrency: person grant, auto activation, revoke, the reconciler's `sync_tool_active`
+/// handler and the startup active-dir refresh all serialize on `tool_active_lock` in
+/// `mcp_registry.mbt` (package-level, process-local), with the lock held across the DB
+/// fact commit, pre-materialize, derived active-directory sync and outbox row marks, and
+/// acquired before the pending/live status checks. Failed activations roll back through a
+/// DB-derived active-directory refresh instead of deleting a directory by name, so a
+/// concurrent winner's active directory is never removed.
 
 // --- shared helpers ---------------------------------------------------------------------
 
@@ -257,10 +273,128 @@ fn handle_tool_proposal_get(
 }
 
 ///|
+/// Outcome of the locked person-grant critical section: the pending tool row read under
+/// the lock and the timestamp used for the DB activation. The handler continues with the
+/// post-commit steps (managed toolhost, control events, catalog refresh, view) after the
+/// lock is released.
+priv struct ToolGrantCommit {
+  tool : @repo.ToolRecord
+  now : Int64
+}
+
+///|
+/// Locked critical section of a person grant. Holds `tool_active_lock` across the pending
+/// status check, the digest-verified candidate read through durable, the
+/// pre-materialization, the DB activation (and its two outbox rows) and the derived
+/// active-directory sync + `sync_tool_active` marks. The lock is acquired before the
+/// status check so a concurrent grant, revoke, reconciler or startup sync observes the
+/// committed state instead of racing a stale snapshot.
+///
+/// A DB activation failure is rolled back by a DB-derived active-directory refresh
+/// (`refresh_tool_active_dirs_locked`), never a blind removal by tool name: the pending
+/// tool's pre-materialized directory is an orphan not in the DB active set (removed by the
+/// sync), while every other active tool's directory is preserved/rebuilt from its
+/// candidate. A pre-materialize failure happens before any DB or active-dir change beyond
+/// durable's own atomic directory handling and returns 500 without touching other tools.
+/// The lock is released via `defer` on every return and cancellation path.
+async fn grant_tool_locked(
+  state : ServerState,
+  home : String,
+  identity : @core.Identity,
+  id : String,
+  scope : String,
+) -> Result[ToolGrantCommit, ApiError] {
+  tool_active_lock.acquire()
+  defer tool_active_lock.release()
+  let tool = match @repo.get_tool(home, id) {
+    Ok(value) => value
+    Err(error) => return Err(api_error(500, error))
+  }
+  let tool = match tool {
+    Some(value) => value
+    None => return Err(api_error(404, "no tool with id " + rust_quote(id)))
+  }
+  if tool.status != "pending" {
+    return Err(
+      api_error(
+        409,
+        "tool " +
+        rust_quote(id) +
+        " is not pending (status " +
+        rust_quote(tool.status) +
+        "); only a pending tool can be granted",
+      ),
+    )
+  }
+  if scope == "session" && tool.session_id is None {
+    return Err(
+      api_error(
+        400,
+        "tool " +
+        rust_quote(id) +
+        " has no proposing session; grant it with scope \"shared\" or re-propose it from a session",
+      ),
+    )
+  }
+  // Read the validated candidate through durable (digest-verified, no symlink following)
+  // so a grant works after a console restart without trusting mutable workspace files.
+  let artifact = match @durable.read_tool_candidate_artifact(home, id) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(
+        api_error(500, "could not materialize the active tool: " + error),
+      )
+  }
+  match @durable.materialize_active_tool(home, tool.name, artifact) {
+    Ok(_) => ()
+    Err(error) =>
+      return Err(
+        api_error(500, "could not materialize the active tool: " + error),
+      )
+  }
+  let now = @launcher.now_seconds()
+  let grant_id = @launcher.random_id(@durable.capability_grant_id_prefix)
+  let activated = @repo.activate_tool(
+    home,
+    id,
+    grant_id,
+    scope,
+    identity.user,
+    "person",
+    tool.requested_permissions,
+    now,
+  )
+  match activated {
+    Ok(_) => {
+      // The DB activation and its two outbox rows committed: sync the derived active
+      // directories and mark the open sync rows. A sync failure warns and leaves a failed
+      // fact; it never turns the committed activation into a 500.
+      refresh_tool_active_dirs_locked(state)
+      Ok(ToolGrantCommit::{ tool, now, })
+    }
+    Err(error) => {
+      // The DB activation failed and its transaction rolled back. Repair the derived active
+      // directories from the DB active set: this removes this pending tool's
+      // pre-materialized directory (not an active tool) and preserves/rebuilds every other
+      // active tool's directory, instead of blindly removing by name (which could delete a
+      // competing activation's directory).
+      refresh_tool_active_dirs_locked(state)
+      Err(api_error(500, "could not grant the tool: " + error))
+    }
+  }
+}
+
+///|
 /// `POST /api/tool-proposals/{id}/grant` — grant the requested capabilities to one pending
 /// tool and materialize it active. Body `{scope?: "session"|"shared"}`; empty/`{}` means
-/// `session`. The active artifacts are materialized before the DB activation so a
-/// materialize failure leaves the tool pending with no active directory and no grant.
+/// `session`. The candidate artifact is read through `console/durable` (validated and
+/// digest-checked) and the active directory is materialized before the DB activation so a
+/// read/materialize failure leaves the tool pending with no active directory and no grant.
+/// The pending check, pre-materialize, DB activation, derived active-directory sync and
+/// `sync_tool_active` marks run in one `grant_tool_locked` critical section under
+/// `tool_active_lock`; a failed DB activation repairs active dirs from the DB. After the
+/// lock is released the handler starts the optional managed toolhost, records events and
+/// refreshes the MCP catalogs.
 async fn handle_tool_proposal_grant(
   state : ServerState,
   req : @moonback.Request,
@@ -299,76 +433,12 @@ async fn handle_tool_proposal_grant(
     None => ()
   }
   let home = state.config.home
-  let tool = match @repo.get_tool(home, id) {
+  let commit = match grant_tool_locked(state, home, identity, id, scope) {
     Ok(value) => value
-    Err(error) => return Err(api_error(500, error))
+    Err(error) => return Err(error)
   }
-  let tool = match tool {
-    Some(value) => value
-    None => return Err(api_error(404, "no tool with id " + rust_quote(id)))
-  }
-  if tool.status != "pending" {
-    return Err(
-      api_error(
-        409,
-        "tool " +
-        rust_quote(id) +
-        " is not pending (status " +
-        rust_quote(tool.status) +
-        "); only a pending tool can be granted",
-      ),
-    )
-  }
-  if scope == "session" && tool.session_id is None {
-    return Err(
-      api_error(
-        400,
-        "tool " +
-        rust_quote(id) +
-        " has no proposing session; grant it with scope \"shared\" or re-propose it from a session",
-      ),
-    )
-  }
-  // Materialize from the candidate artifact: read the validated manifest/Wasm back from
-  // `<home>/tools/candidates/<id>/` so a grant works after a console restart too.
-  let candidate_manifest = @core.join_path(
-    @durable.tool_candidate_dir(home, id),
-    @durable.tool_manifest_filename,
-  )
-  let artifact = match
-    read_tool_artifact_from_candidate(home, id, candidate_manifest) {
-    Ok(value) => value
-    Err(error) =>
-      return Err(
-        api_error(500, "could not materialize the active tool: " + error),
-      )
-  }
-  match @durable.materialize_active_tool(home, tool.name, artifact) {
-    Ok(_) => ()
-    Err(error) =>
-      return Err(
-        api_error(500, "could not materialize the active tool: " + error),
-      )
-  }
-  let now = @launcher.now_seconds()
-  let grant_id = @launcher.random_id(@durable.capability_grant_id_prefix)
-  let activated = @repo.activate_tool(
-    home,
-    id,
-    grant_id,
-    scope,
-    identity.user,
-    "person",
-    tool.requested_permissions,
-    now,
-  )
-  match activated {
-    Ok(_) => ()
-    Err(error) => {
-      let _ = @durable.remove_active_tool(home, tool.name)
-      return Err(api_error(500, "could not grant the tool: " + error))
-    }
-  }
+  let tool = commit.tool
+  let now = commit.now
   // A Wasm tool is now active: start the optional managed toolhost on demand (best effort;
   // a missing image stays a soft failure and the catalog reports it unserved).
   ensure_managed_toolhost(state)
@@ -506,21 +576,30 @@ async fn handle_tool_proposal_reject(
 }
 
 ///|
-/// `POST /api/tool-proposals/{id}/revoke` — revoke one active tool: remove its active
-/// directory, mark the tool and its live grant revoked, and append `tool_revoked`. Body
-/// `{}` or empty.
-async fn handle_tool_proposal_revoke(
+/// Outcome of the locked revoke critical section: the tool row read under the lock and the
+/// timestamp used for the DB revoke. The handler continues with the control event, catalog
+/// refresh and view after the lock is released.
+priv struct ToolRevokeCommit {
+  tool : @repo.ToolRecord
+  now : Int64
+}
+
+///|
+/// Locked critical section of a revoke. Holds `tool_active_lock` across the active-status
+/// check, the DB-first `repo.revoke_tool` commit (and its two outbox rows), and the derived
+/// active-directory sync + `sync_tool_active` marks. The lock is acquired before the status
+/// check so a concurrent grant, proposal, reconciler or startup sync observes the committed
+/// state; the DB fact commits before any active-directory work, so a DB failure leaves the
+/// active directories untouched and returns 500 while a committed revoke whose sync fails
+/// warns and leaves a failed sync row (never a 500 after commit). Released via `defer` on
+/// every path.
+async fn revoke_tool_locked(
   state : ServerState,
-  req : @moonback.Request,
-  identity : @core.Identity,
+  home : String,
   id : String,
-) -> Result[ApiReply, ApiError] {
-  let prefix = "tool revoke body must be a JSON object"
-  match read_optional_json_object(req, prefix) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let home = state.config.home
+) -> Result[ToolRevokeCommit, ApiError] {
+  tool_active_lock.acquire()
+  defer tool_active_lock.release()
   let tool = match @repo.get_tool(home, id) {
     Ok(value) => value
     Err(error) => return Err(api_error(500, error))
@@ -541,16 +620,56 @@ async fn handle_tool_proposal_revoke(
       ),
     )
   }
-  match @durable.remove_active_tool(home, tool.name) {
-    Ok(_) => ()
-    Err(error) =>
-      return Err(api_error(500, "could not remove the active tool: " + error))
-  }
+  // DB-first: commit the revoke (and its two outbox rows) before touching the derived active
+  // directory. A DB failure leaves the active directory untouched and is a 500 as before.
   let now = @launcher.now_seconds()
   match @repo.revoke_tool(home, id, now) {
     Ok(_) => ()
     Err(error) => return Err(api_error(500, error))
   }
+  // The DB revoke committed: sync the derived active directories (removes the revoked
+  // tool's directory and repairs stale/orphan entries) and mark the open sync rows. A sync
+  // failure warns and leaves a failed fact; the DB fact stays revoked and the request does
+  // not become a 500 after commit.
+  refresh_tool_active_dirs_locked(state)
+  Ok(ToolRevokeCommit::{ tool, now, })
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/revoke` — revoke one active tool: mark the tool and its
+/// live grant revoked (DB-first), then sync the derived active directories (removing the
+/// revoked tool's directory and repairing stale/orphan entries), append `tool_revoked` and
+/// refresh the MCP catalogs. Body `{}` or empty.
+///
+/// The active-status check, DB-first revoke (and its two outbox rows), derived active-dir
+/// sync and `sync_tool_active` marks run in one `revoke_tool_locked` critical section under
+/// `tool_active_lock`; the lock is acquired before the status check so a concurrent
+/// grant/revoke/reconcile/startup sync sees the committed state. DB-first order closes the
+/// old cross-store gap where the active directory was removed before the DB revoke: a DB
+/// failure (for example a tool that is not active) leaves the active directory untouched
+/// and returns 500, while a committed revoke whose active-dir sync fails warns, keeps the
+/// revoked DB fact, leaves the `sync_tool_active` row failed (with the factual error) for
+/// the next startup boundary or the person-triggered reconcile, and never turns the
+/// committed revoke into a 500. After the lock is released the handler records the event,
+/// refreshes the catalogs and returns the view.
+async fn handle_tool_proposal_revoke(
+  state : ServerState,
+  req : @moonback.Request,
+  identity : @core.Identity,
+  id : String,
+) -> Result[ApiReply, ApiError] {
+  let prefix = "tool revoke body must be a JSON object"
+  match read_optional_json_object(req, prefix) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let home = state.config.home
+  let commit = match revoke_tool_locked(state, home, id) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let tool = commit.tool
+  let now = commit.now
   match
     tool_record_event(
       home,
@@ -642,62 +761,6 @@ fn tool_propose_candidate_json(
 }
 
 ///|
-/// Read a validated artifact from the candidate directory for operator activation (so a
-/// grant works after a restart without trusting mutable workspace files).
-async fn read_tool_artifact_from_candidate(
-  home : String,
-  tool_id : String,
-  manifest_abs : String,
-) -> Result[@durable.ToolProposalArtifact, String] {
-  let manifest_bytes = @fs.read_binary(manifest_abs) catch {
-    error =>
-      return Err("could not read the candidate manifest: " + error.to_string())
-  }
-  let manifest_text = @utf8.decode(manifest_bytes) catch {
-    _ => return Err("the candidate manifest is not valid UTF-8")
-  }
-  let manifest = match @durable.parse_tool_manifest(manifest_text) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let entry_abs = @core.join_path(
-    @durable.tool_candidate_dir(home, tool_id),
-    manifest.entry,
-  )
-  let wasm_bytes = @fs.read_binary(entry_abs) catch {
-    error =>
-      return Err(
-        "could not read the candidate wasm " +
-        manifest.entry +
-        ": " +
-        error.to_string(),
-      )
-  }
-  let wasm_sha256 = @launcher.sha256_hex(wasm_bytes)
-  if wasm_sha256 != manifest.wasm_sha256 {
-    return Err(
-      "candidate wasm sha256 does not match the manifest (expected " +
-      manifest.wasm_sha256 +
-      ", got " +
-      wasm_sha256 +
-      ")",
-    )
-  }
-  Ok(@durable.ToolProposalArtifact::{
-    manifest_bytes,
-    manifest_text,
-    manifest_sha256: @launcher.sha256_hex(manifest_bytes),
-    manifest,
-    wasm_bytes,
-    wasm_sha256,
-    requested_permissions_json: @durable.canonical_tool_json(
-      manifest.permissions,
-    ),
-    permissions_empty: @durable.permissions_empty(manifest.permissions),
-  })
-}
-
-///|
 /// Outcome of one accepted proposal, rendered into the model-facing result content.
 priv struct ToolProposalOutcome {
   tool_id : String
@@ -710,17 +773,39 @@ priv struct ToolProposalOutcome {
 }
 
 ///|
-/// Validate, store and (when pure-compute) auto-activate one proposal. Every rejected
-/// attempt appends `tool_propose_denied` with the reason and leaves no rows/artifacts.
-async fn propose_and_activate(
+/// Outcome of the locked proposal/auto-activation critical section. The handler finishes
+/// the post-commit steps (managed toolhost start, `tool_activated` event and message) after
+/// the lock is released.
+priv struct ProposedToolCommit {
+  tool_id : String
+  artifact : @durable.ToolProposalArtifact
+  scope : String
+  session_id : String?
+  auto_activated : Bool
+  now : Int64
+}
+
+///|
+/// Locked critical section of a proposal. Holds `tool_active_lock` from before the
+/// live-name/version/quota checks through candidate storage, DB proposal insert and
+/// `tool_proposed` event, and for pure-compute tools through pre-materialization, DB
+/// activation (with its two outbox rows) and the derived active-directory sync +
+/// `sync_tool_active` marks. Acquiring before the checks means a concurrent proposal or
+/// grant observes the committed state (one live tool per name and exact quota counts)
+/// instead of racing; a failed auto-activation repairs the active directories from the DB
+/// (`refresh_tool_active_dirs_locked`) before rejecting the pending row and removing the
+/// candidate, so it never deletes another activation's directory by name. Released via
+/// `defer` on every path.
+async fn commit_proposal_locked(
   state : ServerState,
   session : String,
   manifest_path : String,
-) -> Result[ToolProposalOutcome, String] {
+  artifact : @durable.ToolProposalArtifact,
+  now : Int64,
+) -> Result[ProposedToolCommit, String] {
   let home = state.config.home
   let actor = "session:" + session
-  let now = @launcher.now_seconds()
-  let deny = fn(error : String) -> Result[ToolProposalOutcome, String] {
+  let deny = fn(error : String) -> Result[ProposedToolCommit, String] {
     tool_record_event_best_effort(
       home,
       actor,
@@ -735,13 +820,11 @@ async fn propose_and_activate(
     )
     Err(error)
   }
-  let artifact = match
-    @durable.read_tool_proposal(home, session, manifest_path) {
-    Ok(value) => value
-    Err(error) => return deny(error)
-  }
+  tool_active_lock.acquire()
+  defer tool_active_lock.release()
   let name = artifact.manifest.name
-  // Collision and quota facts are checked before any file/DB write.
+  // Collision and quota facts are checked under the lock before any file/DB write, so a
+  // concurrent proposal of the same name or a concurrent grant cannot slip past them.
   let live = match @repo.find_live_tool_by_name(home, name) {
     Ok(value) => value
     Err(error) => return deny("could not check existing tools: " + error)
@@ -914,9 +997,28 @@ async fn propose_and_activate(
       now,
     )
     match activated {
-      Ok(_) => ()
+      Ok(_) => {
+        // The DB activation and its two outbox rows committed: sync the derived active
+        // directories and mark the open sync rows (warning/failed fact; never a request
+        // failure after the commit).
+        refresh_tool_active_dirs_locked(state)
+        return Ok(ProposedToolCommit::{
+          tool_id,
+          artifact,
+          scope,
+          session_id: auto_session,
+          auto_activated: true,
+          now,
+        })
+      }
       Err(error) => {
-        let _ = @durable.remove_active_tool(home, artifact.manifest.name)
+        // The DB activation failed and its transaction rolled back. Repair the derived
+        // active directories from the DB active set: the pending tool's pre-materialized
+        // directory is an orphan removed by the sync, while every other active tool's
+        // directory is preserved/rebuilt from its candidate (never blindly removed by a
+        // name that a competing activation may have just materialized). The pending row is
+        // then rejected and its candidate removed as before.
+        refresh_tool_active_dirs_locked(state)
         let _ = @repo.reject_tool(home, tool_id, now)
         let _ = @durable.remove_tool_candidate(home, tool_id)
         tool_record_event_best_effort(
@@ -935,10 +1037,60 @@ async fn propose_and_activate(
         return Err("could not activate the tool: " + error)
       }
     }
+  }
+  Ok(ProposedToolCommit::{
+    tool_id,
+    artifact,
+    scope: "session",
+    session_id: Some(session),
+    auto_activated: false,
+    now,
+  })
+}
+
+///|
+/// Validate, store and (when pure-compute) auto-activate one proposal. Every rejected
+/// attempt appends `tool_propose_denied` with the reason and leaves no rows/artifacts.
+/// The collision/quota checks, candidate and DB storage and any auto-activation run in
+/// `commit_proposal_locked` under `tool_active_lock`; after the lock is released an
+/// auto-activated tool starts the optional managed toolhost and records `tool_activated`.
+async fn propose_and_activate(
+  state : ServerState,
+  session : String,
+  manifest_path : String,
+) -> Result[ToolProposalOutcome, String] {
+  let home = state.config.home
+  let actor = "session:" + session
+  let now = @launcher.now_seconds()
+  let artifact = match
+    @durable.read_tool_proposal(home, session, manifest_path) {
+    Ok(value) => value
+    Err(error) => {
+      tool_record_event_best_effort(
+        home,
+        actor,
+        "tool_propose_denied",
+        None,
+        Some(session),
+        tool_event_detail({
+          "error": @json.Json::string(error),
+          "manifest_path": @json.Json::string(manifest_path),
+        }),
+        now,
+      )
+      return Err(error)
+    }
+  }
+  let commit = match
+    commit_proposal_locked(state, session, manifest_path, artifact, now) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if commit.auto_activated {
     // Pure-compute auto-activation needs the managed toolhost only now; start it on demand.
     ensure_managed_toolhost(state)
     let activated_detail = tool_event_detail({
-      "scope": @json.Json::string(scope),
+      "scope": @json.Json::string(commit.scope),
       "granted_by": @json.Json::string("auto"),
       "grant_kind": @json.Json::string("auto"),
       "auto_activated": @json.Json::boolean(true),
@@ -950,34 +1102,34 @@ async fn propose_and_activate(
       home,
       "auto",
       "tool_activated",
-      Some(tool_id),
+      Some(commit.tool_id),
       Some(session),
       activated_detail,
-      now,
+      commit.now,
     )
     let served_note = if served_toolhost_url(state).length() > 0 {
       ""
     } else {
       "; no toolhost is running (managed local toolhost or LIMES_TOOLHOST_URL), so it is not served yet"
     }
-    let message = if scope == "shared" {
+    let message = if commit.scope == "shared" {
       "the tool is active for all sessions (shared scope)" + served_note
     } else {
       "the tool is active for this session" + served_note
     }
     return Ok(ToolProposalOutcome::{
-      tool_id,
-      artifact,
+      tool_id: commit.tool_id,
+      artifact: commit.artifact,
       status: "active",
-      scope,
-      session_id: auto_session,
+      scope: commit.scope,
+      session_id: commit.session_id,
       auto_activated: true,
       message,
     })
   }
   Ok(ToolProposalOutcome::{
-    tool_id,
-    artifact,
+    tool_id: commit.tool_id,
+    artifact: commit.artifact,
     status: "pending",
     scope: "session",
     session_id: Some(session),

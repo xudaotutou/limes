@@ -3,16 +3,29 @@
 /// in the SAME SQLite transaction as the registry/tool fact they describe, and consumed by
 /// the explicit reconciler.
 ///
-/// The outbox is a durable to-do list for host-owned derived files (currently the per-session
-/// MCP catalogs under `<home>/mcp/catalogs/`). A mutation enqueues one row when its fact is
-/// written/deleted: upserts, allowlist re-sets and toolhost saves enqueue conservatively even
-/// when the stored values are unchanged (idempotent materialization), while a missing delete
-/// or a rolled-back transaction leaves no row. The row carries the fact's kind/id, the action
-/// and target, and a small fixed `detail_json` reason object. It never carries a secret,
-/// credential, value or argv; `last_error` is bounded factual error text and may name the
-/// failed catalog path (person-token API/console log only), never a secret value. Enqueue runs
-/// inside the mutation's transaction, so a failed outbox insert rolls the fact back and a
-/// failed fact write leaves no row behind.
+/// The outbox is a durable to-do list for host-owned derived files and tracks two derived
+/// projections:
+///   - the per-session MCP catalogs under `<home>/mcp/catalogs/` (`refresh_mcp_catalogs`),
+///     enqueued by the six MCP/tool/toolhost mutations (`upsert_mcp_server`,
+///     `delete_mcp_server`, `set_mcp_server_allowlist`, `activate_tool`, `revoke_tool`,
+///     `save_toolhost`); and
+///   - the tool active directories under `<home>/tools/active/` (`sync_tool_active`),
+///     enqueued by `activate_tool` and `revoke_tool`.
+///
+/// A mutation enqueues its row(s) when its fact is written/deleted: the MCP/toolhost
+/// mutations enqueue one `refresh_mcp_catalogs` row, while `activate_tool` and `revoke_tool`
+/// enqueue two rows each in one transaction (`refresh_mcp_catalogs` first, then
+/// `sync_tool_active`, so the refresh row has the lower id). Upserts, allowlist re-sets and
+/// toolhost saves enqueue conservatively even when the stored values are unchanged
+/// (idempotent materialization), while a missing delete or a rolled-back transaction leaves
+/// no row. Only these two actions are produced by the console; unknown or reserved actions
+/// are not enqueued here. The row carries the fact's kind/id, the action and target, and a
+/// small fixed `detail_json` reason object. It never carries a secret, credential, value or
+/// argv; `last_error` is bounded factual error text and may name the failed catalog or
+/// active-directory path (person-token API/console log only), never a secret value. Enqueue
+/// runs inside the mutation's transaction, so a failed outbox insert rolls the fact back and
+/// a failed fact write leaves no row behind; when a mutation enqueues two rows, failure of
+/// either insert rolls the fact and both rows back.
 ///
 /// `status` is `pending`, `done` or `failed`. `attempts` counts marks (every done/failed mark
 /// increments it), `last_error` is cleared on done and holds the bounded failure text on
@@ -35,9 +48,18 @@ pub let outbox_action_refresh_mcp_catalogs : String = "refresh_mcp_catalogs"
 pub let outbox_target_mcp_catalogs : String = "mcp/catalogs"
 
 ///|
-/// The fact kinds the outbox tracks: one row per changed person-managed MCP server
-/// (`mcp_server`, id = server name), tool (`tool`, id = tool id) or toolhost singleton
-/// (`toolhost`, id = `"singleton"`).
+/// Action that requests a sync of the derived tool active directories; exported for the
+/// repository (and through it the server reconciler).
+pub let outbox_action_sync_tool_active : String = "sync_tool_active"
+
+///|
+/// Target of the derived tool active directories (`<home>/tools/active/`).
+pub let outbox_target_tool_active : String = "tools/active"
+
+///|
+/// The fact kinds the outbox tracks: each changed person-managed MCP server (`mcp_server`,
+/// id = server name), tool (`tool`, id = tool id; `activate_tool`/`revoke_tool` enqueue one
+/// row per derived projection) or toolhost singleton (`toolhost`, id = `"singleton"`).
 let outbox_fact_kind_mcp_server : String = "mcp_server"
 
 ///|
@@ -308,8 +330,9 @@ pub fn outbox_counts(home : String) -> Result[OutboxCounts, String] {
 
 ///|
 /// Count the non-done rows (`pending` or `failed`) for one action: the explicit-boundary
-/// trigger for the server's catalog materialization (an enqueued row forces an actual write
-/// even when the effective control signature is unchanged).
+/// trigger for the server's derived-projection materialization (for `refresh_mcp_catalogs`,
+/// an enqueued row forces an actual catalog write even when the effective control signature
+/// is unchanged).
 pub fn count_open_outbox_action(
   home : String,
   action : String,

@@ -75,14 +75,14 @@ fn tw_manifest_text(
 }
 
 ///|
-async fn tw_stage(
+async fn tw_stage_wasm(
   home : String,
   session : String,
   name : String,
   version : String,
   permissions : @json.Json,
+  wasm_text : String,
 ) -> String {
-  let wasm_text = "wasm-bytes-" + name + "-" + version
   let manifest_text = tw_manifest_text(name, version, permissions, wasm_text)
   write_at(home + "/sessions/" + session + "/.keep", "")
   write_at(
@@ -91,6 +91,18 @@ async fn tw_stage(
   )
   write_at(home + "/ephemeral/" + session + "/work/dist/tool.wasm", wasm_text)
   "dist/tool.manifest.json"
+}
+
+///|
+async fn tw_stage(
+  home : String,
+  session : String,
+  name : String,
+  version : String,
+  permissions : @json.Json,
+) -> String {
+  let wasm_text = "wasm-bytes-" + name + "-" + version
+  tw_stage_wasm(home, session, name, version, permissions, wasm_text)
 }
 
 ///|
@@ -1643,6 +1655,437 @@ async test "p1 tools: served follows a running managed toolhost, not only LIMES_
       ),
       false,
     )
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "p1 tools: operator grant reads and verifies the candidate through durable" {
+  let home = new_home("limes-console-p1-tools-candidate-read")
+  write_at(home + "/sessions/s-candidate/.keep", "")
+  let config = tw_configure(
+    config_token(home),
+    "http://console:18991",
+    "http://toolhost:19876",
+    false,
+    true,
+  )
+  with_configured_app(config, @launcher.Launcher::Noop, port => {
+    let path = tw_stage(
+      home,
+      "s-candidate",
+      "candtool",
+      "1.0.0",
+      tw_elevated_permissions(),
+    )
+    let pending_resp = tw_propose(port, "s-candidate", path)
+    assert_eq(pending_resp.status, 200, msg=pending_resp.body)
+    let pending_outcome = tw_content(pending_resp)
+    let pending_candidate = tw_candidate(pending_outcome)
+    let pending_id = field_string(pending_candidate, "id")
+    assert_eq(field_string(pending_candidate, "status"), "pending")
+    assert_true(
+      path_is_regular(
+        home + "/tools/candidates/" + pending_id + "/tool.manifest.json",
+      ),
+    )
+    // Tamper with the stored candidate Wasm: the durable read verifies the digest before
+    // materializing, so the grant fails with 500 before any DB activation or active dir.
+    let candidate_wasm = home + "/tools/candidates/" + pending_id + "/tool.wasm"
+    assert_eq(read_text_or_empty(candidate_wasm), "wasm-bytes-candtool-1.0.0")
+    @fs.write_text(candidate_wasm, "tampered-wasm") catch {
+      error => abort("tamper candidate wasm: " + error.to_string())
+    }
+    let denied = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + pending_id + "/grant",
+      Some(TOKEN),
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(denied.status, 500, msg=denied.body)
+    assert_true(
+      denied.body.contains("could not materialize the active tool"),
+      msg=denied.body,
+    )
+    assert_true(
+      denied.body.contains("candidate wasm sha256 does not match the manifest"),
+      msg=denied.body,
+    )
+    let still_pending = match @db.get_tool(home, pending_id) {
+      Ok(Some(value)) => value
+      _ => fail("pending tool row missing")
+    }
+    assert_eq(still_pending.status, "pending")
+    assert_true(still_pending.activated_at is None)
+    assert_true(!path_is_directory(home + "/tools/active/candtool"))
+    assert_eq(
+      tw_event_count(
+        tw_events(home),
+        "tool_granted",
+        "person",
+        Some(pending_id),
+      ),
+      0,
+    )
+    assert_eq(
+      tw_event_count(
+        tw_events(home),
+        "tool_activated",
+        "person",
+        Some(pending_id),
+      ),
+      0,
+    )
+    // Restoring the candidate Wasm lets the same grant succeed through the durable read:
+    // candidate -> active dir -> DB activation -> both outbox rows marked done.
+    @fs.write_text(candidate_wasm, "wasm-bytes-candtool-1.0.0") catch {
+      error => abort("restore candidate wasm: " + error.to_string())
+    }
+    let granted = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + pending_id + "/grant",
+      Some(TOKEN),
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(granted.status, 200, msg=granted.body)
+    let granted_view = tw_view(granted)
+    assert_eq(field_string(granted_view, "status"), "active")
+    assert_eq(field_string(granted_view, "scope"), "session")
+    assert_true(
+      path_is_regular(home + "/tools/active/candtool/tool.manifest.json"),
+    )
+    assert_eq(
+      read_text_or_empty(home + "/tools/active/candtool/tool.wasm"),
+      "wasm-bytes-candtool-1.0.0",
+    )
+    let granted_tool = match @db.get_tool(home, pending_id) {
+      Ok(Some(value)) => value
+      _ => fail("granted tool row missing")
+    }
+    assert_eq(granted_tool.status, "active")
+    assert_eq(
+      tw_event_count(
+        tw_events(home),
+        "tool_granted",
+        "person",
+        Some(pending_id),
+      ),
+      1,
+    )
+    assert_eq(
+      tw_event_count(
+        tw_events(home),
+        "tool_activated",
+        "person",
+        Some(pending_id),
+      ),
+      1,
+    )
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "p1 tools: concurrent double grant serializes to one 200, one 409 and keeps active dir + rows consistent" {
+  let home = new_home("limes-console-p1-tools-double-grant")
+  write_at(home + "/sessions/s-race/.keep", "")
+  let config = tw_configure(
+    config_token(home),
+    "http://console:18991",
+    "http://toolhost:19876",
+    false,
+    true,
+  )
+  with_configured_app(config, @launcher.Launcher::Noop, port => {
+    // A 2 MiB Wasm keeps the first grant's candidate read/materialize window open long
+    // enough that both requests race for the same pending tool.
+    let big_wasm = "w".repeat(2_000_000)
+    let path = tw_stage_wasm(
+      home,
+      "s-race",
+      "racetool",
+      "1.0.0",
+      tw_elevated_permissions(),
+      big_wasm,
+    )
+    let pending_resp = tw_propose(port, "s-race", path)
+    assert_eq(pending_resp.status, 200, msg=pending_resp.body)
+    let pending_outcome = tw_content(pending_resp)
+    let pending_candidate = tw_candidate(pending_outcome)
+    let pending_id = field_string(pending_candidate, "id")
+    assert_eq(field_string(pending_candidate, "status"), "pending")
+    let results : Array[Resp] = []
+    @async.with_task_group(group => {
+      group.spawn_bg(async fn() {
+        let resp = request_ok(
+          port,
+          "POST",
+          "/api/tool-proposals/" + pending_id + "/grant",
+          Some(TOKEN),
+          Some("application/json"),
+          Some("{}"),
+        )
+        results.push(resp)
+      })
+      @async.sleep(1)
+      group.spawn_bg(async fn() {
+        let resp = request_ok(
+          port,
+          "POST",
+          "/api/tool-proposals/" + pending_id + "/grant",
+          Some(TOKEN),
+          Some("application/json"),
+          Some("{}"),
+        )
+        results.push(resp)
+      })
+    })
+    assert_eq(results.length(), 2)
+    let mut ok_count = 0
+    let mut conflict_count = 0
+    let mut other = ""
+    for resp in results {
+      if resp.status == 200 {
+        ok_count += 1
+      } else if resp.status == 409 {
+        conflict_count += 1
+        assert_true(resp.body.contains("is not pending"), msg=resp.body)
+      } else {
+        other = "unexpected status " +
+          resp.status.to_string() +
+          ": " +
+          resp.body
+      }
+    }
+    assert_eq(ok_count, 1, msg=other)
+    assert_eq(conflict_count, 1, msg=other)
+    // One DB activation and one pair of control events; the 409 lost before
+    // pre-materialize, DB commit or any outbox row.
+    let tool = match @db.get_tool(home, pending_id) {
+      Ok(Some(value)) => value
+      _ => fail("granted tool row missing")
+    }
+    assert_eq(tool.status, "active")
+    assert_eq(tool.scope, "session")
+    let events = tw_events(home)
+    assert_eq(
+      tw_event_count(events, "tool_granted", "person", Some(pending_id)),
+      1,
+    )
+    assert_eq(
+      tw_event_count(events, "tool_activated", "person", Some(pending_id)),
+      1,
+    )
+    // The winner's active directory is still present and matches the candidate artifact.
+    assert_true(
+      path_is_regular(home + "/tools/active/racetool/tool.manifest.json"),
+    )
+    assert_true(path_is_regular(home + "/tools/active/racetool/tool.wasm"))
+    assert_eq(
+      read_text_or_empty(home + "/tools/active/racetool/tool.wasm"),
+      big_wasm,
+    )
+    // Outbox: the startup toolhost row plus the winning catalog and sync rows, all done
+    // with attempts 1; no open/failed row from the losing grant.
+    let open = request_ok(port, "GET", "/api/outbox", Some(TOKEN), None, None)
+    assert_eq(outbox_resp_rows(open).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 3)
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", Some(TOKEN), None, None),
+    )
+    assert_eq(all.length(), 3)
+    assert_eq(field_string(all[0], "action"), "sync_tool_active")
+    assert_eq(field_string(all[0], "status"), "done")
+    assert_eq(field_int(all[0], "attempts"), 1)
+    assert_eq(field_string(all[1], "action"), "refresh_mcp_catalogs")
+    assert_eq(field_string(all[1], "status"), "done")
+    assert_eq(field_int(all[1], "attempts"), 1)
+    assert_eq(field_string(all[2], "fact_kind"), "toolhost")
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "p1 tools: failed grant rolls back through DB-derived sync, repairing another active tool and removing the pending orphan" {
+  let home = new_home("limes-console-p1-tools-grant-rollback")
+  write_at(home + "/sessions/s-keeper/.keep", "")
+  write_at(home + "/sessions/s-seed/.keep", "")
+  let config = tw_configure(
+    config_token(home),
+    "http://console:18991",
+    "http://toolhost:19876",
+    false,
+    true,
+  )
+  with_configured_app(config, @launcher.Launcher::Noop, port => {
+    // One real active tool whose derived directory we then remove.
+    let keeper_path = tw_stage(
+      home,
+      "s-keeper",
+      "keeper",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let keeper_resp = tw_propose(port, "s-keeper", keeper_path)
+    assert_eq(keeper_resp.status, 200, msg=keeper_resp.body)
+    let keeper_id = field_string(tw_candidate(tw_content(keeper_resp)), "id")
+    assert_true(
+      path_is_regular(home + "/tools/active/keeper/tool.manifest.json"),
+    )
+    @fs.remove(
+      home + "/tools/active/keeper",
+      recursive=true,
+      allow_missing=true,
+    )
+    assert_true(!path_is_directory(home + "/tools/active/keeper"))
+    // A stale/orphan active entry that a DB-derived rollback sync must remove.
+    write_at(home + "/tools/active/orphan/tool.manifest.json", "{}")
+    // A pending tool whose DB activation fails late (scope session with an empty
+    // proposing session), after its candidate read and pre-materialization succeed.
+    let pending_path = tw_stage(
+      home,
+      "s-seed",
+      "pendtool",
+      "1.0.0",
+      tw_elevated_permissions(),
+    )
+    let artifact = match
+      @durable.read_tool_proposal(home, "s-seed", pending_path) {
+      Ok(value) => value
+      Err(error) => fail("read pending artifact: " + error)
+    }
+    let pending_id = @launcher.random_id(@durable.tool_id_prefix)
+    let build_id = @launcher.random_id(@durable.tool_build_id_prefix)
+    let now = @launcher.now_seconds()
+    let pending_tool : @db.ToolRow = {
+      id: pending_id,
+      name: "pendtool",
+      version: "1.0.0",
+      description: artifact.manifest.description,
+      manifest_json: artifact.manifest_text,
+      manifest_sha256: artifact.manifest_sha256,
+      wasm_sha256: artifact.wasm_sha256,
+      entry: artifact.manifest.entry,
+      requested_permissions: artifact.requested_permissions_json,
+      status: "pending",
+      scope: "session",
+      session_id: Some(""),
+      created_by: "test",
+      created_at: now,
+      activated_at: None,
+      revoked_at: None,
+    }
+    let pending_build : @db.ToolBuildRow = {
+      id: build_id,
+      tool_id: pending_id,
+      session_id: Some(""),
+      source_sha256: artifact.manifest.source_sha256,
+      wasm_sha256: artifact.wasm_sha256,
+      artifact_dir: @durable.tool_candidate_relative_dir(pending_id),
+      validation_json: "{}",
+      validation_status: "valid",
+      created_at: now,
+    }
+    match @db.insert_tool_proposal(home, pending_tool, pending_build) {
+      Ok(_) => ()
+      Err(error) => fail("insert pending tool: " + error)
+    }
+    match @durable.store_tool_candidate(home, pending_id, artifact) {
+      Ok(_) => ()
+      Err(error) => fail("store pending candidate: " + error)
+    }
+    // Grant: the candidate reads and the pending tool pre-materializes, then the DB
+    // activation fails. The DB-derived rollback sync must restore `keeper` from its
+    // candidate, remove `pendtool` (pending orphan) and remove `orphan`; the old blind
+    // remove_active_tool(pending name) rollback would leave `keeper` missing and `orphan`
+    // in place.
+    let denied = request_ok(
+      port,
+      "POST",
+      "/api/tool-proposals/" + pending_id + "/grant",
+      Some(TOKEN),
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(denied.status, 500, msg=denied.body)
+    assert_true(
+      denied.body.contains("could not grant the tool"),
+      msg=denied.body,
+    )
+    assert_true(
+      denied.body.contains("needs the tool's proposing session_id"),
+      msg=denied.body,
+    )
+    // DB facts: the pending tool stayed pending (and keeps its candidate); keeper active.
+    let pending_after = match @db.get_tool(home, pending_id) {
+      Ok(Some(value)) => value
+      _ => fail("pending tool row missing")
+    }
+    assert_eq(pending_after.status, "pending")
+    assert_true(pending_after.activated_at is None)
+    assert_true(
+      path_is_regular(
+        home + "/tools/candidates/" + pending_id + "/tool.manifest.json",
+      ),
+      msg="the candidate authority is kept on a failed grant",
+    )
+    let keeper_after = match @db.get_tool(home, keeper_id) {
+      Ok(Some(value)) => value
+      _ => fail("keeper tool row missing")
+    }
+    assert_eq(keeper_after.status, "active")
+    // The rollback sync repaired the keeper's active directory from its candidate and
+    // removed both the pending orphan and the stale orphan entry.
+    assert_true(
+      path_is_regular(home + "/tools/active/keeper/tool.manifest.json"),
+    )
+    assert_eq(
+      read_text_or_empty(home + "/tools/active/keeper/tool.manifest.json"),
+      read_text_or_empty(
+        home + "/tools/candidates/" + keeper_id + "/tool.manifest.json",
+      ),
+    )
+    assert_eq(
+      read_text_or_empty(home + "/tools/active/keeper/tool.wasm"),
+      "wasm-bytes-keeper-1.0.0",
+    )
+    assert_true(!path_is_directory(home + "/tools/active/pendtool"))
+    assert_true(!path_is_directory(home + "/tools/active/orphan"))
+    // No grant events for the failed pending tool; the keeper's events are unchanged.
+    let events = tw_events(home)
+    assert_eq(
+      tw_event_count(events, "tool_granted", "person", Some(pending_id)),
+      0,
+    )
+    assert_eq(
+      tw_event_count(events, "tool_activated", "person", Some(pending_id)),
+      0,
+    )
+    assert_eq(
+      tw_event_count(events, "tool_activated", "auto", Some(keeper_id)),
+      1,
+    )
+    // Outbox: no row for the rolled-back activation; only the startup toolhost, keeper
+    // catalog and keeper sync rows, all done with attempts 1 and nothing open.
+    let open = request_ok(port, "GET", "/api/outbox", Some(TOKEN), None, None)
+    assert_eq(outbox_resp_rows(open).length(), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "pending"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "failed"), 0)
+    assert_eq(field_int(outbox_resp_summary(open), "done"), 3)
+    let all = outbox_resp_rows(
+      request_ok(port, "GET", "/api/outbox?status=all", Some(TOKEN), None, None),
+    )
+    assert_eq(all.length(), 3)
+    for row in all {
+      assert_eq(field_string(row, "status"), "done")
+      assert_eq(field_int(row, "attempts"), 1)
+    }
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }

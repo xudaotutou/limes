@@ -15,8 +15,9 @@
 ///         actions store a small JSON object identifying their target, never a secret
 ///         value; existing rows get `''` (the read API reports `{}`);
 ///   - 7 = ADR 0037 Phase 4 transactional outbox (`outbox` table + `(status, id)` index):
-///         derived-projection work rows written in the same transaction as the registry or
-///         tool fact they describe, consumed by the explicit reconciler.
+///         derived-projection work rows (MCP catalogs, tool active dirs) written in the same
+///         transaction as the registry or tool fact they describe, consumed by the explicit
+///         reconciler.
 ///
 /// `migrate_schema` applies every step from the file's version up to `schema_version` in
 /// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs
@@ -357,7 +358,8 @@ let schema_v6_sql : String =
 /// `(status, id)` index. Existing tables, triggers and rows are untouched; the outbox starts
 /// empty. A row records one derived-projection fact change (fact kind/id, action, target,
 /// attempts, status, bounded last error and a small fixed JSON detail object; never a
-/// secret, value, argv, path or user content). Rows are written by the mutation's own
+/// secret, credential, value, argv or user content; `last_error` may name the failed
+/// catalog/active/candidate path). Rows are written by the mutation's own
 /// transaction in `registry.mbt`/`tools.mbt` and consumed by the explicit reconciler.
 ///
 /// Invariants enforced by the schema:

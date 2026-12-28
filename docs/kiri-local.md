@@ -334,8 +334,9 @@ distro's ext4 and **refuses a Windows-drive state dir** before creating anything
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. A refused WAL fails
 startup with a clear error; there is no fallback journal mode. `console.db` (+ `-wal`/`-shm`)
 is `0600`, **schema v7** (older versions migrate on open with rows preserved; an older console
-refuses a newer DB, so back up before upgrading; v7 adds the ADR 0037 Phase 4 outbox for derived
-MCP catalog projections, restored with the DB); schema, legacy import and backup rules are
+refuses a newer DB, so back up before upgrading; v7 adds the ADR 0037 Phase 4 outbox for two derived
+projections — MCP catalogs and tool active dirs (`refresh_mcp_catalogs`/`sync_tool_active`; wave 6
+adds action values only, schema stays v7) — restored with the DB); schema, legacy import and backup rules are
 [local-first](local-first.md#console-state-store-sqlite-wal). The agent's `/state` bind is
 read-only, so it cannot write the DB, `files/<session>/` snapshots or the human channel; human
 files live under `<home>/human/<session>/files/` (`0755`/`0644`, not secret), read-only at
@@ -456,6 +457,16 @@ mounted only into the console container. The endpoint is not published on the ho
 is created once, left by `down`, and carries no credentials. The console starts the managed
 `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, active dir read-only at `/tools`) and
 reports it at `GET /api/toolhost`; no registry file or mount is involved ([Run it](#run-it)).
+The active dir is a derived outbox-backed projection (`sync_tool_active`, wave 6): the console
+syncs it from DB active tools + candidates requiring each candidate manifest `name` to match the
+desired active name; active-dir mutations/syncs serialize on the process-local `tool_active_lock`
+(one console process per home; no cross-process lock) and run at startup (before the existing
+lazy toolhost rule), activation, DB-first revoke and the person-triggered reconcile; a failed
+activation rolls back from the DB active set (not blind remove-by-name); a persistently failing
+revoke active-dir removal can leave a stale dir a
+hot-reloading toolhost may still serve until a boundary/reconcile succeeds, last-good bytes can
+still be served while a candidate read fails, `lstat` non-not-found errors are treated as
+`Unknown`/absent (EACCES/EIO edge), and a failed startup sync does not block the lazy rule.
 Windows `up` removes a stale owned `limes-toolhost` before starting a fresh console, and
 `down` stops the bridge, removes the console container and then best-effort removes the owned
 `limes-toolhost` (only with the console's exact toolhost labels; a foreign same-name container

@@ -130,9 +130,13 @@ pub fn mark_outbox_failed(String, Array[Int64], String) -> Result[Int32, String]
 
 pub let outbox_action_refresh_mcp_catalogs : String
 
+pub let outbox_action_sync_tool_active : String
+
 pub fn outbox_counts(String) -> Result[OutboxCounts, String]
 
 pub let outbox_target_mcp_catalogs : String
+
+pub let outbox_target_tool_active : String
 
 pub fn read_repo_source_mode(String, String) -> Result[String?, String]
 

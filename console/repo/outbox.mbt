@@ -3,9 +3,12 @@
 /// schema-v7 `outbox` table in `<home>/console.db`.
 ///
 /// The outbox records derived-projection work enqueued in the same transaction as the
-/// registry/tool fact it describes (see `console/db/outbox.mbt`). This module maps the SQL
-/// adapter's rows to repository records and exposes the explicit read/mark use cases the
-/// server reconciler and API use: list newest-first by status, list open rows oldest-first,
+/// registry/tool fact it describes (see `console/db/outbox.mbt`) for two derived projections:
+/// MCP catalogs (`refresh_mcp_catalogs`, enqueued by the six MCP/tool/toolhost mutations) and
+/// tool active directories (`sync_tool_active`, enqueued by `activate_tool` and `revoke_tool`,
+/// which enqueue both a catalog and a tool-active row in one transaction). This module maps
+/// the SQL adapter's rows to repository records and exposes the explicit read/mark use cases
+/// the server reconciler and API use: list newest-first by status, list open rows oldest-first,
 /// count by state, count open rows for one action (the explicit-boundary force-write check),
 /// and mark rows done/failed by open action or by id. It does no task/model policy, no
 /// filesystem or network I/O and no secret access: it only records and transitions queue
@@ -13,8 +16,8 @@
 ///
 /// Rows carry a small fixed `detail_json` object and a bounded `last_error`; neither holds a
 /// secret, credential, value, argv or user content. `last_error` is factual failure text and
-/// may name the failed catalog path; it is exposed only through the person-token API and the
-/// console log, never through a model route, prompt or catalog.
+/// may name the failed catalog or active-directory path; it is exposed only through the
+/// person-token API and the console log, never through a model route, prompt or catalog.
 
 ///|
 /// One transactional-outbox row in the repository's own vocabulary: the fact that changed
@@ -50,6 +53,14 @@ pub let outbox_action_refresh_mcp_catalogs : String = "refresh_mcp_catalogs"
 ///|
 /// The target of the derived MCP catalog projection (`<home>/mcp/catalogs/`).
 pub let outbox_target_mcp_catalogs : String = "mcp/catalogs"
+
+///|
+/// The action that asks the reconciler to sync the derived tool active directories.
+pub let outbox_action_sync_tool_active : String = "sync_tool_active"
+
+///|
+/// The target of the derived tool active-directory projection (`<home>/tools/active/`).
+pub let outbox_target_tool_active : String = "tools/active"
 
 ///|
 fn outbox_entry_from_row(row : @db.OutboxRow) -> OutboxEntry {
@@ -120,7 +131,8 @@ pub fn outbox_counts(home : String) -> Result[OutboxCounts, String] {
 ///|
 /// The number of non-done outbox rows for one action. The server uses this as the
 /// explicit-boundary force-write check: a non-zero count means an enqueued fact change still
-/// needs an actual materialization even when the effective control signature is unchanged.
+/// needs an actual materialization for that projection even when the effective control
+/// signature is unchanged.
 pub fn count_open_outbox_action(
   home : String,
   action : String,

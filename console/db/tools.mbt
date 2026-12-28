@@ -514,7 +514,7 @@ pub fn get_tool_build(
 }
 
 ///|
-/// Activate a tool and create its capability grant in one transaction.
+/// Activate a tool and create its capability grant in one atomic transaction.
 ///
 /// The callers generate the grant id (`tg_<24hex>`); `scope` is `"session"` or `"shared"`,
 /// `grant_kind` is `"auto"` or `"person"`, and `capabilities_json` is the granted set
@@ -528,9 +528,10 @@ pub fn get_tool_build(
 ///     must be present/non-empty; for `scope="shared"` `session_id` is cleared to NULL.
 ///
 /// The caller appends the `tool_granted`/`tool_activated` control events afterwards.
-/// The same transaction enqueues one `refresh_mcp_catalogs` outbox row
-/// (`fact_kind="tool"`, `fact_id=id`, `created_at=ts`); a failed outbox insert rolls the
-/// activation and grant back.
+/// The same transaction enqueues two outbox rows for the tool fact (`fact_kind="tool"`,
+/// `fact_id=id`, `created_at=ts`): first `refresh_mcp_catalogs` (target `mcp/catalogs`),
+/// then `sync_tool_active` (target `tools/active`), both with reason `activate_tool`. A
+/// failed insert of either row rolls the activation, the grant and both rows back.
 pub fn activate_tool(
   home : String,
   id : String,
@@ -636,6 +637,14 @@ pub fn activate_tool(
         Err(error) => return Err(prefix + error)
         Ok(_) => ()
       }
+      match
+        enqueue_outbox_conn(
+          conn, ts, outbox_fact_kind_tool, id, outbox_action_sync_tool_active, outbox_target_tool_active,
+          "activate_tool",
+        ) {
+        Err(error) => return Err(prefix + error)
+        Ok(_) => ()
+      }
       Ok(())
     })
   })
@@ -683,10 +692,12 @@ pub fn reject_tool(
 
 ///|
 /// Revoke an active tool (`active` → `revoked`): sets the tool's `revoked_at=ts` and the
-/// tool's live grant's `revoked_at=ts` in one transaction (removing the active artifact
-/// directory is the caller's job). Any other state is an error. The same transaction
-/// enqueues one `refresh_mcp_catalogs` outbox row (`fact_kind="tool"`, `fact_id=id`,
-/// `created_at=ts`); a failed outbox insert rolls the revocation back.
+/// tool's live grant's `revoked_at=ts` in one atomic transaction (removing the active
+/// artifact directory is the caller's job). Any other state is an error. The same
+/// transaction enqueues two outbox rows for the tool fact (`fact_kind="tool"`,
+/// `fact_id=id`, `created_at=ts`): first `refresh_mcp_catalogs` (target `mcp/catalogs`),
+/// then `sync_tool_active` (target `tools/active`), both with reason `revoke_tool`. A
+/// failed insert of either row rolls the revocation, the grant update and both rows back.
 pub fn revoke_tool(
   home : String,
   id : String,
@@ -732,6 +743,14 @@ pub fn revoke_tool(
         enqueue_outbox_conn(
           conn, ts, outbox_fact_kind_tool, id, outbox_action_refresh_mcp_catalogs,
           outbox_target_mcp_catalogs, "revoke_tool",
+        ) {
+        Err(error) => return Err(prefix + error)
+        Ok(_) => ()
+      }
+      match
+        enqueue_outbox_conn(
+          conn, ts, outbox_fact_kind_tool, id, outbox_action_sync_tool_active, outbox_target_tool_active,
+          "revoke_tool",
         ) {
         Err(error) => return Err(prefix + error)
         Ok(_) => ()

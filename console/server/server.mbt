@@ -97,9 +97,10 @@ fn install_durable_secret_read_port() -> Unit {
 
 ///|
 /// Build the server state for one configuration and launcher. Registries are read from
-/// `console.db` (ADR 0035); startup starts the managed toolhost idempotently on the socket
-/// backend when no external override is set, then derives the provider control and the
-/// first MCP catalogs. Registry failures are warnings, never a failed startup.
+/// `console.db` (ADR 0035); startup syncs the derived tool active directories, starts the
+/// managed toolhost idempotently on the socket backend when no external override is set, then
+/// derives the provider control and MCP catalogs. Registry/projection failures are warnings,
+/// never a failed startup.
 async fn build_state(
   config : @core.Config,
   launcher : @launcher.Launcher,
