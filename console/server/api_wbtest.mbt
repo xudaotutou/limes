@@ -268,10 +268,7 @@ async fn install_fake_podman(home : String) -> String {
 #cfg(platform="windows")
 async fn install_fake_podman(home : String) -> String {
   let sep = "\\"
-  let root = @core.join_path(home, "fake-podman").replace_all(
-    old="/",
-    new=sep,
-  )
+  let root = @core.join_path(home, "fake-podman").replace_all(old="/", new=sep)
   let bin = root + sep + "bin"
   let state = root + sep + "state"
   @fs.mkdir(bin, recursive=true, allow_existing=true)

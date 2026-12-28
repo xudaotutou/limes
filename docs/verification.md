@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1931 shell checks + 265 Rust tests + 831 MoonBit tests, all offline
+just check   # 1931 shell checks + 265 Rust tests + 833 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -30,8 +30,8 @@ below say what each suite covers, not how many lines it prints.
 **Totals on main (post-v0.21.2):** **1931** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the total to 1931 shell checks; waves 4 and 5 add no shell check or gate line),
-**265** Rust tests, **831** MoonBit tests on main (wasm 116, js **111**, native **604**; console **542**
-= src 98, server **95**, core 66, launcher **146**, session 41, db **57**, repo **2**, durable **37**; wave 5 moved 10 tests from launcher to durable with no net total change: launcher −6 tools −4 secrets, durable +6 tools +4 secret write/delete), **111** UI js tests, **1,593**
+**265** Rust tests, **833** MoonBit tests on main (wasm 116, js **111**, native **606**; console **544**
+= src 98, server **95**, core 66, launcher **148**, session 41, db **57**, repo **2**, durable **37**; wave 5 moved 10 tests from launcher to durable with no net total change: launcher −6 tools −4 secrets, durable +6 tools +4 secret write/delete; the Windows-safe test port then splits two skill-symlink assertions into their own `#cfg(not(platform="windows"))` tests, adding launcher +2 and taking the total to 833), **111** UI js tests, **1,593**
 wire assertions, **151** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
 151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
@@ -618,8 +618,8 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 831** = wasm 116 + js **111** + native **604** (console **542** =
-  src 98, server **95**, core 66, launcher **146**, session 41, db **57**, repo **2**, durable **37**; gateway 54;
+  **MoonBit totals on main: 833** = wasm 116 + js **111** + native **606** (console **544** =
+  src 98, server **95**, core 66, launcher **148**, session 41, db **57**, repo **2**, durable **37**; gateway 54;
   forge 8). **Wave 4 (2026-12-27)** adds **18**: `console/db` +9 (`outbox_wbtest.mbt`),
   `console/repo` +2 (`outbox_wbtest.mbt` — the package's first tests), `console/server` +7
   (`outbox_wbtest.mbt`, including the startup explicit-boundary restart test), with no shell
@@ -628,7 +628,12 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   launcher −10 (tools −6, secrets −4) and durable +10 (tools +6, secret write/delete +4;
   durable secrets total 6 including the 2 read/health tests), so launcher is **146** and
   durable **37**; the visible suite total is unchanged (`durable 37 + launcher 146 + server
-  95 = 278` passed for the touched packages). ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
+  95 = 278` passed for the touched packages at wave 5). The subsequent Windows-safe test port
+  splits two existing skill-symlink assertions into their own POSIX-only tests (`skills: a
+  symlink inside a skill is refused (never followed)` and `skills: skill_delete unlinks a
+  symlink skill entry without following it`), adding **launcher +2 → 148** and **MoonBit +2 →
+  833** (native 606); `durable 37 + launcher 148 + server 95 = 280` passes for the touched
+  packages, and shell/Node counts are unchanged (1931/151). ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
   closure on 2026-12-27 adds `console/durable` +13, `console/server` +2

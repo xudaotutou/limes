@@ -1202,7 +1202,7 @@ test "bridge: grant table evicts oldest at 64 and baselines pick the newest snap
 /// Assert the bridge state file has POSIX mode 0600. Windows has no POSIX permission bits,
 /// so only the portable atomic/token-free/parsing assertions run there.
 #cfg(not(platform="windows"))
-async fn assert_bridge_state_mode_0600(path : String) -> Unit raise {
+async fn assert_bridge_state_mode_0600(path : String) -> Unit {
   match
     @launcher.run_program(
       "stat",

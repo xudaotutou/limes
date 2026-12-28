@@ -77,7 +77,8 @@ UI, rows never pruned). **Wave 5 — Phase 2a (2026-12-28)** moves the **console
 (read/health + write/delete, `console/durable/secrets.mbt`; sole production secret-value
 reader/writer) and the **tool artifact store** (manifest validation + candidates/active,
 `console/durable/tools.mbt`) out of `console/launcher`; server calls `@durable`; 10 tests move
-with the modules (launcher **146**, durable **37**; MoonBit **831** unchanged); the toolhost stays
+with the modules (launcher **146**, durable **37**; MoonBit **831** unchanged at wave 5; the
+later Windows-safe test port adds 2 launcher skill-symlink tests → launcher 148 / MoonBit 833); the toolhost stays
 runtime and reads `active/` read-only; active dirs are still explicit-boundary, not outbox-backed;
 no schema/API/route/audit/WIT change. Remaining: the **remaining** main file store (`files.mbt`,
 `human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`, `skills.mbt`) and toolhost lifecycle still
@@ -1300,8 +1301,9 @@ active dirs are not outbox-backed.
   `ok` lines, 94 files / 8 manifests, server/launcher `@db` 0/0, core filesystem-free.
   `console/durable/moon.pkg` aliases `async/fs` as `@afs`, adds `x/crypto` and test-only
   `async/process`; `console/launcher/moon.pkg` imports durable test-only. MoonBit **831**
-  unchanged (wasm 116 / js 111 / native 604; console **542** = src 98, server **95**, core 66,
-  launcher **146** (was 156), session 41, db **57**, repo **2**, durable **37** (was 27); gateway
+  at wave 5, then **833** after the Windows-safe test port adds 2 launcher skill-symlink tests
+  (wasm 116 / js 111 / native 606; console **544** = src 98, server **95**, core 66,
+  launcher **148** (was 156), session 41, db **57**, repo **2**, durable **37** (was 27); gateway
   54; forge 8); shell **1931**; 37 ADRs; 25 audit actions; 20 interfaces; 43 golden. Wave 5 moves
   **10 tests** with no net total: launcher −10 (tools −6, secrets −4), durable +10 (tools +6,
   secret write/delete +4; durable secrets total 6 incl. 2 read/health). `durable 37 + launcher

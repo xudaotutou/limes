@@ -66,7 +66,9 @@ async fn skill_db_exec(home : String, sql : String) -> Bool {
 /// List a directory for assertions (sorted, empty when missing).
 #cfg(not(platform="windows"))
 async fn skill_list_dir(path : String) -> Array[String] {
-  @fs.readdir(path, sort=true) catch { _ => [] }
+  @fs.readdir(path, sort=true) catch {
+    _ => []
+  }
 }
 
 ///|

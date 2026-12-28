@@ -212,7 +212,7 @@ async fn file_mode(path : String) -> String {
 /// Assert `path` has owner-only POSIX mode 0600. Windows has no POSIX permission bits, so
 /// this assertion is POSIX-only; the portable assertions around it still run everywhere.
 #cfg(not(platform="windows"))
-async fn assert_posix_file_mode_0600(path : String) -> Unit raise {
+async fn assert_posix_file_mode_0600(path : String) -> Unit {
   let mode = file_mode(path)
   if mode != "600" {
     fail("expected " + path + " to have mode 600, got " + mode)

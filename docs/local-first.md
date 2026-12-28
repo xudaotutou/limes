@@ -1190,7 +1190,9 @@ the managed toolhost's `tools/state/idempotency.json`).
   API/type/constant names, behavior, error text, `0755`/`0644` modes and `<home>/tools/` layout); `console/server/tool_control.mbt`
   and `mcp_registry.mbt` call `@durable`, and launcher `toolhost_wbtest.mbt` imports durable test-only. Production durable imports no
   core/repo, does no DB work and spawns nothing (`async/process` is test-only for `stat -c %a` checks). No schema/API/route/audit/WIT
-  change; 10 tests move (launcher **146**, durable **37**; MoonBit **831**, shell **1931** unchanged). **Freehand:** durable is the
+  change; 10 tests move (launcher **146**, durable **37**; MoonBit **831**, shell **1931** unchanged at
+  wave 5; the later Windows-safe test port adds 2 launcher skill-symlink tests → launcher 148 /
+  MoonBit 833). **Freehand:** durable is the
   only production secret-value reader/writer (writes only from the person-authenticated registry API; reads only via core's
   `SecretReadPort`/person-triggered discovery; never DB/audit/logs/argv/catalog/errors; no new route; the model can't call it), and
   tool candidates/active are host-owned derived files written only at explicit validated proposal/activation/revoke boundaries (the

@@ -1828,10 +1828,7 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
   @debug.assert_eq(
     report_snapshot,
     join_path(
-      join_path(
-        join_path(artifacts_root(home, session), report_id),
-        "outputs",
-      ),
+      join_path(join_path(artifacts_root(home, session), report_id), "outputs"),
       "report.md",
     ),
   )

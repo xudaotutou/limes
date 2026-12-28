@@ -96,7 +96,8 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   `tool_control.mbt`/`mcp_registry.mbt` call `@durable` for the tool store and
   `tools_active_nonempty`; `console/launcher/{secrets,tools}.mbt` and their tests are removed
   (10 tests move with the modules: launcher 156→146, durable 27→37; MoonBit total **831**
-  unchanged); durable is the sole secret-value reader/writer (person-action writes, core-port
+  at wave 5, **833** after the later Windows-safe test port adds 2 launcher skill-symlink
+  tests); durable is the sole secret-value reader/writer (person-action writes, core-port
   reads; no value in DB/audit/logs/argv/catalog/errors) and writes tool candidates/active only
   at explicit validated proposal/activation/revoke boundaries (model cannot write the store;
   toolhost reads `active/` read-only; tool active dirs are **not outbox-backed**); production
@@ -528,8 +529,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43 Secrets/Retention/provider-gap
   + 7 disabled-provider/retry/artifact + 3 New-form provider assertions + 4 MCP Discover tools
   + 4 Proposals badge/served + 3 secret-health + 7 skills lifecycle + 2 in-view Proposals
-  served-refresh + 1 skills delete-while-editing assertion). Console package tests total **542** (src 98, server **95**, core 66,
-  launcher **146**, session 41, db **57**, repo **2**, durable **37**); gateway 54, forge 8; Node **151** tests (Bun; 151 pass on POSIX, 138 pass + 13 POSIX-only skips on Windows; CI runs `node --test`);
+  served-refresh + 1 skills delete-while-editing assertion + 2 Windows-safe skill-symlink tests
+  split into their own `#cfg(not(platform="windows"))` cases). Console package tests total **544** (src 98, server **95**, core 66,
+  launcher **148**, session 41, db **57**, repo **2**, durable **37**); gateway 54, forge 8; Node **151** tests (Bun; 151 pass on POSIX, 138 pass + 13 POSIX-only skips on Windows; CI runs `node --test`);
   `tests/host_bridge_tests.sh`
   (`just bridge-test`, **382** checks) drives the Linux bridge with `LIMES_HOST_BRIDGE_PICKER`;
   container smoke covers the lifecycle and `null` (**817** container assertions; Docker/CI-only,
@@ -658,15 +660,15 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1931`, `EXPECTED_MOON_TESTS=831`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1931`, `EXPECTED_MOON_TESTS=833`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
   and component version lines. Current v0.21.2: **1931** shell checks, **265** Rust tests,
-  **831** MoonBit tests (wasm 116 / js **111** / native **604**; console **542** = src 98,
-  server **95**, core 66, launcher **146**, session 41, db **57**, repo **2**, durable **37**; gateway 54; forge 8), **111** UI js
+  **833** MoonBit tests (wasm 116 / js **111** / native **606**; console **544** = src 98,
+  server **95**, core 66, launcher **148**, session 41, db **57**, repo **2**, durable **37**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**
   (all candidate-recorded; strict runtime protocol green), **37** ADRs; version **0.21.2**
   (current tag; these totals are on main after v0.21.2; tags run only `release.yml`; all views

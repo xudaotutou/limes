@@ -681,7 +681,8 @@ the console secret store (`secrets.mbt`, sole value owner; async `@afs`) and the
 validation + candidates/active; async `@afs`) moved out of `console/launcher`; server `registries.mbt` calls `@durable` for secret
 write/delete/`is_secret_id` and `tool_control.mbt`/`mcp_registry.mbt` call `@durable` for the tool store/`tools_active_nonempty`;
 launcher imports durable test-only and keeps no secret-store/tool-artifact module; no schema/API/route/audit/WIT change; 10 tests
-move (launcher 146, durable 37; MoonBit 831 unchanged). **Freehand (secret store + tool artifacts):** durable is the only
+move (launcher 146, durable 37; MoonBit 831 unchanged at wave 5; the later Windows-safe test
+port adds 2 launcher skill-symlink tests → launcher 148 / MoonBit 833). **Freehand (secret store + tool artifacts):** durable is the only
 production secret-value reader/writer (writes only from the person-authenticated registry API; reads only through core's
 `SecretReadPort` for leases and person-triggered discovery; values never in DB/audit/logs/argv/catalog/errors; the stable
 missing/invalid-id/symlink/non-regular/no-dir errors omit the secret-file path, while some underlying `x/fs` errors may include the

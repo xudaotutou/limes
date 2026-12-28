@@ -81,10 +81,7 @@ async test "declared artifacts: a declaration under outputs/ replaces the conven
   @debug.assert_eq(
     snapshot,
     join_path(
-      join_path(
-        join_path(artifacts_root(home, session), report.id),
-        "outputs",
-      ),
+      join_path(join_path(artifacts_root(home, session), report.id), "outputs"),
       "report.md",
     ),
   )
@@ -124,10 +121,7 @@ async test "declared artifacts: a declaration outside outputs/ is an additional 
   @debug.assert_eq(
     snapshot,
     join_path(
-      join_path(
-        join_path(artifacts_root(home, session), data.id),
-        "analysis",
-      ),
+      join_path(join_path(artifacts_root(home, session), data.id), "analysis"),
       "data.csv",
     ),
   )
@@ -396,10 +390,7 @@ async test "declared artifacts: same sha reuses the id and updates from/title; c
     None => fail("declared data missing")
   }
   let data_snapshot = join_path(
-    join_path(
-      join_path(artifacts_root(home, session), data_id),
-      "analysis",
-    ),
+    join_path(join_path(artifacts_root(home, session), data_id), "analysis"),
     "data.csv",
   )
   @debug.assert_eq(fh_read_text_file(data_snapshot), "data v1")

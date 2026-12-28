@@ -212,7 +212,7 @@ async fn with_app(
 /// On other platforms a failed symlink is a test failure.
 #cfg(not(platform="windows"))
 async fn test_try_symlink(target : String, path : String) -> Bool {
-  @fs.symlink(target=target, path)
+  @fs.symlink(target~, path)
   true
 }
 
@@ -220,7 +220,7 @@ async fn test_try_symlink(target : String, path : String) -> Bool {
 #cfg(platform="windows")
 async fn test_try_symlink(target : String, path : String) -> Bool {
   try {
-    @fs.symlink(target=target, path)
+    @fs.symlink(target~, path)
     true
   } catch {
     _ => false

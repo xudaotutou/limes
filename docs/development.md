@@ -144,7 +144,8 @@ owns manifest validation plus the candidates/active store (`console/launcher/too
 server `tool_control.mbt` and `mcp_registry.mbt` call `@durable`; launcher keeps
 `@launcher.now_seconds`/`random_id`/`sha256_hex` and imports durable test-only). No schema, API,
 route, audit action, WIT or interface change; tests move 10 from launcher to durable with no net
-total (launcher 146, durable 37; MoonBit 831). The layer gate still prints 7 `ok` lines and walks
+total (launcher 146 at wave 5, durable 37; MoonBit 831 at wave 5; the later Windows-safe test
+port adds 2 launcher skill-symlink tests → launcher 148 / MoonBit 833). The layer gate still prints 7 `ok` lines and walks
 **94** production files / 8 manifests (net −1: launcher loses two files, durable gains
 `tools.mbt`); the security gate scans both `@fs.` and `@afs.` writes and allows durable writes
 only in `console/durable/{retention,mcp_catalog,secrets,tools}.mbt`. The remaining target

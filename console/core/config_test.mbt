@@ -160,10 +160,7 @@ test "config: home is LIMES_HOME else the user home/.limes, and ui_dist defaults
   )
 
   // A trailing slash on the user-home variable does not double the separator.
-  let config = must_ok(
-    [(@core.TOKEN_VAR, "t"), (base_var, base + "/")],
-    None,
-  )
+  let config = must_ok([(@core.TOKEN_VAR, "t"), (base_var, base + "/")], None)
   assert_eq(config.home, expected_home)
 
   // Whitespace-only user home is unset.
@@ -201,11 +198,7 @@ test "config: home is LIMES_HOME else the user home/.limes, and ui_dist defaults
 
   // An explicit home override (used by fixtures) wins over both.
   let config = must_ok(
-    [
-      (@core.TOKEN_VAR, "t"),
-      (base_var, base),
-      (@core.HOME_VAR, "/state"),
-    ],
+    [(@core.TOKEN_VAR, "t"), (base_var, base), (@core.HOME_VAR, "/state")],
     Some("/fixture/home"),
   )
   assert_eq(config.home, "/fixture/home")
