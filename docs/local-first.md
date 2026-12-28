@@ -901,17 +901,32 @@ file/human-file endpoints are not called, and a repo/project create is refused 4
 
 The five imports have no file API: the agent reads and writes the workspace only through `work.execute` (`bash -lc`). A file, repository or project
 session is therefore a shell session; `git` is a console control-plane dependency, not an agent tool, and the agent sees the cloned repository only as
-files under `/work`. `work.execute` and batch commands take no per-command `workdir`/`env`; each `exec` is a fresh `bash -lc` in the task workdir
-(`$PWD`, and `$LIMES_WORKDIR` on the local runtime), so `cd`/exports do not persist — use `cd`/inline env or a task's `workdir`. A shell or agent
-task's `workdir` must stay inside the task workdir (relative, or absolute within it; created if missing; `..`, root/prefix and symlinks refused;
-agent tasks resolve it before the task is recorded), and `bwrap` also refuses a workdir equal to/inside the session or a symlinked workdir/session directory. The
-"session root unmounted" guarantee assumes the session directory is outside the bound workdir (the deployment's separate `/state` and `/work`); the
-CLI's nested `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind. stdin is `/dev/null`, `timeout_s` defaults to 120,
-combined output is capped at 1 MiB with `[output truncated at N bytes]` then `[exit N]`, and a plain or batch timeout keeps the partial output plus
-`[killed after Ns timeout]` and exit 124. A shell task's log path is shown as `$LIMES_SESSION_DIR/log/tasks/<id>.out`; `background:true` on an
-`exec` is a plain shell task and `stop_on`/`hang_s`/`stream` with it are rejected (`bad-background`). The local containment check does not apply to a
-remote provider's sandbox path (a remote shell task's `workdir` is passed as provider `cwd`, and remote `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may
-differ). The closed contract and remaining edges are in
+files under `/work`. `work.execute` and batch commands take no per-command `workdir`/`env` — sending either is rejected (`bad-workdir`/`bad-env`), not
+silently ignored; each `exec` is a fresh `bash -lc` in the task workdir (`$PWD`, and `$LIMES_WORKDIR` on the local runtime), so
+`cd`/exports do not persist — use `cd`/inline env or a task's `workdir`. A local shell or agent task's `workdir` must stay inside the
+task workdir (relative, or absolute within it; created if missing; `..`, root/prefix and symlinks refused; agent tasks resolve it before
+the task is recorded), and `bwrap` also refuses a workdir equal to/inside the session or a symlinked workdir/session directory. The
+"session root unmounted" guarantee assumes the session directory is outside the bound workdir (the deployment's separate `/state` and
+`/work`); the CLI's nested `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind. `stdin` is `/dev/null`
+(plain and batch), `timeout_s` defaults to 120 (clamped to 1–86400), combined output is capped at 1 MiB with `[output truncated at N bytes]`
+then `[exit N]`, and a plain or batch timeout keeps the partial output plus `[killed after Ns timeout]` and exit 124; a **local**
+background shell task that reaches its own `timeout_s` stays `Cancelled` but its log ends with `[killed after Ns timeout]`, distinguishing
+a timeout from a cancel or person stop (an explicit cancel leaves no marker); a remote provider's timeout state/log is provider-side
+(OpenSandbox maps exit 124 to `Done` and no host marker is appended). A shell task's log path is shown as
+`$LIMES_SESSION_DIR/log/tasks/<id>.out` — the prompt says it is readable with a normal command in local sessions, while a remote
+provider's path may be a URL (and `task all` prints a finished shell task's line once); `background:true` on an `exec` is a plain shell
+task and `stop_on`/`hang_s`/`stream` with it, on a batch, on a task or on `done` are rejected with typed reasons rather than dropped
+(watch fields are refused by presence, including `null`/`false`/empty), as are task `background`/`env`, a non-spawn task `workdir`
+(`bad-workdir: workdir belongs on a task spawn, not on op <op>`), mixed background/foreground batches (`bad-batch-mix`; homogeneous
+all-background/all-foreground batches are accepted and the prompt states the rule), `done` extras (`bad-workdir`/`bad-env`/
+`bad-background`/`bad-watch`), non-boolean `background` and non-string `workdir`; `background:null`/`workdir:null` count as absent, and
+null stop fields on a single exec keep their typed rejections. A remote shell task's `workdir` is a **POSIX absolute sandbox path**:
+trimmed, blank means absent, and anything not starting with `/` — relative or Windows-style `C:\work` — is refused (`a remote shell
+task's workdir must be an absolute path in the sandbox`); it is passed as provider `cwd` with no local containment/creation, and remote
+`$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ. Journal `task.requested` carries the requested `workdir` as null or a string (the `jq`
+path is `.data.workdir`); the resolved actual directory is recorded in a local shell task's `exec_log` and in an agent task's child
+command facts only when the child runs commands — `task.started` has no `workdir`, and a remote shell task's provider `cwd` is not
+recorded. The closed contract and remaining edges are in
 [operations](operations.md#what-one-command-is-agent-bash-basics-closed-2026-12-28) and
 [limitations](limitations.md#runtime-loop-and-sandbox). `allow_shell: true` is required for `sources` and `project_id` (API clients), and the UI's Run commands toggle sets it only when
 the person ticks it — attaching files or choosing a repository/project never ticks it, and Create is blocked with a hint until it is ticked (P0.1). A
@@ -1254,10 +1269,12 @@ the managed toolhost's `tools/state/idempotency.json`).
   candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
   console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
   change; wave-6 package tests are **db 58, repo 3, durable 42, server 104** with console **560** and native **622**. The **agent bash
-  basics closure** (2026-12-28, including its P0/P1 containment follow-up) then adds 1 kernel prompt test, 1 Rust host unit test, 13
-  `tests/host_tests.sh` assertions and 3 `tests/local_sandbox_tests.sh` bwrap assertions, so current totals
-  are **850** MoonBit (wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust and **1947** shell checks; Node 151 unchanged;
-  production files 94; layer gate 7 `ok`/94/8; security gate 6 ok/94.
+  basics closure** (2026-12-28, including its P0/P1 containment and residual-closure follow-ups) then adds 1 kernel prompt test, 1
+  Rust host unit test, 23 `tests/host_tests.sh` assertions (226 `ok` lines; the previous 21 plus the `journal` requested-`workdir` and
+  explicit-cancel-no-marker checks, with mixed batch and non-spawn `workdir` folded into the rejected-fields check) and 3
+  `tests/local_sandbox_tests.sh` bwrap assertions (51 `ok` lines with bwrap; the protocol and prompt tests were updated, counts
+  unchanged), so current totals are **850** MoonBit (wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust and **1957**
+  shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6 ok/94.
 - **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
   workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use
   explicit-boundary materialization plus rollback-on-known-error without outbox rows; the pre-existing toolhost start/stop-before-row gap

@@ -107,22 +107,41 @@ mock-tested client are not a property.
   `$LIMES_SESSION_DIR/log/tasks/<id>.out`, which the model's shell can read (the bare relative path
   was not readable from the workdir). A single `exec` with `"background":true` is a plain shell task;
   `stop_on`/`hang_s`/`stream` with it are rejected as `bad-background` rather than silently dropped.
-  **Remaining edges:** `work.execute` and batch commands take no per-command `workdir` or `env` (use
-  `cd`/inline env or a task's `workdir`); a remote shell task's `workdir` depends on the provider
-  honoring `cwd` and the local containment check does not apply to the provider's sandbox path (real
-  OpenSandbox integration is deferred); `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` are set by the host for
-  local commands, while a remote image may carry different values (only `$LIMES_TRANSCRIPT` is injected
-  by the provider); a background shell task that reaches its
-  own `timeout_s` ends as `Cancelled`, the same state as an explicit `cancel`, and its log has the
-  partial output but no timeout marker; a remote `Task.at` is the provider's URL, not a readable path
-  (local `at` is session-relative and displayed with `$LIMES_SESSION_DIR/`); output truncation keeps
-  head and tail for plain/batch commands and only the tail for streaming ones; there is no PTY or
-  interactive stdin, and `&` jobs are still not a lifecycle. Tests: `tests/host_tests.sh` +13 assertions
-  (stdin EOF, timeout partial output + marker, shell-task workdir + `$LIMES_WORKDIR` parity, escaping
-  workdirs rejected for shell and agent tasks, readable log path, background+stop rejection),
-  `tests/local_sandbox_tests.sh` +3 bwrap assertions (task workdir/session-root/escape), one Rust unit
-  test (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt
-  test; current totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1947** shell
+  **Unsupported fields are rejected, not dropped (2026-12-28):** `exec`/batch `workdir`/`env`
+  (`bad-workdir`/`bad-env`), batch/task/done stop fields (`bad-batch-watch`/`bad-task-watch`/
+  `bad-watch`), top-level batch `background` (`bad-batch-background`; per-command background
+  still works), mixed background/foreground batches (`bad-batch-mix`), task/job/subagent
+  `background` (`bad-background`), task `env` (`bad-env`), non-spawn task `workdir`
+  (`bad-workdir`; it belongs on a spawn), done `workdir`/`env`/`background`, non-boolean
+  `background` and non-string task `workdir` all return typed reasons. Watch fields on
+  batch/task/background/done are refused by presence (including `null`/`false`/empty);
+  `background:null` and `workdir:null` still count as absent.
+  **Remaining edges:** `work.execute` and batch commands still take no per-command `workdir` or `env`
+  (sending either is rejected; use `cd`/inline env or a task's `workdir`); a remote shell task takes an
+  absolute POSIX sandbox `workdir` (trimmed, must start `/`; relative/Windows paths refused), passed
+  as `cwd` with no local containment/creation, and the provider may ignore `cwd` or carry its own
+  env (real OpenSandbox integration is deferred); agent tasks are always resolved locally (their
+  `workdir` is contained inside the session workdir and is not forwarded as provider `cwd`, so under
+  a remote provider their child commands use the provider's session cwd); `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` are set by the
+  host only for local commands (a remote image may differ; only `$LIMES_TRANSCRIPT` is injected); a
+  **local** background shell task that reaches its own `timeout_s` still ends as `Cancelled` (same
+  state as an explicit cancel), but its log ends with `[killed after Ns timeout]`; a remote provider
+  reports its own timeout state/URL (OpenSandbox maps exit 124 to Done and no host marker is
+  appended); a remote `Task.at` is the provider's URL, not a readable path (local `at` is
+  session-relative and displayed with `$LIMES_SESSION_DIR/`); output truncation keeps head and tail
+  for plain/batch commands and only the tail for streaming ones; there is no PTY or interactive
+  stdin, and `&` jobs are still not a lifecycle. The journal `task.requested` carries the requested
+  `workdir` (null or string); the resolved directory is in a local shell task's `exec_log` and in an
+  agent task's child command facts when it runs commands, not in `task.started`, and a remote
+  provider `cwd` is not recorded. Tests: `tests/host_tests.sh` +23 assertions (stdin EOF on
+  plain/batch, timeout partial output + marker on plain/batch, shell-task workdir + `$LIMES_WORKDIR`
+  parity, escaping workdirs rejected for shell and agent tasks, unsupported exec/batch/task fields
+  including mixed batches and non-spawn workdir rejected with no command run, timed-out task log
+  partial output + marker, cancel log no marker, `journal` requested workdir, `task all` path once,
+  readable log path, background+stop rejection), `tests/local_sandbox_tests.sh` +3 bwrap assertions
+  (task workdir/session-root/escape), one Rust unit test
+  (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt test;
+  current totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1957** shell
   checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships

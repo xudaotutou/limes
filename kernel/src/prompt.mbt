@@ -19,6 +19,8 @@ pub fn system_prompt(
   s = s +
     "{\"action\":\"exec\",\"commands\":[{\"shell\":\"<cmd>\",\"timeout_s\":<1-86400>}, ...]}\n\n"
   s = s +
+    "A batch runs together and takes no stop_on/hang_s/stream, no workdir/env and no top-level background; it is all foreground or all background (put \"background\":true on every command, mixing is rejected).\n\n"
+  s = s +
     "To stop a command early when its output shows the failure you are waiting for, add stop_on: a string or a list of up to 16 patterns (each up to 256 characters). The command is killed the moment its output contains any of them; if several are present when it stops, the first one in your list is the one reported.\n"
   s = s +
     "{\"action\":\"exec\",\"shell\":\"<cmd>\",\"stop_on\":[\"<text>\", ...],\"timeout_s\":<1-86400>}\n\n"
@@ -33,11 +35,11 @@ pub fn system_prompt(
   s = s +
     "Anything that should keep running after this turn becomes a task, and you get a handle at once:\n"
   s = s +
-    "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"<cmd>\",\"timeout_s\":<1-86400>}    (a command; timeout_s is when the runtime kills it; optional \"workdir\" runs it in a subdirectory)\n"
+    "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"<cmd>\",\"timeout_s\":<1-86400>}    (a command; timeout_s kills it; optional \"workdir\": local relative or absolute inside the task workdir, remote shell task an absolute sandbox path)\n"
   s = s +
-    "A single exec with \"background\":true is shorthand for a shell task; stop_on, hang_s and stream apply only to foreground commands.\n"
+    "A single exec with \"background\":true is shorthand for a shell task; stop_on, hang_s and stream apply only to a single foreground exec (batch/task/background carrying them is rejected).\n"
   s = s +
-    "A command's output goes to a log file (you get its path; in local sessions it is under $LIMES_SESSION_DIR, e.g. $LIMES_SESSION_DIR/log/tasks/1.out); read it with a normal command when you care. A shell task's \"workdir\" must stay inside the task working directory (relative, or absolute within it) and is created if missing; '..' and symlinks are refused.\n"
+    "A command's output goes to a log file (you get its path; in local sessions it is under $LIMES_SESSION_DIR, e.g. $LIMES_SESSION_DIR/log/tasks/1.out, readable with a normal command; a remote provider's path may be a URL). A local a shell task's \"workdir\" must stay inside the task working directory (relative or absolute within it; created if missing; '..' and symlinks refused); a remote shell task takes an absolute sandbox path. A local shell task timing out ends cancelled like a cancel; its log ends with [killed after Ns timeout].\n"
   if subagents && harnesses.length() > 0 {
     s = s +
       "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\",\"harness\":\"<one of the loops below>\",\"spec\":\"<what it should do>\"}    (another copy of you: its own context, its own session)\n"
@@ -68,7 +70,7 @@ pub fn system_prompt(
   s = s +
     "The command runs as bash -lc in the task working directory ($PWD, and $LIMES_WORKDIR on the local runtime) and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it.\n\n"
   s = s +
-    "Each exec is a fresh shell: cd and environment exports do not persist to the next command, so combine them in one line or use a task's workdir. stdin is closed (/dev/null), so a command waiting for input hangs until its timeout; pass input as arguments, files or a heredoc. timeout_s defaults to 120 if omitted; output is capped at 1 MiB by default (a [output truncated at N bytes] marker says so) and ends with [exit N].\n\n"
+    "Each exec is a fresh shell: cd and environment exports do not persist to the next command, so combine them in one line or use a task's workdir. exec and batch take no workdir/env (sending either is rejected); use cd or inline env. stdin is closed (/dev/null), so a command waiting for input hangs until its timeout; pass input as arguments, files or a heredoc. timeout_s defaults to 120 if omitted; output is capped at 1 MiB by default (a [output truncated at N bytes] marker says so) and ends with [exit N].\n\n"
   s = s +
     "When the host allows it, each command runs in its own process namespace: ps shows only that command, and you cannot signal the runtime or anything outside it. Use the task action for work that must outlive a turn.\n\n"
   s = s + "Every observation ends with one status line, for example:\n"

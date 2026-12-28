@@ -1475,7 +1475,9 @@ fn apply_human_stop(
 }
 
 /// Run a command in the background: its output goes straight to a log file, and the caller
-/// gets the exit code plus whether *we* stopped it (deadline, a person's brake, or cancel).
+/// gets the exit code, whether *we* stopped it (deadline, a person's brake, or cancel), and
+/// whether the deadline was what stopped it (so the task can mark its log and the model can
+/// tell a timeout from a cancel).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_shell_report(
     workdir: &Path,
@@ -1485,7 +1487,7 @@ pub async fn run_shell_report(
     session: &Path,
     log_abs: &Path,
     killed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<(u32, String, bool)> {
+) -> Result<(u32, bool, bool)> {
     if let Some(error) = permission_denied(shell) {
         return Err(error);
     }
@@ -1528,6 +1530,7 @@ pub async fn run_shell_report(
     }
 
     let mut stopped_by_us = false;
+    let mut timed_out = false;
     let status = match tokio::time::timeout(
         std::time::Duration::from_secs(u64::from(timeout_s.max(1))),
         child.wait(),
@@ -1550,6 +1553,7 @@ pub async fn run_shell_report(
             }
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
             stopped_by_us = true;
+            timed_out = true;
             None
         }
     };
@@ -1564,7 +1568,7 @@ pub async fn run_shell_report(
         stopped_by_us = true;
     }
     let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
-    Ok((code, String::new(), stopped_by_us))
+    Ok((code, stopped_by_us, timed_out))
 }
 
 /// Send a signal to the command's whole process group.
@@ -2571,6 +2575,23 @@ fn register_remote_task(
     Ok(abi_task_from_remote(task, wit_id))
 }
 
+/// A remote shell task's `workdir` must be an absolute path in the provider's sandbox: the
+/// host has no provider workdir to resolve a relative path against and creates nothing
+/// there. Sandbox paths are POSIX (the OpenSandbox backend requires a leading `/`), so this
+/// checks `/` rather than the host OS's `Path::is_absolute`; whitespace is trimmed like local
+/// task workdirs. Local shell tasks keep relative/inside-workdir resolution.
+fn remote_shell_workdir(workdir: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = workdir.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if !raw.starts_with('/') {
+        return Err(
+            "a remote shell task's workdir must be an absolute path in the sandbox".to_string(),
+        );
+    }
+    Ok(Some(raw.to_string()))
+}
+
 /// The remote half of `work.spawn`: one `bash -lc` in the provider's sandbox, no harness.
 /// A task `workdir` is handed to the provider as `cwd` (the OpenSandbox backend passes it on;
 /// a provider that ignores `cwd` keeps its session workdir — see `sandbox.rs` mismatch 3).
@@ -3016,6 +3037,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                     "kind": kind_label,
                     "label": spec.chars().take(512).collect::<String>(),
                     "timeout_s": timeout_s,
+                    "workdir": workdir.clone(),
                     "harness": harness,
                 }),
             );
@@ -3032,12 +3054,16 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
             // An `agent` task is a wasm component this process drives, whichever backend runs
             // its commands; only a shell task can be handed to a remote provider.
             if matches!(kind, abi::TaskKind::Shell) && state.sandbox.label() != "local" {
+                let task_workdir = match remote_shell_workdir(workdir.as_deref()) {
+                    Ok(dir) => dir,
+                    Err(error) => return Plan::Local(Err(error)),
+                };
                 return Plan::Remote {
                     sandbox: state.sandbox.clone(),
                     remote_tasks: state.remote_tasks.clone(),
                     exec_log: state.exec_log.clone(),
                     workdir: state.workdir.clone(),
-                    task_workdir: workdir.clone(),
+                    task_workdir,
                     spec,
                     timeout_s: timeout_s.unwrap_or(120),
                 };
@@ -5559,7 +5585,7 @@ mod tests {
             map.clone(),
             exec_log,
             dir.clone(),
-            Some("sub".to_string()),
+            Some("/work/sub".to_string()),
             "echo hi".to_string(),
             30,
         )
@@ -5567,8 +5593,19 @@ mod tests {
         .expect("a remote shell task");
         assert_eq!(
             fake.spawned_workdir.lock().expect("spawned workdir").clone(),
-            Some(Some("sub".to_string())),
+            Some(Some("/work/sub".to_string())),
             "a shell task workdir must reach the provider as its cwd"
+        );
+        // A relative remote workdir is refused: there is no provider workdir to resolve it
+        // against, and the host creates nothing in the sandbox. Sandbox paths are POSIX, so
+        // a Windows-style drive path is refused too, and whitespace is trimmed like local
+        // task workdirs.
+        assert!(remote_shell_workdir(Some("sub")).is_err());
+        assert!(remote_shell_workdir(Some("C:\\work")).is_err());
+        assert_eq!(remote_shell_workdir(Some("   ")).expect("blank"), None);
+        assert_eq!(
+            remote_shell_workdir(Some(" /work/sub ")).expect("an absolute path is accepted"),
+            Some("/work/sub".to_string())
         );
         assert_eq!(handle.id, REMOTE_TASK_BIT | 9);
         assert_eq!(handle.at, "/work/.limes-tasks/9.out");

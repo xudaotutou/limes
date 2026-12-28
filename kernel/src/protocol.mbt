@@ -77,6 +77,73 @@ fn field_bool(j : Json, k : String) -> Bool? {
 }
 
 ///|
+/// Whether a field is present with a non-null value. Used for fields an action does not
+/// accept: a non-null value must be rejected, not silently dropped.
+fn has_value(j : Json, k : String) -> Bool {
+  match obj_field(j, k) {
+    Some(Null) => false
+    Some(_) => true
+    None => false
+  }
+}
+
+///|
+/// Whether a field is present at all, including an explicit `null`. Watch fields on actions
+/// without a watcher (batch/task/background/done) use this: writing `stop_on: null` or
+/// `stream: false` there still means the model expected a watcher, so it is refused.
+fn present(j : Json, k : String) -> Bool {
+  match obj_field(j, k) {
+    Some(_) => true
+    None => false
+  }
+}
+
+///|
+/// Read `background`: true/false or absent (null counts as absent). A wrong type is rejected
+/// rather than read as false, because the model asked for background work it will not get.
+fn parse_background(j : Json) -> Result[Bool, String] {
+  match field_bool(j, "background") {
+    Some(flag) => Ok(flag)
+    None =>
+      match obj_field(j, "background") {
+        None => Ok(false)
+        Some(Null) => Ok(false)
+        Some(_) =>
+          Err(emit_error("bad-background", "background must be true or false"))
+      }
+  }
+}
+
+///|
+/// Fields a task action never accepts: it is background work already, has no output
+/// watcher, and takes no environment map. Rejecting them keeps a model from believing
+/// they applied.
+fn task_extra_error(env : Json) -> String? {
+  if has_value(env, "background") {
+    return Some(
+      emit_error(
+        "bad-background", "a task is background work already; background belongs on a foreground exec",
+      ),
+    )
+  }
+  if present(env, "stop_on") || present(env, "hang_s") || present(env, "stream") {
+    return Some(
+      emit_error(
+        "bad-task-watch", "a task has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+      ),
+    )
+  }
+  if has_value(env, "env") {
+    return Some(
+      emit_error(
+        "bad-env", "a task has no env field; set variables inline in the shell",
+      ),
+    )
+  }
+  None
+}
+
+///|
 fn parse_json(s : String) -> Json? {
   Some(@json.parse(s)) catch {
     _ => None
@@ -366,6 +433,28 @@ fn compile_batch(list : Array[Json]) -> String {
   let backgrounds : Array[Bool] = []
   for i in 0..<n {
     let c = list[i]
+    if has_value(c, "workdir") {
+      return emit_error(
+        "bad-workdir",
+        "command \{i} has no workdir field; cd inside its shell or use a task's workdir",
+      )
+    }
+    if has_value(c, "env") {
+      return emit_error(
+        "bad-env",
+        "command \{i} has no env field; set variables inline in its shell",
+      )
+    }
+    if present(c, "stop_on") || present(c, "hang_s") || present(c, "stream") {
+      return emit_error(
+        "bad-batch-watch",
+        "command \{i}: stop_on, hang_s and stream apply only to a single foreground exec",
+      )
+    }
+    let background = match parse_background(c) {
+      Ok(flag) => flag
+      Err(error) => return error
+    }
     let shell = match field_str(c, "shell") {
       Some(s) => s
       None => return emit_error("missing-shell", "command \{i} has no shell")
@@ -381,7 +470,12 @@ fn compile_batch(list : Array[Json]) -> String {
     }
     shells.push(shell)
     timeouts.push(clamp_timeout(field_int(c, "timeout_s")))
-    backgrounds.push(field_bool(c, "background") == Some(true))
+    backgrounds.push(background)
+  }
+  if backgrounds.contains(true) && backgrounds.contains(false) {
+    return emit_error(
+      "bad-batch-mix", "a batch is either all background or all foreground; send two replies instead",
+    )
   }
   emit_exec_many(shells, timeouts, backgrounds)
 }
@@ -436,6 +530,24 @@ pub fn step(
         "the summary is longer than \{MAX_SUMMARY} characters",
       )
     }
+    if has_value(env, "workdir") {
+      return emit_error("bad-workdir", "done has no workdir field")
+    }
+    if has_value(env, "env") {
+      return emit_error("bad-env", "done has no env field")
+    }
+    if has_value(env, "background") {
+      return emit_error(
+        "bad-background", "done is not work; drop the background field",
+      )
+    }
+    if present(env, "stop_on") ||
+      present(env, "hang_s") ||
+      present(env, "stream") {
+      return emit_error(
+        "bad-watch", "done has no output watcher; stop_on, hang_s and stream belong on an exec",
+      )
+    }
     return emit_done(summary)
   }
   // Background work: one action, two kinds. `job` and `subagent` are the old names and stay
@@ -444,6 +556,16 @@ pub fn step(
     let op = match field_str(env, "op") {
       Some(o) => o
       None => return emit_error("missing-op", "a task reply needs an op field")
+    }
+    match task_extra_error(env) {
+      Some(error) => return error
+      None => ()
+    }
+    if op != "spawn" && has_value(env, "workdir") {
+      return emit_error(
+        "bad-workdir",
+        "workdir belongs on a task spawn, not on op " + op,
+      )
     }
     // `job` only ever meant a shell command; `subagent` only ever meant an agent.
     let default_kind = if action == "subagent" { "agent" } else { "shell" }
@@ -479,18 +601,24 @@ pub fn step(
       if spec.length() > MAX_SHELL {
         return emit_error("spec-too-long", "the task payload is too long")
       }
-      let workdir = match field_str(env, "workdir") {
-        Some(w) =>
-          if w.length() > MAX_SHELL {
-            return emit_error(
-              "workdir-too-long", "the workdir path is too long",
-            )
-          } else if w.length() == 0 {
-            None
-          } else {
-            Some(w)
-          }
+      let workdir = match obj_field(env, "workdir") {
         None => None
+        Some(v) =>
+          match v {
+            Null => None
+            String(w) =>
+              if w.length() > MAX_SHELL {
+                return emit_error(
+                  "workdir-too-long", "the workdir path is too long",
+                )
+              } else if w.length() == 0 {
+                None
+              } else {
+                Some(w)
+              }
+            _ =>
+              return emit_error("bad-workdir", "workdir must be a string path")
+          }
       }
       let timeout = if kind == "shell" {
         Some(clamp_timeout(field_int(env, "timeout_s")))
@@ -542,11 +670,38 @@ pub fn step(
       "action must be exec, job, subagent or done, got: " + action,
     )
   }
+  // exec has no per-command workdir/env: the shell can `cd` or set variables inline, and a
+  // task has a workdir. Reject the fields instead of silently ignoring them (this also covers
+  // the top level of a batch).
+  if has_value(env, "workdir") {
+    return emit_error(
+      "bad-workdir", "exec has no workdir field; cd inside the shell or use a task's workdir",
+    )
+  }
+  if has_value(env, "env") {
+    return emit_error(
+      "bad-env", "exec has no env field; set variables inline in the shell",
+    )
+  }
   // Batch form: several independent commands in one turn, run concurrently by the host.
   match obj_field(env, "commands") {
     Some(v) =>
       return match v {
-        Array(list) => compile_batch(list)
+        Array(list) => {
+          if present(env, "stop_on") ||
+            present(env, "hang_s") ||
+            present(env, "stream") {
+            return emit_error(
+              "bad-batch-watch", "a batch has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+            )
+          }
+          if has_value(env, "background") {
+            return emit_error(
+              "bad-batch-background", "put background on each command in the batch, not on the batch itself",
+            )
+          }
+          compile_batch(list)
+        }
         _ =>
           emit_error(
             "bad-commands", "commands must be a list of {shell, timeout_s} objects",
@@ -586,8 +741,14 @@ pub fn step(
   // the one canonical action. A task has no output watcher, so asking for stop_on/hang_s or
   // stream together with background would silently drop those fields; reject the reply and
   // say why instead of pretending they apply.
-  if field_bool(env, "background") == Some(true) {
-    if stop_on.length() > 0 || hang_s is Some(_) || stream {
+  let background = match parse_background(env) {
+    Ok(flag) => flag
+    Err(error) => return error
+  }
+  if background {
+    if present(env, "stop_on") ||
+      present(env, "hang_s") ||
+      present(env, "stream") {
       return emit_error(
         "bad-background", "background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
       )

@@ -417,7 +417,17 @@ impl Tasks {
             )
             .await
             {
-                Ok((code, _output, stopped_by_us)) => {
+                Ok((code, stopped_by_us, timed_out)) => {
+                    if timed_out {
+                        // The deadline is distinct from a cancel in the log, where the model
+                        // reads the output; the state stays Cancelled (pinned lifecycle).
+                        if let Ok(mut log) = OpenOptions::new().append(true).open(&log_abs) {
+                            let _ = write!(
+                                log,
+                                "\n[killed after {timeout_s}s timeout]"
+                            );
+                        }
+                    }
                     if stopped_by_us {
                         abi::TaskState::Cancelled
                     } else {

@@ -158,11 +158,19 @@ test "prompt: bash basics are stated honestly" {
   assert_true(p.contains("timeout_s defaults to 120"))
   assert_true(p.contains("[output truncated at N bytes]"))
   assert_true(p.contains("$LIMES_SESSION_DIR/log/tasks/1.out"))
-  assert_true(p.contains("A shell task's \"workdir\""))
+  assert_true(p.contains("a shell task's \"workdir\""))
   assert_true(p.contains("\"background\":true is shorthand"))
   assert_true(
-    p.contains("stop_on, hang_s and stream apply only to foreground commands"),
+    p.contains(
+      "stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
   )
   assert_true(p.contains("must stay inside the task working directory"))
   assert_true(p.contains("$LIMES_WORKDIR on the local runtime"))
+  assert_true(p.contains("exec and batch take no workdir/env"))
+  assert_true(p.contains("a remote shell task takes an absolute sandbox path"))
+  assert_true(p.contains("A local shell task timing out ends cancelled"))
+  assert_true(p.contains("its log ends with [killed after Ns timeout]"))
+  assert_true(p.contains("A batch runs together"))
+  assert_true(p.contains("it is all foreground or all background"))
 }

@@ -205,49 +205,86 @@ process-local only (one console process per home; no cross-process lock). Tests:
 durable +5 (tools 6→11), server +9 (outbox 7→13, tool_control 6→9); console **560**, native **622**,
 MoonBit **849**; shell **1931**/Node **151**; production files **94**; layer gate 7 `ok`/94/8.
 
-**Agent bash basics closure (2026-12-28; P0/P1 containment follow-up).** `kernel/src/prompt.mbt`
-now states the contract the host enforces — fresh `bash -lc` per `exec` in the task workdir
-(`$PWD, and $LIMES_WORKDIR on the local runtime`; `cd` and environment exports do not persist),
-stdin `/dev/null`, `timeout_s` default 120, combined output capped at 1 MiB with
-`[output truncated at N bytes]` then `[exit N]`, shell/agent task `workdir` inside the task
-workdir (relative, or absolute within it; created if missing; `..` and symlinks refused), the log
-path shown as `$LIMES_SESSION_DIR/log/tasks/<id>.out`, `background:true` as a plain shell task
-with `stop_on`/`hang_s`/`stream` rejected, and the process-namespace claim qualified with "When
-the host allows it". `crates/host/src/agent_host.rs` closes stdin for plain/batch commands
-(`run_shell`), keeps partial output plus `[killed after Ns timeout]` and exit 124 on a
-plain/batch deadline (`cap_pipe_output`), resolves/creates task workdirs inside the session
-workdir (`resolve_task_workdir` — relative, or absolute within; `..`, root/prefix and symlink
-components refused; used for both shell and agent tasks) and passes a remote task's `workdir`
-as the provider `cwd` (`spawn_remote_shell` → `SpawnSpec.workdir`; `sandbox_opensandbox.rs`
-applies it as `cwd`; no local containment/creation on the remote path). `command_env` sets
-`LIMES_WORKDIR` to the command's actual absolute workdir for local plain exec, shell tasks with
-a `workdir`, and agent children (matching `$PWD`). `crates/host/src/tasks.rs` resolves an agent
-task's workdir synchronously in `spawn_agent` before recording it, so a rejected task leaves no
-meta/ledger row, task directory, log or file. `crates/host/src/bwrap.rs` (`BwrapPlan::build`)
-additionally refuses a workdir equal to/inside the session directory or a symlinked workdir/session directory;
-the "session root unmounted" guarantee assumes the session directory is outside the bound
-workdir (deployment `/state` vs `/work`), while the CLI's nested `LIMES_HOME=$work/.limes`
-layout exposes the session root through the workdir bind (pre-existing, unit-tested).
-`kernel/src/protocol.mbt` rejects `stop_on`/`hang_s`/`stream` with `background:true` as
-`bad-background` instead of dropping the fields; `kernel/loop/loop.mbt` renders task `at`/log
-paths as `$LIMES_SESSION_DIR/...` (absolute paths/URLs unchanged). Tests: kernel prompt contract
-test +1 (`prompt: bash basics are stated honestly`; wasm only; also asserts the workdir rule and
-`$LIMES_WORKDIR` wording), Rust host unit test +1
-(`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests for the in-session/
-symlinked workdir or session refusals, `tests/host_tests.sh` +13 host-test assertions (stdin EOF, plain
-timeout partial output + marker, shell-task workdir + parent untouched, `$LIMES_WORKDIR` parity
-for plain exec and a shell task, escaping shell/agent workdirs rejected with no side effects,
-readable task log path, background+stop rejection) and `tests/local_sandbox_tests.sh` +3 bwrap
-assertions (task workdir in its subdirectory, session root hidden, escape rejected without
-touching the session root). Current totals: **850** MoonBit (wasm 117 / js 111 / native 622;
-console 560 unchanged), **266** Rust, **1947** shell checks; Node 151, production files 94,
+**Agent bash basics closure (2026-12-28; P0/P1 containment + residual-closure follow-ups).**
+`kernel/src/prompt.mbt` now states the contract the host enforces — fresh `bash -lc` per `exec`
+in the task workdir (`$PWD, and $LIMES_WORKDIR on the local runtime`; `cd` and environment exports
+do not persist), stdin `/dev/null`, `timeout_s` default 120 (clamped to 1–86400), combined output
+capped at 1 MiB with `[output truncated at N bytes]` then `[exit N]`, local shell/agent task
+`workdir` inside the task workdir or a remote shell task's absolute POSIX sandbox workdir, the
+log path shown as `$LIMES_SESSION_DIR/log/tasks/<id>.out` ("readable with a normal command; a
+remote provider's path may be a URL"), `background:true` as a plain shell task, the batch
+all-or-nothing background rule (put `background` on every command; mixing rejected), a local
+shell task timing out ending cancelled like a cancel with `[killed after Ns timeout]` at the end
+of its log, the batch/task field rules (exec/batch take no workdir/env; batches/tasks take no
+stop fields or top-level background; tasks take no env; `done` takes no workdir/env/background/
+watch), and the process-namespace claim qualified with "When the host allows it".
+`crates/host/src/agent_host.rs` closes stdin for plain/batch commands (`run_shell`), keeps
+partial output plus `[killed after Ns timeout]` and exit 124 on a plain/batch deadline
+(`cap_pipe_output`), resolves/creates local task workdirs inside the session workdir
+(`resolve_task_workdir` — relative, or absolute within; `..`, root/prefix and symlink components
+refused; used for both local shell and agent tasks), validates a **remote** shell task's
+`workdir` as POSIX (`remote_shell_workdir`: trimmed; blank → `None`; must start `/`; relative and
+Windows-style `C:\work` refused with `a remote shell task's workdir must be an absolute path in
+the sandbox`) and passes it as the provider `cwd` (`spawn_remote_shell` → `SpawnSpec.workdir`;
+`sandbox_opensandbox.rs` applies it as `cwd`; no local containment/creation on the remote path).
+`run_shell_report` now returns whether the deadline fired; `crates/host/src/tasks.rs` appends
+`\n[killed after {timeout_s}s timeout]` to a timed-out **local** background shell task's log
+while keeping the state `Cancelled` (an explicit cancel leaves no marker; a remote provider's
+timeout state/log is provider-side: OpenSandbox maps exit 124 to `Done` and the host appends no
+marker or URL log). `command_env` sets `LIMES_WORKDIR` to the command's actual absolute workdir
+for local plain exec, shell tasks with a `workdir`, and agent children (matching `$PWD`).
+`crates/host/src/tasks.rs` resolves an agent task's workdir synchronously in `spawn_agent`
+before recording it, so a rejected task leaves no meta/ledger row, task directory, log or file.
+`crates/host/src/bwrap.rs` (`BwrapPlan::build`) additionally refuses a workdir equal to/inside
+the session directory or a symlinked workdir/session directory; the "session root unmounted"
+guarantee assumes the session directory is outside the bound workdir (deployment `/state` vs
+`/work`), while the CLI's nested `LIMES_HOME=$work/.limes` layout exposes the session root
+through the workdir bind (pre-existing, unit-tested). `kernel/src/protocol.mbt` rejects
+unsupported fields instead of dropping them: `has_value` treats `null` as absent,
+`parse_background` rejects a non-boolean `background`, `task_extra_error` refuses task
+`background`/stop fields/`env` (`bad-background`/`bad-task-watch`/`bad-env`), a non-spawn task
+op's `workdir` is `bad-workdir` naming the op (`workdir belongs on a task spawn, not on op
+<op>`), `compile_batch` refuses per-command `workdir`/`env`/stop fields (with the command
+index), a mixed background/foreground batch is `bad-batch-mix` (`a batch is either all
+background or all foreground; send two replies instead`; homogeneous all-background/all-foreground
+batches are accepted), `done` rejects `workdir`/`env`/`background`/`watch` with
+`bad-workdir`/`bad-env`/`bad-background`/`bad-watch`, watch fields on batch/task/background/done
+are refused by presence (including `null`/`false`/empty), and `step` refuses exec/batch
+`workdir`/`env` (`bad-workdir`/`bad-env`), batch top-level stop fields (`bad-batch-watch`) and
+top-level `background` (`bad-batch-background`, per-command background still accepted),
+non-string task `workdir` (`bad-workdir`), `background:true` with stop fields (`bad-background`)
+and null stop fields on a single exec (`bad-stop-on`/`bad-hang`/`bad-stream`), while
+`background:null`/`workdir:null` count as absent. The `task.requested` journal event carries the
+requested `workdir` (null or string; `jq` path `.data.workdir`); the resolved actual directory is
+in a local shell task's `exec_log` and in an agent task's child command facts only when the
+child runs commands (`task.started` has no workdir; a remote shell task's provider `cwd` is not
+recorded). `kernel/loop/loop.mbt` renders task `at`/log paths as `$LIMES_SESSION_DIR/...`
+(absolute paths/URLs unchanged) and prints a finished shell task's line in `task all` without a
+duplicate `at`; running/cancelled/failed tasks and agent summaries keep `at`. Tests: kernel
+prompt contract test +1 (`prompt: bash basics are stated honestly`; wasm only; count unchanged,
+assertions extended), the replaced protocol test covers strict rejections (mixed batches,
+non-spawn workdir, `done` extras, watch-field presence) and accepted forms (homogeneous
+all-background/all-foreground batches, per-command batch `background`, task `workdir`,
+`null`/false), Rust host unit test +1 (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap
+unit tests for the in-session/symlinked workdir or session refusals, `tests/host_tests.sh` +23
+host-test assertions (226 `ok` lines: stdin EOF on plain and batch, timeout partial output +
+marker on plain and batch, shell-task workdir + parent untouched, `$LIMES_WORKDIR` parity,
+escaping shell/agent workdirs rejected with no side effects, unsupported fields including mixed
+batches and non-spawn workdir rejected with reasons and no command run, timed-out task log
+partial output + deadline marker, explicit cancel log no marker, journal requested `workdir`,
+`task all` log path once, readable task log path, background+stop rejection; the host stop test
+waits for `host.pid` before `limes stop`) and `tests/local_sandbox_tests.sh` +3 bwrap assertions
+(51 `ok` lines with bwrap: task workdir in its subdirectory, session root hidden, escape rejected
+without touching the session root). Current totals: **850** MoonBit (wasm 117 / js 111 / native
+622; console 560 unchanged), **266** Rust, **1957** shell checks; Node 151, production files 94,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged. Residual edges (no per-command
-`workdir`/`env` on `work.execute`/batch; remote `workdir` is provider-defined and the local
-containment check does not apply to the provider's sandbox path; remote
-`$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; nested CLI layout caveat; background deadline
-ends `Cancelled` without marker; remote `Task.at` is a URL; streaming truncates tail only; no
-PTY/interactive stdin; `&` not a lifecycle) are in
-[limitations](limitations.md#runtime-loop-and-sandbox) and [operations](operations.md#what-one-command-is-agent-bash-basics-closed-2026-12-28).
+`workdir`/`env` on `work.execute`/batch, now rejected; batch/task stop fields rejected; remote
+`workdir` is provider-defined, POSIX absolute-only, with no local containment/creation; remote
+`$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; nested CLI layout caveat; local background
+timeout state stays `Cancelled` with only a log marker, remote timeout provider-side; remote
+`Task.at` is a URL; streaming truncates tail only; no PTY/interactive stdin; `&` not a lifecycle)
+are in [limitations](limitations.md#runtime-loop-and-sandbox) and
+[operations](operations.md#what-one-command-is-agent-bash-basics-closed-2026-12-28).
 `scripts/check-console-layers.sh` gates the SQLite/core/@db rules and core's no-`@fs` rule, and holds the
 server/launcher ceilings at **0/0**. Schema/DB detail:
 [operations](operations.md#console-state-store-sqlite-wal),

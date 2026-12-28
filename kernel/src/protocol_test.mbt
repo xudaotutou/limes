@@ -359,12 +359,143 @@ test "step: background true is a shell task and rejects stop_on, hang_s and stre
 }
 
 ///|
-test "step: a batch ignores exec-level stop_on, hang_s and stream" {
-  let out = @protocol.step(
-    1, 0, 0, "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"stop_on\":\"x\",\"hang_s\":5,\"stream\":true}],\"stop_on\":\"y\",\"hang_s\":9,\"stream\":true}",
+test "step: unsupported or silently-dropped fields are rejected" {
+  // exec/batch have no per-command workdir/env; tasks have no output watcher and no env.
+  // Every such field is refused with a typed reason instead of being ignored.
+  let cases : Array[(String, String)] = [
+    (
+      "{\"action\":\"exec\",\"shell\":\"x\",\"workdir\":\"sub\"}", "bad-workdir: exec has no workdir field; cd inside the shell or use a task's workdir",
+    ),
+    (
+      "{\"action\":\"exec\",\"shell\":\"x\",\"env\":{\"A\":\"1\"}}", "bad-env: exec has no env field; set variables inline in the shell",
+    ),
+    (
+      "{\"action\":\"exec\",\"shell\":\"x\",\"background\":\"yes\"}", "bad-background: background must be true or false",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"stop_on\":\"done\"}]}",
+      "bad-batch-watch: command 0: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\"}],\"stop_on\":\"done\"}",
+      "bad-batch-watch: a batch has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"workdir\":\"sub\"}]}",
+      "bad-workdir: command 0 has no workdir field; cd inside its shell or use a task's workdir",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"env\":{\"A\":\"1\"}}]}",
+      "bad-env: command 0 has no env field; set variables inline in its shell",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\"}],\"background\":true}",
+      "bad-batch-background: put background on each command in the batch, not on the batch itself",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"background\":1}]}",
+      "bad-background: background must be true or false",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"stop_on\":\"done\"}",
+      "bad-task-watch: a task has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"background\":true}",
+      "bad-background: a task is background work already; background belongs on a foreground exec",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"env\":{\"A\":\"1\"}}",
+      "bad-env: a task has no env field; set variables inline in the shell",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"workdir\":7}",
+      "bad-workdir: workdir must be a string path",
+    ),
+    (
+      "{\"action\":\"job\",\"op\":\"spawn\",\"shell\":\"x\",\"hang_s\":5}", "bad-task-watch: a task has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"subagent\",\"op\":\"spawn\",\"task\":\"kid\",\"stream\":true}",
+      "bad-task-watch: a task has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\"},{\"shell\":\"b\",\"background\":true}]}",
+      "bad-batch-mix: a batch is either all background or all foreground; send two replies instead",
+    ),
+    (
+      "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"stream\":null}]}", "bad-batch-watch: command 0: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"poll\",\"id\":1,\"workdir\":\"sub\"}", "bad-workdir: workdir belongs on a task spawn, not on op poll",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"all\",\"workdir\":7}", "bad-workdir: workdir belongs on a task spawn, not on op all",
+    ),
+    (
+      "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"stream\":false}",
+      "bad-task-watch: a task has no output watcher: stop_on, hang_s and stream apply only to a single foreground exec",
+    ),
+    (
+      "{\"action\":\"done\",\"summary\":\"d\",\"workdir\":\"sub\"}", "bad-workdir: done has no workdir field",
+    ),
+    (
+      "{\"action\":\"done\",\"summary\":\"d\",\"env\":{\"A\":\"1\"}}", "bad-env: done has no env field",
+    ),
+    (
+      "{\"action\":\"done\",\"summary\":\"d\",\"background\":true}", "bad-background: done is not work; drop the background field",
+    ),
+    (
+      "{\"action\":\"done\",\"summary\":\"d\",\"stream\":false}", "bad-watch: done has no output watcher; stop_on, hang_s and stream belong on an exec",
+    ),
+    (
+      "{\"action\":\"exec\",\"shell\":\"x\",\"background\":true,\"stop_on\":[]}",
+      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+    ),
+    (
+      "{\"action\":\"exec\",\"shell\":\"x\",\"background\":true,\"stream\":false}",
+      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+    ),
+  ]
+  for pair in cases {
+    assert_eq(reason_of(@protocol.step(1, 0, 0, pair.0)), Some(pair.1))
+  }
+  // The accepted forms still compile: per-command background in a batch, a task workdir
+  // (including null as absent), and a batch with no stop fields.
+  assert_eq(
+    @protocol.step(
+      1, 0, 0, "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"background\":true},{\"shell\":\"b\",\"background\":true}]}",
+    ),
+    "{\"v\":1,\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"timeout_s\":120,\"background\":true},{\"shell\":\"b\",\"timeout_s\":120,\"background\":true}]}",
   )
   assert_eq(
-    out, "{\"v\":1,\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"timeout_s\":120}]}",
+    @protocol.step(
+      1, 0, 0, "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"workdir\":\"sub\"}",
+    ),
+    "{\"v\":1,\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"timeout_s\":120,\"workdir\":\"sub\"}",
+  )
+  assert_eq(
+    @protocol.step(
+      1, 0, 0, "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"workdir\":null}",
+    ),
+    "{\"v\":1,\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"x\",\"timeout_s\":120}",
+  )
+  // `background: null` and `false` are still foreground execs.
+  assert_eq(
+    action_of(
+      @protocol.step(
+        1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\",\"background\":false}",
+      ),
+    ),
+    Some("exec"),
+  )
+  assert_eq(
+    action_of(
+      @protocol.step(
+        1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\",\"background\":null}",
+      ),
+    ),
+    Some("exec"),
   )
 }
 
@@ -488,9 +619,21 @@ test "step: non-numeric and fractional timeouts" {
 test "step: a batch of two commands is canonicalised" {
   assert_eq(
     @protocol.step(
-      1, 0, 0, "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\"},{\"shell\":\"b\",\"timeout_s\":7,\"background\":true}]}",
+      1, 0, 0, "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"background\":true},{\"shell\":\"b\",\"timeout_s\":7,\"background\":true}]}",
     ),
-    "{\"v\":1,\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"timeout_s\":120},{\"shell\":\"b\",\"timeout_s\":7,\"background\":true}]}",
+    "{\"v\":1,\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"timeout_s\":120,\"background\":true},{\"shell\":\"b\",\"timeout_s\":7,\"background\":true}]}",
+  )
+  // A mixed batch is refused: the loop would refuse it later, and the model should get a
+  // typed reason instead of a half-started turn.
+  assert_eq(
+    reason_of(
+      @protocol.step(
+        1, 0, 0, "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\"},{\"shell\":\"b\",\"background\":true}]}",
+      ),
+    ),
+    Some(
+      "bad-batch-mix: a batch is either all background or all foreground; send two replies instead",
+    ),
   )
 }
 

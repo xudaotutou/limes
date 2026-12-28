@@ -314,12 +314,12 @@ test "compile_batch rejects more than eight commands" {
 }
 
 ///|
-test "compile_batch treats a non-boolean background as false" {
+test "compile_batch rejects a non-boolean background" {
   let out = compile_batch(
     json_list("[{\"shell\":\"a\",\"background\":\"yes\"}]"),
   )
   assert_eq(
-    out, "{\"v\":1,\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"timeout_s\":120}]}",
+    out, "{\"v\":1,\"action\":\"retry\",\"reason\":\"bad-background: background must be true or false\"}",
   )
 }
 

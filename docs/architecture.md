@@ -501,35 +501,61 @@ a shell task's log path is shown as
 `$LIMES_SESSION_DIR/log/tasks/<id>.out` (the model's shell runs in the workdir, so the bare
 session-relative path was not readable); `background:true` on `exec` is a plain shell task
 and `stop_on`/`hang_s`/`stream` with it are rejected (`bad-background`) instead of being
-silently dropped. Host fixes: plain/batch exec now closes stdin (`run_shell` previously
+silently dropped. Unsupported fields are rejected with typed reasons rather than ignored:
+`exec`/batch `workdir`/`env` (`bad-workdir`/`bad-env`), batch stop fields
+(`bad-batch-watch`; top-level batch `background` is `bad-batch-background`, while
+per-command background is still accepted; a mixed background/foreground batch is
+`bad-batch-mix`), done extras (`bad-workdir`/`bad-env`/`bad-background`/`bad-watch`),
+task/job/subagent stop fields (`bad-task-watch`), task/job/subagent `background`
+(`bad-background`), task `env` (`bad-env`), a non-spawn task `workdir` (`bad-workdir`; it
+belongs on a spawn), a non-boolean `background` and a non-string task `workdir`; watch fields
+on batch/task/background/done are refused by presence (including `null`/`false`/empty), while
+`background:null` and `workdir:null` count as absent. Host fixes: plain/batch exec now closes stdin (`run_shell` previously
 inherited the host's stdin); a plain/batch command that hits its deadline now keeps the
 output printed before it plus `[killed after Ns timeout]` and exit 124, matching
 `execute-until` and OpenSandbox (previously only the marker was returned); `work.spawn` for
 `kind:"shell"` honors `workdir` (local: resolved against the session workdir inside it and
-created; remote: `SpawnSpec.workdir` → OpenSandbox `cwd`; previously ignored for shell
-tasks); task `at`/log paths are rendered as `$LIMES_SESSION_DIR/...` in spawn/wait/all lines
-(absolute or URL values stay as given). `command_env` sets `LIMES_WORKDIR` to the command's
-actual absolute workdir (plain exec, tasks, agent children), so it matches `$PWD` on the
-local runtime. Task `workdir` resolution is constrained inside the session workdir and
+created; remote: trimmed, must be an absolute POSIX sandbox path starting `/` — a relative or
+Windows-style path is refused because the host has no provider workdir to resolve it against
+and creates nothing there — and `SpawnSpec.workdir` → OpenSandbox `cwd`; previously ignored
+for shell tasks); task
+`at`/log paths are rendered as `$LIMES_SESSION_DIR/...` in spawn/wait/all lines (absolute or
+URL values stay as given), and `task all` names a finished shell task's log path once
+(its state line already carries it). A **local** background shell task that hits its own
+`timeout_s` still ends `Cancelled` (the lifecycle is pinned), but the log now ends with
+`[killed after Ns timeout]`, so the model can tell a timeout from an explicit cancel or a
+person's stop; a remote provider's timeout state/log URL is provider-side (OpenSandbox maps
+exit 124 to Done and no host marker is appended). `journal` `task.requested` carries the
+requested `workdir` (null or string); the resolved directory is recorded in a local shell
+task's `exec_log` and in an agent task's child command facts when it runs commands, while a
+remote shell task's provider `cwd` is not recorded and `task.started` has no workdir.
+`command_env` sets `LIMES_WORKDIR` to the
+command's actual absolute workdir (plain exec, tasks, agent children), so it matches `$PWD`
+on the local runtime. Task `workdir` resolution is constrained inside the session workdir and
 rejects `..`, root/prefix and symlink components, for **both** shell and agent tasks:
 the earlier unrestricted shell-task `workdir` let a model bind the session root or an
 arbitrary host directory read-write under `bwrap`. `BwrapPlan::build` also refuses a workdir
 equal to/inside the session directory or a symlinked workdir; a workdir that *contains* the
 session (the CLI's `LIMES_HOME=$work/.limes` layout) stays supported and exposes the session
 root through the workdir bind, so the "session root unmounted" guarantee assumes the
-deployment's separate `/state` and `/work`. `work.execute` still takes no per-command
-workdir/env: use `cd`/inline env in the command or a task's `workdir`; remote shell `cwd`
-depends on the provider (OpenSandbox passes it; real integration remains deferred) and the
-local containment check does not apply to the provider's sandbox path; a background task's
-deadline is reported as `Cancelled` like an explicit cancel (partial output stays in its log;
-no timeout marker). Tests: `host_tests.sh` +13 host-test assertions (stdin EOF, timeout
-partial output + marker, shell-task workdir + `$LIMES_WORKDIR` parity, escaping workdirs
-rejected for shell and agent tasks with no side effects, readable log path, background+stop
-rejection), `local_sandbox_tests.sh` +3 bwrap assertions (task workdir/session-root/escape),
-one Rust unit test (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests,
-one kernel prompt test, and protocol test updates; MoonBit total **850** (wasm **117**,
-js **111**, native **622**), Rust **266**, shell **1947**; production files 94,
-layer/security gates unchanged; no new route/API/WIT/package/schema.
+deployment's separate `/state` and `/work`. `work.execute` and batch still take no
+per-command workdir/env (sending either is now rejected; use `cd`/inline env or a task's
+`workdir`); a remote shell task's `workdir` must be a trimmed absolute POSIX sandbox path
+(must start `/`; relative/Windows-style paths refused), passed to the provider as `cwd`
+(OpenSandbox; real integration remains deferred), with no local containment/creation and
+provider-defined env; a local background task's deadline remains `Cancelled` like an explicit
+cancel, with the log marker above as the distinction (a remote provider reports its own
+state/URL). Tests: `host_tests.sh` +23 host-test assertions (stdin EOF on plain/batch, timeout partial output +
+marker on plain/batch, shell-task workdir + `$LIMES_WORKDIR` parity, escaping workdirs
+rejected for shell and agent tasks with no side effects, unsupported exec/batch/task fields
+(including mixed batches and non-spawn workdir) rejected with no command run, timed-out task
+log partial output + marker, cancel log no marker, `journal` requested workdir, `task all`
+log path once, readable log path, background+stop rejection), `local_sandbox_tests.sh` +3
+bwrap assertions (task workdir/session-root/escape), one Rust unit test
+(`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, one kernel prompt
+test, and protocol test updates; MoonBit total **850** (wasm **117**, js **111**,
+native **622**), Rust **266**, shell **1957**; production files 94, layer/security gates
+unchanged; no new route/API/WIT/package/schema.
 
 **Phase 3 repository layer + core filesystem closure (landed 2026-12-27):** `console/repo`
 holds domain records and persistence use cases; server/launcher call it, so direct `@db` in
@@ -748,7 +774,7 @@ Every one of those signatures is a deliberate choice, not a convenience:
 - **`execute-many` exists, and the model asks for it in its reply.** Independent commands run concurrently because the model batches them, not because a harness heuristic guessed; a reply may carry `{"action":"exec","commands":[...]}`, results in input order. Measured: two 1 s commands in one batch take ~1.15 s.
 - **`execute-until` stops on an output pattern, or on silence.** The model names the text it waits for — `error:`, `tests passed`, a URL — as a string or list; the host watches output and kills the process group the moment the first matching pattern (in list order) appears, and a `hang_s` window does the same when output stops. A build failing in the first two seconds ends then instead of at deadline (measured: a 10 s loop stopped at 0.6 s). Patterns are literal substrings, at most 16, each at most 256 characters.
 - **`execute-stream` lets the guest react mid-command, and nothing more.** With `stream: true`, the host returns `result<stream<exec-event>, string>`: `chunk` events are raw output as it arrives; one terminal `finished`/`failed` event carries the result. The guest loop reads chunks and can drop the stream on a matched pattern, killing the process group; the host records the same `exec` row and journal facts. The model still sees only the result at the end of the turn, so the stream is guest/harness policy, not live model observation ([ADR 0027](adr/0027-streaming-observations-implemented.md)). While one foreground command runs (plain `execute` included; batches do not share a tail), the host keeps a best-effort `<session>/log/live-command.txt` for `limes watch`.
-- **`work.spawn` gives the model a handle, not a scheduler.** Background work is started, polled, waited on and cancelled by the model. The host owns the process: `cancel` and a task's deadline kill its whole process group, and a session never ends with a live task behind it. A command's output goes to `log/tasks/<id>.out`, not the reply, so polling does not grow the transcript; the model reads it with `$LIMES_SESSION_DIR/log/tasks/<id>.out` (spawn/wait/all show that readable form). Both `kind:"shell"` and `kind:"agent"` accept `workdir`, which must stay inside the task working directory (relative, or absolute within it; created if missing; `..` and symlinks refused; agent tasks resolve it synchronously before the task is recorded): local shell tasks run there, and remote shell tasks pass it to the provider as `cwd` (OpenSandbox; provider-defined, no host-side creation/containment). A plain `exec` with `"background":true` is shorthand for a shell task; `stop_on`/`hang_s`/`stream` with it are rejected (`bad-background`) rather than silently dropped, because a task has no output watcher. A task that hits its `timeout_s` ends `Cancelled` (like `cancel`); partial output stays in its log and there is no separate timeout marker.
+- **`work.spawn` gives the model a handle, not a scheduler.** Background work is started, polled, waited on and cancelled by the model. The host owns the process: `cancel` and a task's deadline kill its whole process group, and a session never ends with a live task behind it. A command's output goes to `log/tasks/<id>.out`, not the reply, so polling does not grow the transcript; the model reads it with `$LIMES_SESSION_DIR/log/tasks/<id>.out` (spawn/wait/all show that readable form). Both `kind:"shell"` and `kind:"agent"` accept `workdir`: on the local runtime it must stay inside the task working directory (relative, or absolute within it; created if missing; `..` and symlinks refused; agent tasks resolve it synchronously before the task is recorded), and local shell tasks run there; a remote shell task takes an absolute sandbox path (relative is refused) passed to the provider as `cwd` (OpenSandbox; no host-side creation/containment, provider-defined behavior). A plain `exec` with `"background":true` is shorthand for a shell task; `stop_on`/`hang_s`/`stream` with it are rejected (`bad-background`) rather than silently dropped, because a task has no output watcher. A task that hits its `timeout_s` ends `Cancelled` (like `cancel`); partial output stays in its log and, on the local runtime, the log ends with `[killed after Ns timeout]` (a remote provider reports its own state/URL).
 - **One lifecycle, two kinds.** `kind: "shell"` is a command (spends CPU); `kind: "agent"` is another instance of this agent with its own context and session directory (spends tokens every turn). They share spawn/poll/wait/cancel/all because the lifecycle is identical — two copies would duplicate every cap, cleanup path and bug. `kind` tells the model which cost it is buying.
 - **Agent tasks are opt-in per run (`limes run --allow-subagents`), and off otherwise.** With the flag off the prompt omits sub-agents (374 words instead of 490), the guest refuses an `agent` spawn locally *before* calling the host, and the host refuses it again if anything bypasses that — the refusal says only "not available in this session", never the switch's name. `LIMES_SUBAGENTS` is deliberately **ignored** (an inherited environment must not start a second loop); enabling it is a CLI argument, and `limes doctor` says so when set. Measured: four sub-agents plus the parent ran on **10 threads** before M0; M0 gives each agent job its own worker thread, bounded by `LIMES_MAX_SUBAGENTS`. `spawn` takes an optional `workdir`: sub-agents share the parent's directory by default, and concurrent read-modify-write loses updates silently (measured: 200-increment counter ended at 101; two `git commit`s collided on `.git/index.lock`).
 - **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves as one value, so the interface suggests nothing about when or what to forget. The model also reaches the same file directly: every command runs with `LIMES_TRANSCRIPT` pointing at it, and the transcript is re-read from disk at the top of every turn, so an edit made with `jq`/`sed` is what the model sees next — the harness never overwrites it.

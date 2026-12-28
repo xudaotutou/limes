@@ -673,6 +673,9 @@ case $taskwd_notes in
   *'task-output-marker'*) ok "the model can read a task's log through its displayed path" ;;
   *) bad "the task log was not readable through the displayed path: $taskwd_notes" ;;
 esac
+taskwd_journal_workdir=$(jq -r 'select(.kind == "task.requested") | .data.workdir' \
+  "$worktaskwd/.limes/sessions/taskwd/journal.jsonl" 2>/dev/null | head -n 1)
+check "journal task.requested carries the requested workdir" "sub" "$taskwd_journal_workdir"
 
 # ---- a task workdir cannot escape the session workdir ---------------------------------
 # The bwrap mount view relies on the workdir being a subdirectory of the session workdir:
@@ -699,6 +702,60 @@ if [ -e "$TMP/escape" ] || [ -e "$escape_abs" ] || [ -e "$workescape/escaped.txt
 fi
 check "an escaping workdir creates no directory, task log or file" "no" "$escape_side_effects"
 
+# ---- unsupported fields are rejected, not silently dropped -----------------------------
+workfields=$TMP/workfields && mkdir -p "$workfields"
+cat > "$TMP/mockfields.txt" <<'MOCK'
+{"action":"exec","shell":"echo ran > workdir-ran.txt","workdir":"sub","timeout_s":5}
+{"action":"exec","shell":"echo ran > env-ran.txt","env":{"A":"1"},"timeout_s":5}
+{"action":"exec","commands":[{"shell":"echo ran > batch-ran.txt","stop_on":"x"}]}
+{"action":"exec","commands":[{"shell":"echo ran > mix-ran.txt","background":true},{"shell":"echo ran > mix-fg-ran.txt"}]}
+{"action":"task","op":"spawn","kind":"shell","spec":"echo ran > task-ran.txt","stop_on":"x","timeout_s":5}
+{"action":"task","op":"all","workdir":"x"}
+{"action":"done","summary":"fields rejected"}
+MOCK
+(cd "$workfields" && env -u LIMES_WORKDIR LIMES_MOCK="$TMP/mockfields.txt" LIMES_HOME="$workfields/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session fields "reject unsupported fields" > /dev/null 2>&1)
+fields_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workfields/.limes/sessions/fields/transcript.json")
+fields_ok=yes
+for phrase in 'bad-workdir: exec has no workdir field' 'bad-env: exec has no env field' \
+  'bad-batch-watch: command 0: stop_on, hang_s and stream apply only to a single foreground exec' \
+  'bad-batch-mix: a batch is either all background or all foreground; send two replies instead' \
+  'bad-task-watch: a task has no output watcher' \
+  'bad-workdir: workdir belongs on a task spawn, not on op all'; do
+  case $fields_notes in
+    *"$phrase"*) ;;
+    *) fields_ok=no ;;
+  esac
+done
+check "unsupported exec/batch/task fields are rejected with reasons" "yes" "$fields_ok"
+fields_ran=no
+for f in workdir-ran.txt env-ran.txt batch-ran.txt mix-ran.txt mix-fg-ran.txt task-ran.txt; do
+  [ -e "$workfields/$f" ] && fields_ran=yes
+done
+check "a rejected field's command did not run" "no" "$fields_ran"
+
+# ---- batch: stdin EOF and timeout partial output --------------------------------------
+workbatch=$TMP/workbatch && mkdir -p "$workbatch"
+cat > "$TMP/mockbatch.txt" <<'MOCK'
+{"action":"exec","commands":[{"shell":"printf '%s' \"$(cat)\" > batch-stdin.txt; echo batch-stdin-marker","timeout_s":5},{"shell":"echo batch-before-timeout; sleep 300","timeout_s":1}]}
+{"action":"done","summary":"batch tested"}
+MOCK
+(cd "$workbatch" && printf 'host-batch-input\n' | env -u LIMES_WORKDIR LIMES_MOCK="$TMP/mockbatch.txt" LIMES_HOME="$workbatch/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session batch "batch stdin and timeout" > /dev/null 2>&1)
+batch_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workbatch/.limes/sessions/batch/transcript.json")
+check "a batch command gets EOF on stdin instead of the host's input" "0" \
+  "$(wc -c < "$workbatch/batch-stdin.txt" 2>/dev/null | tr -d ' ')"
+case $batch_notes in
+  *'batch-before-timeout'*) ok "a timed-out batch command keeps its partial output" ;;
+  *) bad "a timed-out batch command lost its partial output: $batch_notes" ;;
+esac
+case $batch_notes in
+  *'[killed after 1s timeout]'*'[exit 124]'*) ok "a timed-out batch command reports the deadline marker and exit 124" ;;
+  *) bad "a timed-out batch command did not report marker + exit 124: $batch_notes" ;;
+esac
+
 # ---- a background exec rejects stop fields instead of dropping them -------------------
 workbgstop=$TMP/workbgstop && mkdir -p "$workbgstop"
 cat > "$TMP/mockbgstop.txt" <<'MOCK'
@@ -724,6 +781,7 @@ cat > "$TMP/mockjobs.txt" <<'MOCK'
 {"action":"exec","shell":"sleep 1","timeout_s":5}
 {"action":"job","op":"poll","id":1}
 {"action":"job","op":"wait","id":1,"timeout_s":20}
+{"action":"task","op":"all"}
 {"action":"done","summary":"jobs tested"}
 MOCK
 started=$(date +%s%N)
@@ -749,6 +807,9 @@ check "the task's log carries its output" "part 3" \
   "$(tail -n 1 "$workjobs/.limes/sessions/jobs/log/tasks/1.out" 2>/dev/null)"
 check "the background command did not block the turn" "yes" \
   "$([ "$jobs_ms" -lt 6000 ] && echo yes || echo no)"
+all_once=$(printf '%s\n' "$notes" | grep -c '^#1 exited with code 0; log \$LIMES_SESSION_DIR/log/tasks/1.out$')
+all_dup=$(printf '%s\n' "$notes" | grep -c 'log/tasks/1.out at ' || true)
+check "task all names a finished shell task's log path once" "1|0" "$all_once|$all_dup"
 
 # cancel kills the whole process group, grandchildren included
 workcancel=$TMP/workcancel && mkdir -p "$workcancel"
@@ -771,10 +832,14 @@ else
   esac
 fi
 
+cancel_log="$workcancel/.limes/sessions/cancel/log/tasks/1.out"
+check "an explicit cancel leaves no timeout marker in the task log" "no" \
+  "$(grep -q '\[killed after ' "$cancel_log" 2>/dev/null && echo yes || echo no)"
+
 # a job's own deadline kills it without anyone polling
 workdead=$TMP/workdead && mkdir -p "$workdead"
 cat > "$TMP/mockdead.txt" <<'MOCK'
-{"action":"exec","shell":"sleep 300","background":true,"timeout_s":1}
+{"action":"exec","shell":"echo before-task-timeout; sleep 300","background":true,"timeout_s":1}
 {"action":"exec","shell":"sleep 2","timeout_s":10}
 {"action":"job","op":"poll","id":1}
 {"action":"done","summary":"deadline tested"}
@@ -784,6 +849,11 @@ MOCK
 check "a job deadline cancels it on its own" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
      "$workdead/.limes/sessions/dead/transcript.json" | grep -q 'task 1 cancelled' && echo yes || echo no)"
+dead_log="$workdead/.limes/sessions/dead/log/tasks/1.out"
+check "a timed-out task log keeps its partial output" "yes" \
+  "$(grep -q 'before-task-timeout' "$dead_log" 2>/dev/null && echo yes || echo no)"
+check "a timed-out task log ends with the deadline marker" "[killed after 1s timeout]" \
+  "$(tail -n 1 "$dead_log" 2>/dev/null || true)"
 
 # a session never leaves a live job behind
 workleak=$TMP/workleak && mkdir -p "$workleak"
@@ -1480,6 +1550,14 @@ MOCK
   LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session stop2 "long command" \
   > "$TMP/stop2.out" 2> "$TMP/stop2.err") &
 stop_pid=$!
+# Wait until the host has published its pid file before asking it to stop: under load a
+# fixed sleep can fire while the run is still starting, and `limes stop` then fails before
+# the command (and this test) ever reaches the stop path.
+i=0
+while [ ! -f "$workstop2/.limes/sessions/stop2/host.pid" ] && [ "$i" -lt 100 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
 sleep 1
 (cd "$workstop2" && LIMES_HOME="$workstop2/.limes" "$LIMES_BIN" stop stop2 > /dev/null 2>&1)
 wait "$stop_pid" || true

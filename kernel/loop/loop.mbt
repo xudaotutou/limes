@@ -241,14 +241,22 @@ pub async fn run(
         } else {
           let mut text = ""
           for item in items {
-            text = text +
-              "#" +
+            let base = "#" +
               item.id.to_string() +
               " " +
-              task_state_text(item.state) +
-              " at " +
-              task_at_text(item.at) +
-              "\n"
+              task_state_text(item.state)
+            // A finished shell task's state line already names its log path; adding "at"
+            // would print the same path twice. Running/cancelled/failed tasks and agent
+            // summaries still get the location.
+            let line = match item.state {
+              Done(result) =>
+                match result.exit_code {
+                  Some(_) => base
+                  None => base + " at " + task_at_text(item.at)
+                }
+              _ => base + " at " + task_at_text(item.at)
+            }
+            text = text + line + "\n"
           }
           text
         }
