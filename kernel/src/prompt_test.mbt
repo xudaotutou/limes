@@ -148,3 +148,21 @@ test "prompt: harness names never appear when subagents are off" {
   assert_true(!p.contains("plan"))
   assert_true(!p.contains("\"harness\""))
 }
+
+///|
+test "prompt: bash basics are stated honestly" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("Each exec is a fresh shell"))
+  assert_true(p.contains("cd and environment exports do not persist"))
+  assert_true(p.contains("stdin is closed (/dev/null)"))
+  assert_true(p.contains("timeout_s defaults to 120"))
+  assert_true(p.contains("[output truncated at N bytes]"))
+  assert_true(p.contains("$LIMES_SESSION_DIR/log/tasks/1.out"))
+  assert_true(p.contains("A shell task's \"workdir\""))
+  assert_true(p.contains("\"background\":true is shorthand"))
+  assert_true(
+    p.contains("stop_on, hang_s and stream apply only to foreground commands"),
+  )
+  assert_true(p.contains("must stay inside the task working directory"))
+  assert_true(p.contains("$LIMES_WORKDIR on the local runtime"))
+}

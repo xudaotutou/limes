@@ -901,7 +901,19 @@ file/human-file endpoints are not called, and a repo/project create is refused 4
 
 The five imports have no file API: the agent reads and writes the workspace only through `work.execute` (`bash -lc`). A file, repository or project
 session is therefore a shell session; `git` is a console control-plane dependency, not an agent tool, and the agent sees the cloned repository only as
-files under `/work`. `allow_shell: true` is required for `sources` and `project_id` (API clients), and the UI's Run commands toggle sets it only when
+files under `/work`. `work.execute` and batch commands take no per-command `workdir`/`env`; each `exec` is a fresh `bash -lc` in the task workdir
+(`$PWD`, and `$LIMES_WORKDIR` on the local runtime), so `cd`/exports do not persist — use `cd`/inline env or a task's `workdir`. A shell or agent
+task's `workdir` must stay inside the task workdir (relative, or absolute within it; created if missing; `..`, root/prefix and symlinks refused;
+agent tasks resolve it before the task is recorded), and `bwrap` also refuses a workdir equal to/inside the session or a symlinked workdir/session directory. The
+"session root unmounted" guarantee assumes the session directory is outside the bound workdir (the deployment's separate `/state` and `/work`); the
+CLI's nested `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind. stdin is `/dev/null`, `timeout_s` defaults to 120,
+combined output is capped at 1 MiB with `[output truncated at N bytes]` then `[exit N]`, and a plain or batch timeout keeps the partial output plus
+`[killed after Ns timeout]` and exit 124. A shell task's log path is shown as `$LIMES_SESSION_DIR/log/tasks/<id>.out`; `background:true` on an
+`exec` is a plain shell task and `stop_on`/`hang_s`/`stream` with it are rejected (`bad-background`). The local containment check does not apply to a
+remote provider's sandbox path (a remote shell task's `workdir` is passed as provider `cwd`, and remote `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may
+differ). The closed contract and remaining edges are in
+[operations](operations.md#what-one-command-is-agent-bash-basics-closed-2026-12-28) and
+[limitations](limitations.md#runtime-loop-and-sandbox). `allow_shell: true` is required for `sources` and `project_id` (API clients), and the UI's Run commands toggle sets it only when
 the person ticks it — attaching files or choosing a repository/project never ticks it, and Create is blocked with a hint until it is ticked (P0.1). A
 tool-first session (`allow_shell: false`) cannot read sources through the five imports — it can still call MCP tools — so a create with sources or a
 project is refused with `400` naming the grant rather than silently doing nothing. The launcher's recorded capability grant is aligned: `fsRead: true`
@@ -1241,8 +1253,11 @@ the managed toolhost's `tools/state/idempotency.json`).
   `Unknown`/absent (EACCES/EIO edge; a sync could mark done with inaccessible remnants); a failed startup sync does not block the lazy rule;
   candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
   console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
-  change; tests **db 58, repo 3, durable 42, server 104; console 560, native 622, MoonBit 849**; shell 1931/Node 151 unchanged; production
-  files 94; layer gate 7 `ok`/94/8; security gate 6 ok/94.
+  change; wave-6 package tests are **db 58, repo 3, durable 42, server 104** with console **560** and native **622**. The **agent bash
+  basics closure** (2026-12-28, including its P0/P1 containment follow-up) then adds 1 kernel prompt test, 1 Rust host unit test, 13
+  `tests/host_tests.sh` assertions and 3 `tests/local_sandbox_tests.sh` bwrap assertions, so current totals
+  are **850** MoonBit (wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust and **1947** shell checks; Node 151 unchanged;
+  production files 94; layer gate 7 `ok`/94/8; security gate 6 ok/94.
 - **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
   workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use
   explicit-boundary materialization plus rollback-on-known-error without outbox rows; the pre-existing toolhost start/stop-before-row gap

@@ -583,8 +583,15 @@ pub fn step(
     Err(error) => return error
   }
   // `background: true` on a single exec is sugar for a shell task; the guest only ever sees
-  // the one canonical action, and stop_on/hang_s/stream do not apply to a task.
+  // the one canonical action. A task has no output watcher, so asking for stop_on/hang_s or
+  // stream together with background would silently drop those fields; reject the reply and
+  // say why instead of pretending they apply.
   if field_bool(env, "background") == Some(true) {
+    if stop_on.length() > 0 || hang_s is Some(_) || stream {
+      return emit_error(
+        "bad-background", "background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+      )
+    }
     return emit_task(
       "spawn",
       None,

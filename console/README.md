@@ -75,7 +75,19 @@ last-good/candidate-manifest-name mismatch), server +9 (`outbox_wbtest.mbt` 7→
 `tool_control_wbtest.mbt` 6→9: candidate-through-durable, concurrent double grant, failed-grant
 DB-derived rollback), taking
 server to **104**, db **58**, repo **3**, durable **42** and the console total to **560**
-(MoonBit total 849; native 622). `just moon-test` runs them;
+(MoonBit total 849 at wave 6; native 622). The post-wave-6 **agent bash basics closure**
+(2026-12-28), with its P0/P1 containment follow-up, changes no console package test — console
+stays **560** — and adds **1** kernel prompt test (wasm only: wasm 116→117, MoonBit total
+**850**; native stays 622), **1** Rust host unit test (Rust **266**), **13**
+`tests/host_tests.sh` assertions and **3** `tests/local_sandbox_tests.sh` bwrap assertions
+(shell **1947**); Node **151**, production files **94**, layer gate 7 `ok`/94/8 and security
+gate 6 ok/94 are unchanged. The bash contract (fresh `bash -lc` per exec, `$LIMES_WORKDIR`
+matching `$PWD` on the local runtime, closed stdin, `timeout_s` default 120, 1 MiB output cap,
+deadline partial output + exit 124, shell/agent task `workdir` contained inside the task
+workdir with `..`/symlinks refused, bwrap refusing an in-session workdir or a symlinked workdir/session directory, readable task
+log paths, `bad-background` rejection) and its residual edges live in the host/kernel; see
+[limitations](../docs/limitations.md#runtime-loop-and-sandbox) and
+[verification](../docs/verification.md#offline-suites). `just moon-test` runs them;
 `just console-test` runs all eight console packages (including `console/repo` and `console/durable`).
 
 ## Build and test
@@ -455,6 +467,10 @@ entries (pre-existing); the lock is process-local only (one console process per 
 cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package change; 16 tests added (db +1, repo +1,
 durable +5, server +9); console **560**, native **622**, MoonBit **849**; shell **1931**/Node
 **151** unchanged; production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94.
+(Wave-6 figures; the agent bash basics closure and its P0/P1 containment follow-up after it add
+1 kernel prompt test, 1 Rust host unit test, 13 `tests/host_tests.sh` assertions and 3
+`tests/local_sandbox_tests.sh` bwrap assertions — current totals **850** MoonBit / **266** Rust /
+**1947** shell, console **560** unchanged.)
 **Still pending:** the **remaining main** file/blob store (`files.mbt`, `human_files.mbt`,
 `artifact_manifest.mbt`, `git.mbt`, `skills.mbt`) and toolhost lifecycle still live in `console/launcher`
 (Phase 2 not complete; wave 5 moved the secret store and tool store); other cross-store projections still have no outbox row (file
@@ -1075,7 +1091,7 @@ defined the contract. The MoonBit adapter owns current behaviour; golden transcr
   Automatic/background MCP discovery, OAuth refresh-token
   custody, secret reveal/history, per-user RBAC, non-Git skill sources and migrating old v4 registry files are
   not implemented. The managed toolhost status is reported state (startup/actions), not a health supervisor.
-  See [docs/limitations.md](../docs/limitations.md#tools-toolhost-and-wasm).
+  See [docs/limitations.md](../docs/limitations.md#runtime-loop-and-sandbox).
 - **Real-runtime coverage predates the containerized console.** Recorded real-runtime evidence is the
   host-native AlmaLinux 9.9/Kiri 0.3.3 control plane and the Windows/Kiri socket E2E. The containerized
   bootstrap has fake-Engine tests and the Docker/CI-only smoke, not a live Docker/Podman run. Not run: a real

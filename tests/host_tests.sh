@@ -585,7 +585,7 @@ check "the parent's own directory is untouched" "0" "$(cat "$workiso/counter.txt
 # otherwise the model is told "stopped" while `make` keeps writing the workdir.
 workkill=$TMP/workkill && mkdir -p "$workkill"
 cat > "$TMP/mockkill.txt" <<'MOCK'
-{"action":"exec","shell":"bash -c 'sleep 300 & echo $! > gc.pid; wait'","timeout_s":1}
+{"action":"exec","shell":"bash -c 'echo before-timeout; sleep 300 & echo $! > gc.pid; wait'","timeout_s":1}
 {"action":"done","summary":"deadline tested"}
 MOCK
 started=$(date +%s%N)
@@ -610,6 +610,111 @@ if [ "$kill_ms" -lt 6000 ]; then
 else
   bad "the deadline took ${kill_ms} ms for a 1s timeout"
 fi
+kill_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workkill/.limes/sessions/kill/transcript.json")
+case $kill_notes in
+  *'before-timeout'*) ok "a timed-out command keeps the output it printed before the deadline" ;;
+  *) bad "the deadline dropped the partial output: $kill_notes" ;;
+esac
+case $kill_notes in
+  *'[killed after 1s timeout]'*'[exit 124]'*) ok "the timed-out command reports the deadline marker and exit 124" ;;
+  *) bad "the timeout marker or exit code is missing: $kill_notes" ;;
+esac
+
+# ---- model commands do not inherit the host's stdin --------------------------------
+# Plain and batch exec (unlike watched/background) used to inherit stdin; with stdin closed a
+# command that reads gets EOF, and the host input is not consumed.
+workstdin=$TMP/workstdin && mkdir -p "$workstdin"
+cat > "$TMP/mockstdin.txt" <<'MOCK'
+{"action":"exec","shell":"if read line; then echo read:$line; else echo eof; fi","timeout_s":5}
+{"action":"done","summary":"stdin tested"}
+MOCK
+(cd "$workstdin" && printf 'host-input\n' | LIMES_MOCK="$TMP/mockstdin.txt" LIMES_HOME="$workstdin/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session stdin "read nothing" > /dev/null 2>&1)
+stdin_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstdin/.limes/sessions/stdin/transcript.json")
+case $stdin_notes in
+  *'eof'*) ok "plain exec gets EOF on stdin instead of the host's input" ;;
+  *) bad "plain exec inherited the host's stdin: $stdin_notes" ;;
+esac
+
+# ---- a shell task runs in its own workdir, and its log is readable from the model -----
+# The protocol accepts workdir for both task kinds and the prompt promises both; a shell
+# task used to ignore it. The log path is relative to the session directory, so the handle
+# and the wait line must name the $LIMES_SESSION_DIR form the model's shell can read.
+worktaskwd=$TMP/worktaskwd && mkdir -p "$worktaskwd"
+real_worktaskwd=$(cd "$worktaskwd" && pwd -P)
+cat > "$TMP/mocktaskwd.txt" <<'MOCK'
+{"action":"exec","shell":"printf '%s\n%s\n' \"$PWD\" \"$LIMES_WORKDIR\" > plain-where.txt; echo plain-workdir-marker","timeout_s":5}
+{"action":"task","op":"spawn","kind":"shell","spec":"printf '%s\n%s\n' \"$PWD\" \"$LIMES_WORKDIR\" > where.txt; echo task-output-marker","workdir":"sub","timeout_s":10}
+{"action":"task","op":"wait","id":1,"timeout_s":10}
+{"action":"exec","shell":"cat \"$LIMES_SESSION_DIR/log/tasks/1.out\"","timeout_s":5}
+{"action":"done","summary":"workdir task tested"}
+MOCK
+(cd "$worktaskwd" && env -u LIMES_WORKDIR LIMES_MOCK="$TMP/mocktaskwd.txt" LIMES_HOME="$worktaskwd/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session taskwd "run in a subdirectory" > /dev/null 2>&1)
+check "a shell task runs in the workdir it was given" "yes" \
+  "$([ -f "$worktaskwd/sub/where.txt" ] && echo yes || echo no)"
+check "the shell task did not run in the parent workdir" "no" \
+  "$([ -f "$worktaskwd/where.txt" ] && echo yes || echo no)"
+check "plain exec sets \$LIMES_WORKDIR to its working directory" \
+  "$real_worktaskwd|$real_worktaskwd" \
+  "$(sed -n 1p "$worktaskwd/plain-where.txt" 2>/dev/null || true)|$(sed -n 2p "$worktaskwd/plain-where.txt" 2>/dev/null || true)"
+check "a shell task's \$LIMES_WORKDIR is the workdir it was given" \
+  "$real_worktaskwd/sub|$real_worktaskwd/sub" \
+  "$(sed -n 1p "$worktaskwd/sub/where.txt" 2>/dev/null || true)|$(sed -n 2p "$worktaskwd/sub/where.txt" 2>/dev/null || true)"
+taskwd_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$worktaskwd/.limes/sessions/taskwd/transcript.json")
+case $taskwd_notes in
+  *'task 1 exited with code 0; log $LIMES_SESSION_DIR/log/tasks/1.out'*) ok "the task log path is shown where a command can read it" ;;
+  *) bad "the task log path is not readable from the model's shell: $taskwd_notes" ;;
+esac
+case $taskwd_notes in
+  *'task-output-marker'*) ok "the model can read a task's log through its displayed path" ;;
+  *) bad "the task log was not readable through the displayed path: $taskwd_notes" ;;
+esac
+
+# ---- a task workdir cannot escape the session workdir ---------------------------------
+# The bwrap mount view relies on the workdir being a subdirectory of the session workdir:
+# an absolute path outside it, or `..`, would bind the session root or another host
+# directory read-write. Both shell and agent tasks reject it before creating anything.
+workescape=$TMP/workescape && mkdir -p "$workescape"
+escape_abs=$TMP/escape-abs
+cat > "$TMP/mockescape.txt" <<MOCK
+{"action":"task","op":"spawn","kind":"shell","spec":"echo escaped > escaped.txt","workdir":"../escape","timeout_s":10}
+{"action":"task","op":"spawn","kind":"shell","spec":"echo escaped > escaped.txt","workdir":"$escape_abs","timeout_s":10}
+{"action":"task","op":"spawn","kind":"agent","spec":"kid","workdir":"../escape","harness":"minimal"}
+{"action":"done","summary":"escape rejected"}
+MOCK
+(cd "$workescape" && env -u LIMES_WORKDIR LIMES_MOCK="$TMP/mockescape.txt" LIMES_HOME="$workescape/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --allow-subagents --session escape "reject escapes" > /dev/null 2>&1)
+escape_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workescape/.limes/sessions/escape/transcript.json")
+check "escaping shell and agent workdirs are rejected" "3" \
+  "$(printf '%s' "$escape_notes" | grep -cE "must not contain '\.\.'|must stay inside the task working directory")"
+escape_side_effects=no
+if [ -e "$TMP/escape" ] || [ -e "$escape_abs" ] || [ -e "$workescape/escaped.txt" ] \
+   || [ -e "$workescape/.limes/sessions/escape/log/tasks/1.out" ]; then
+  escape_side_effects=yes
+fi
+check "an escaping workdir creates no directory, task log or file" "no" "$escape_side_effects"
+
+# ---- a background exec rejects stop fields instead of dropping them -------------------
+workbgstop=$TMP/workbgstop && mkdir -p "$workbgstop"
+cat > "$TMP/mockbgstop.txt" <<'MOCK'
+{"action":"exec","shell":"echo should-not-run","background":true,"stop_on":"should-not-run","timeout_s":5}
+{"action":"done","summary":"background stop rejected"}
+MOCK
+(cd "$workbgstop" && LIMES_MOCK="$TMP/mockbgstop.txt" LIMES_HOME="$workbgstop/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session bgstop "reject a background stop" > /dev/null 2>&1)
+bgstop_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workbgstop/.limes/sessions/bgstop/transcript.json")
+case $bgstop_notes in
+  *'bad-background: background work is a plain shell task'*) ok "background exec with stop_on is rejected with a reason" ;;
+  *) bad "background exec silently accepted stop_on: $bgstop_notes" ;;
+esac
+check "the rejected background command did not run" "no" \
+  "$([ -f "$workbgstop/.limes/sessions/bgstop/log/tasks/1.out" ] && echo yes || echo no)"
 
 # ---- background jobs: the model gets a handle, the host owns the process -------------
 workjobs=$TMP/workjobs && mkdir -p "$workjobs"

@@ -20,6 +20,29 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   code; the host streams chunks and records facts. The **Rust host supplies only capabilities**
   (processes, disk, sockets) plus persistence/metering; the **provider key lives in a gateway
   sidecar** sharing only the agent's network namespace. Neither decides the task.
+- **Agent bash basics (closed 2026-12-28).** The prompt states what the host enforces: each
+  `exec` is a fresh `bash -lc` in the task workdir (`$PWD`, and `$LIMES_WORKDIR` on the local
+  runtime), `cd`/exports do not persist, stdin is `/dev/null`, `timeout_s` defaults to 120,
+  combined output is capped at 1 MiB with a truncation marker then `[exit N]`; a shell or
+  agent task's `workdir` must stay inside the task workdir (relative, or absolute within it;
+  created if missing; `..` and symlinks refused), and a shell task's log path is shown as
+  `$LIMES_SESSION_DIR/log/tasks/<id>.out`; `background:true` on `exec` is a plain shell task
+  and `stop_on`/`hang_s`/`stream` with it are rejected rather than dropped. A plain or batch
+  command that hits its deadline keeps the output printed before it plus
+  `[killed after Ns timeout]` and exit 124 (matching `execute-until`/OpenSandbox), and plain/
+  batch commands close stdin. Task `workdir` is constrained inside the session workdir so
+  bwrap cannot be made to bind the session root or another host directory; `bwrap` also
+  refuses a workdir equal to/inside the session or a symlink (the session root is unmounted
+  only while it is outside the bound workdir: the CLI's nested `LIMES_HOME=$work/.limes`
+  layout exposes it). `work.execute` still takes no per-command workdir/env (use `cd`/inline
+  env or a task's `workdir`); remote shell tasks pass `workdir` as the provider `cwd`
+  (OpenSandbox; the local containment check does not apply to the provider's sandbox path).
+  Tests: `tests/host_tests.sh` (fresh-shell stdin EOF, timeout partial output, shell-task
+  workdir + `$LIMES_WORKDIR` parity, escaping workdirs rejected for shell and agent tasks,
+  readable log path, background+stop rejection), `local_sandbox_tests.sh` (bwrap task
+  workdir/session-root/escape), a Rust unit test
+  (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and
+  `kernel/src/prompt_test.mbt` (contract).
 - **The console** is a MoonBit control plane on MoonBack 0.9.0 (`console/`): it serves the
   browser UI, reads session files and starts sessions through its launcher, owns the file store,
   and owns the person-managed **Providers / MCP servers / Skills / secret metadata / toolhost**
@@ -605,6 +628,17 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   errors); `console/core` tests cover the audit-sink port/domain records/in-memory and no-sink
   paths; `console/server/audit_sink_wbtest.mbt` covers the SQLite sink rows/detail/nested-home/
   idempotent-install/failure (append-only triggers stay in `console/db` tests);
+  Agent-bash basics are pinned in `tests/host_tests.sh` (stdin EOF on plain exec, partial
+  output + deadline marker on a plain timeout, a shell task's `workdir` creation/run and
+  `$LIMES_WORKDIR` parity for plain exec and tasks, escaping/absolute-outside/`..`/symlink
+  workdirs rejected for shell and agent tasks with no side effects, the
+  `$LIMES_SESSION_DIR/...` task-log path being readable from the model's own shell, and a
+  `background:true` exec with `stop_on` being rejected rather than silently dropping it),
+  `local_sandbox_tests.sh` (a bwrap task workdir runs in its subdirectory without exposing
+  the session root, and an escaping task workdir is rejected), the Rust `agent_host` unit
+  tests (`plain_exec_deadline_timeout_keeps_partial_output`, `command_env`/`LIMES_WORKDIR`),
+  bwrap unit tests (workdir-inside-session and symlink refusal), the kernel prompt contract
+  test in `kernel/src/prompt_test.mbt`, and protocol tests in `kernel/src/protocol_test.mbt`;
   `console/launcher` tests cover continuation argv + K8s resume refusal and the managed
   toolhost state bind/env/user/keep-id/reuse (launcher tests 148: ten secret/tool tests moved
   to durable in wave 5; two Windows-safe skill-symlink tests split out); `console/durable` tests
@@ -731,14 +765,14 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1931`, `EXPECTED_MOON_TESTS=849`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1947`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1931** shell checks, **265** Rust tests,
-  **849** MoonBit tests (wasm 116 / js **111** / native **622**; console **560** = src 98,
+  and component version lines. Current v0.21.2: **1947** shell checks, **266** Rust tests,
+  **850** MoonBit tests (wasm **117** / js **111** / native **622**; console **560** = src 98,
   server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**
   (all candidate-recorded; strict runtime protocol green), **37** ADRs; version **0.21.2**

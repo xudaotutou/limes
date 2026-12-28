@@ -112,8 +112,8 @@ struct AgentJob {
     parent: String,
     parent_call_id: String,
     harness: String,
-    workdir: Option<String>,
-    parent_workdir: PathBuf,
+    /// Resolved and validated inside `parent_workdir` before the task is admitted.
+    workdir: Option<PathBuf>,
     depth: u32,
     inflight: Inflight,
 }
@@ -472,6 +472,15 @@ impl Tasks {
             ));
         }
         self.check_capacity(true)?;
+        // Resolve and validate the workdir before recording the task: an escaping path
+        // (`..`, an absolute path outside the session workdir, or a symlink) is refused
+        // synchronously, so no meta/ledger row exists for a task that never ran.
+        let resolved_workdir = match
+            crate::agent_host::resolve_task_workdir(&parent_workdir, workdir.as_deref())
+        {
+            Ok(path) => Some(path),
+            Err(error) => return Err(error),
+        };
 
         let id = self.table.next.fetch_add(1, Ordering::Relaxed);
         let dir = crate::sessions::session_dir(&format!("{session_id}/agents/agent-{id}"));
@@ -521,8 +530,7 @@ impl Tasks {
             parent: session_id,
             parent_call_id: call_id,
             harness,
-            workdir,
-            parent_workdir,
+            workdir: resolved_workdir,
             depth,
             inflight,
         };
@@ -542,25 +550,7 @@ impl Tasks {
 
     /// Runs on the job's own worker thread, inside its own current-thread runtime.
     async fn run_agent(self: Arc<Self>, job: AgentJob) {
-        let resolved = match &job.workdir {
-            Some(dir) => {
-                let path = std::path::Path::new(dir);
-                let joined = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    job.parent_workdir.join(path)
-                };
-                if let Err(e) = std::fs::create_dir_all(&joined) {
-                    self.finish(
-                        job.id,
-                        abi::TaskState::Failed(format!("creating {}: {e}", joined.display())),
-                    );
-                    return;
-                }
-                Some(joined)
-            }
-            None => None,
-        };
+        let resolved = job.workdir.clone();
         let killed = self
             .lock()
             .get(&job.id)

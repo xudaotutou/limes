@@ -212,7 +212,8 @@ unmapped). The process-group semantics do not change — the wrapper is the grou
 with its command's namespace instead of being swept later. It costs +1.38 ms per command (300 × `bash -lc "echo hi"`: 6.85 → 8.23 ms on AlmaLinux 9 +
 podman 5.8.2), it separates process visibility only (the filesystem and the network stay shared), and a host that forbids nested namespaces degrades
 to the shared namespace instead of failing — [ADR 0004](adr/0004-execution-boundary.md) records the process-isolation revision. Which mode is active
-is reported, not assumed; `LIMES_ISOLATE_COMMANDS` is described under [Commands](#commands).
+is reported, not assumed; `LIMES_ISOLATE_COMMANDS` is described under [Commands](#commands). The prompt now qualifies the process-namespace
+claim with "When the host allows it", so the model is not promised a namespace the host may not grant.
 
 The image is Alpine + three **statically linked** Rust binaries (`limes`, `limes-mcp`, `limes-audit`) + the dynamic-musl MoonBit gateway (installs
 `libssl3`, dlopened at the first `https://` request; [gateway/README.md](../gateway/README.md)) + both harness components. It runs as UID 1000 with no
@@ -882,11 +883,11 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | variable(s) | what it changes | default |
 |---|---|---|
 | `LIMES_HOME` | where sessions live; the shipped manifests set `/state`; Linux `start` refuses `$HOME` itself, `/`, `/root` and `/tmp` as the state home | `~/.limes` (`%USERPROFILE%\.limes` on Windows) |
-| `LIMES_WORKDIR` | the directory commands run in | `.` |
+| `LIMES_WORKDIR` | the session workdir; each local command sees its actual absolute directory in `$LIMES_WORKDIR` (and `$PWD`), including a shell task with a `workdir` and agent children (a remote provider may keep its own value) | `.` |
 | `LIMES_AGENT_COMPONENT` | the component this run starts with | `build/components/limes-agent.component.wasm` |
 | `LIMES_AGENT_SHA256` | pin that component: different bytes refuse to start | unset (accept) |
 | `LIMES_JOURNAL` | durable journal path: absolute, or relative to the session directory | `<session>/journal.jsonl` |
-| `LIMES_MAX_OUTPUT` | per-command output cap in bytes; the command still runs and the returned text carries a truncation marker | `1048576` (1 MiB) |
+| `LIMES_MAX_OUTPUT` | per-command output cap in bytes; the command still runs and the returned text carries a `[output truncated at N bytes]` marker before `[exit N]` | `1048576` (1 MiB) |
 | `LIMES_HARNESSES`, `LIMES_HARNESS_NAME` | the extra loops a delegated task may name, and the name of the run's own | unset, `minimal` ([harnesses](#harnesses-what-a-run-may-load-and-what-it-records)) |
 | `LIMES_MAX_COST`, `LIMES_PRICE_IN/OUT/CACHED` | the tree's spend ceiling in USD and the per-1M-token prices that make it real; reported tokens without a reported cost use the default prices, an estimated call with no `usage` is priced at 0 unless these are set | unset, `0.15/0.60` (reported usage without cost) |
 | `LIMES_MAX_TURNS`, `LIMES_CTX_LIMIT` | the turn ceiling, and a context window override (default: the model's own) | `40`, from the endpoint |
@@ -937,7 +938,8 @@ start one. Commands see `LIMES_TRANSCRIPT` and `LIMES_SESSION_DIR`; the host str
 their environment before it runs them.
 
 `LIMES_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it started: one chained line with the shell, cwd, exit code,
-duration, `truncated` and `stopped_early`. Streaming (`execute-stream`), pattern/hang stops (`execute-until`), human stops and plain `execute` all
+duration, `truncated` and `stopped_early`. A plain/batch deadline kill keeps the partial output in the result and records exit 124 (see
+[bash basics](#what-one-command-is-agent-bash-basics-closed-2026-12-28)). Streaming (`execute-stream`), pattern/hang stops (`execute-until`), human stops and plain `execute` all
 write one `kind: "exec"` row; `stopped_early` is true when a `stop_on` pattern matched, the command hung, the human stopped it, or the guest stopped
 reading. The console and `limes watch` show these commands, and `limes-audit verify` checks the file. Raw live output of a running foreground command
 is in `<session>/log/live-command.txt` while it runs (a best-effort display tail, not evidence).
@@ -951,6 +953,49 @@ benchmark's `fixed30` arm). `LIMES_LLM_MIN_INTERVAL_MS` spaces model requests ap
 `LIMES_ISOLATE_COMMANDS=auto|0|1` (default `auto`) controls the per-command user+PID namespace ([The published image](#the-published-image)):
 `auto`/`1` probe once at the first command; `0` forces the shared namespace (the subreaper sweep fallback). A host forbidding nested namespaces falls
 back to shared rather than failing, and `limes doctor` prints the active mode.
+
+### What one command is: agent bash basics (closed 2026-12-28)
+
+The prompt now states what the host enforces, and tests pin both sides
+([limitations](limitations.md#runtime-loop-and-sandbox)); the **P0/P1 containment follow-up** is included below (task
+`workdir` containment for shell and agent tasks, bwrap guardrails, `$LIMES_WORKDIR` parity, and the qualified prompt):
+
+- **Fresh shell per exec.** Each `exec` is a new `bash -lc` in the task workdir (`$PWD`, and `$LIMES_WORKDIR` on the local runtime); `cd`
+  and environment exports do not persist to the next command. Combine them on one line, or use a task's `workdir`; `work.execute` and
+  batch commands take no per-command `workdir` or `env`. `command_env` sets `LIMES_WORKDIR` to the command's actual absolute workdir for
+  local plain exec, shell tasks with a `workdir`, and the child commands of an agent task, so it matches `$PWD`; a remote provider may keep
+  its own environment values (only `$LIMES_TRANSCRIPT` is injected by the provider).
+- **Closed stdin.** Plain and batch commands run with stdin `/dev/null` (they previously inherited the host's stdin; watched/background
+  commands already closed it). A command waiting for input hangs until its timeout — pass input as arguments, files or a heredoc.
+- **Timeout and output.** `timeout_s` defaults to 120 if omitted; combined stdout+stderr is capped at `LIMES_MAX_OUTPUT` (default 1 MiB)
+  with a `[output truncated at N bytes]` marker and the result ends with `[exit N]`. A plain or batch command that hits its deadline keeps
+  the output printed before it and appends `[killed after Ns timeout]`, exit 124 — the same shape as `execute-until` and OpenSandbox, instead
+  of discarding the partial output.
+- **Task `workdir` stays inside the task workdir.** Both shell and agent tasks resolve `workdir` relative to the session workdir, accept
+  an absolute path only when it is already inside it, create missing directories, and refuse `..`, root/prefix components and symlinked
+  components; agent tasks resolve it synchronously before the task is recorded, so a rejected task has no meta/ledger row, task directory, log or
+  file. This closes the bwrap escape where a model-chosen shell-task workdir could bind the session root (with `meta.json`/`exec.jsonl`) or
+  an arbitrary host directory read-write. A local shell task runs there; a remote shell task passes `workdir` to the provider as `cwd`
+  (OpenSandbox; provider-defined, no local containment or creation check). `spawn`/`wait`/`all` render a local task's `at`/log path as
+  `$LIMES_SESSION_DIR/log/tasks/<id>.out` so the model's shell can read it; an absolute path or URL stays as given.
+- **No silent field drops.** A single `exec` with `"background":true` is shorthand for a plain shell task; `stop_on`, `hang_s` or `stream`
+  together with it is rejected with `bad-background`, and the command does not run. The prompt also qualifies the process-namespace claim
+  with "When the host allows it", matching the host's probe-and-degrade behaviour.
+- **bwrap guardrails.** `BwrapPlan::build` also refuses a workdir equal to/inside the session directory or a symlinked workdir/session directory. The
+  "session root unmounted" guarantee assumes the session directory is outside the bound workdir (the deployment's separate `/state` and
+  `/work`); the CLI's pre-existing nested `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind (unit-tested;
+  keep the deployment state split).
+
+Remaining edges: remote shell `workdir` depends on the provider honoring `cwd` and the local containment check does not apply to the
+provider's sandbox path; remote `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ from the host's values; a background shell task that
+reaches its own `timeout_s` ends `Cancelled` (like an explicit cancel) and its log has partial output but no timeout marker; a remote
+`Task.at` is the provider's URL, not a local path; output truncation keeps head and tail for plain/batch commands and only the tail for
+streaming ones; no PTY or interactive stdin; `&` backgrounding is still not a lifecycle. Tests: `tests/host_tests.sh` +13 host-test
+assertions (including `$LIMES_WORKDIR` parity and escaping shell/agent workdirs rejected with no side effects),
+`tests/local_sandbox_tests.sh` +3 bwrap assertions (task workdir runs in its subdirectory, session root hidden, escaping workdir rejected
+without touching the session root), Rust unit test `plain_exec_deadline_timeout_keeps_partial_output`, bwrap unit tests, and
+`kernel/src/prompt_test.mbt` (`prompt: bash basics are stated honestly`); current suite totals **850** MoonBit (wasm 117 / js 111 /
+native 622), **266** Rust, **1947** shell checks.
 
 ### A workspace the session may destroy
 

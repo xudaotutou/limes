@@ -95,7 +95,7 @@
 //! |---|---|---|
 //! | 1 | `exec-result` has no `truncated` field (`exec_log::Entry` does) | [`ExecResult::truncated`] is host-only: `LocalSandbox` reports what its pipe cap saw; a provider reports `false` unless its API can say it |
 //! | 2 | WIT has no session-wide cancel | [`Sandbox::cancel_session`] is a host-only lifecycle op (a person's stop, session end); it never reaches the guest contract |
-//! | 3 | `work.execute` takes no workdir/env | the backend binds the workdir and env whitelist at session setup, so the guest cannot widen them |
+//! | 3 | `work.execute` takes no workdir/env | the backend binds the workdir and env whitelist at session setup, so the guest cannot widen them; only `work.spawn` has a per-task `workdir`, passed as the provider `cwd` (a provider without `cwd` support keeps the session workdir) |
 //! | 4 | `task.at` is "relative to the session" | a provider may answer an absolute path; the deployment must mount the workspace at the same path or `at` and what a command sees diverge |
 //! | 5 | WIT errors are `string` only | coded backend errors ([`protocol::WireError`]) are flattened by [`SandboxError::to_wit_string`]; string matching on errors stays impossible by design |
 //!
@@ -365,7 +365,9 @@ pub struct SpawnSpec {
     pub spec: String,
     /// Deadline for a shell task's process group; ignored for agents.
     pub timeout_s: Option<u32>,
-    /// For an agent task: where its commands run instead of the parent's workdir.
+    /// For a shell or agent task: where its commands run instead of the parent's workdir.
+    /// Local mode resolves a relative path against the session workdir and creates it; a
+    /// remote backend receives it as the provider `cwd`.
     pub workdir: Option<String>,
     /// For an agent task: which loop (from `state.settings().harnesses`) runs it.
     pub harness: Option<String>,

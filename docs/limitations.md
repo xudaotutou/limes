@@ -76,7 +76,12 @@ mock-tested client are not a property.
   old way; `auto` (recommended) uses bubblewrap when it probes usable, else degrades to the old wrapper
   instead of failing; `bwrap` asks explicitly. Active, it gives each command a minimal mount view — toolchain
   read-only; workdir and `<session>/memory` writable; session root, `meta.json`, `exec.jsonl` and the human
-  directory unmounted — so the record and metadata cannot be read or rewritten. Still not separated: same
+  directory unmounted — so the record and metadata cannot be read or rewritten, **while the session
+  directory is outside the bound workdir** (deployment `/state` vs `/work`; the CLI's nested
+  `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind, pre-existing and
+  unit-tested). Model-chosen task `workdir` is constrained inside the session workdir (no `..`, absolute
+  outside, or symlinks) and bwrap also refuses a workdir inside/equal to the session or symlinked, so the
+  workdir cannot be used to bind the session root or another host directory. Still not separated: same
   kernel (shared kernel bug; no seccomp, no cgroup CPU/memory/PID limit — `bwrap` has none, `nsjail` is not
   shipped); network is shared or gone. `LIMES_LOCAL_SANDBOX_NET=share` (default) keeps the host network
   namespace, so egress works *and* the loopback gateway stays reachable; `isolate` gives only `lo`, cutting
@@ -86,6 +91,39 @@ mock-tested client are not a property.
   remains the remote sandbox/provider boundary ([ADR 0009](adr/0009-execution-sandbox-split.md)).
 - **Shell backgrounding is not a lifecycle.** `nohup cmd &` has no owner; the next sweep takes it. Deliberate:
   `task` is the managed way (handle, log, deadline) — a model that backgrounds with `&` finds it gone.
+- **Agent bash basics: closed contract and remaining edges (2026-12-28).** The prompt and host now
+  agree on what an `exec` is: a fresh `bash -lc` in the task workdir (`$PWD`, and `$LIMES_WORKDIR` on the
+  local runtime; `cd` and environment exports do not persist), stdin closed (`/dev/null`; commands that wait for input hang
+  until their timeout — use arguments, files or a heredoc), `timeout_s` default 120, combined
+  stdout+stderr capped at 1 MiB with a `[output truncated at N bytes]` marker and ending in
+  `[exit N]`. A plain or batch command that hits its deadline keeps the output it printed before it
+  plus `[killed after Ns timeout]` and exit 124, matching `execute-until` and OpenSandbox; plain and
+  batch commands close stdin (they previously inherited the host's stdin). `LIMES_WORKDIR` is set to the
+  command's actual absolute workdir on the local runtime (plain, tasks, agent children). A shell or agent
+  task honors `workdir`, which must stay inside the task workdir (relative, or absolute within it;
+  created if missing; `..` and symlinks refused; agent tasks resolve it before recording the task): local
+  shell tasks run there, remote shell tasks pass it to the provider as `cwd` (OpenSandbox; provider-defined,
+  no local containment); spawn/wait/all show a shell task's log path as
+  `$LIMES_SESSION_DIR/log/tasks/<id>.out`, which the model's shell can read (the bare relative path
+  was not readable from the workdir). A single `exec` with `"background":true` is a plain shell task;
+  `stop_on`/`hang_s`/`stream` with it are rejected as `bad-background` rather than silently dropped.
+  **Remaining edges:** `work.execute` and batch commands take no per-command `workdir` or `env` (use
+  `cd`/inline env or a task's `workdir`); a remote shell task's `workdir` depends on the provider
+  honoring `cwd` and the local containment check does not apply to the provider's sandbox path (real
+  OpenSandbox integration is deferred); `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` are set by the host for
+  local commands, while a remote image may carry different values (only `$LIMES_TRANSCRIPT` is injected
+  by the provider); a background shell task that reaches its
+  own `timeout_s` ends as `Cancelled`, the same state as an explicit `cancel`, and its log has the
+  partial output but no timeout marker; a remote `Task.at` is the provider's URL, not a readable path
+  (local `at` is session-relative and displayed with `$LIMES_SESSION_DIR/`); output truncation keeps
+  head and tail for plain/batch commands and only the tail for streaming ones; there is no PTY or
+  interactive stdin, and `&` jobs are still not a lifecycle. Tests: `tests/host_tests.sh` +13 assertions
+  (stdin EOF, timeout partial output + marker, shell-task workdir + `$LIMES_WORKDIR` parity, escaping
+  workdirs rejected for shell and agent tasks, readable log path, background+stop rejection),
+  `tests/local_sandbox_tests.sh` +3 bwrap assertions (task workdir/session-root/escape), one Rust unit
+  test (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt
+  test; current totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1947** shell
+  checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).

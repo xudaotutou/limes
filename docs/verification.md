@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1931 shell checks + 265 Rust tests + 849 MoonBit tests, all offline
+just check   # 1947 shell checks + 266 Rust tests + 850 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,11 +27,11 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1931** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1947** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the total to 1931 shell checks; waves 4, 5 and 6 add no shell check or gate line),
-**265** Rust tests, **849** MoonBit tests on main (wasm 116, js **111**, native **622**; console **560**
-= src 98, server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; wave 5 moved 10 tests from launcher to durable with no net total change: launcher −6 tools −4 secrets, durable +6 tools +4 secret write/delete; the Windows-safe test port then splits two skill-symlink assertions into their own `#cfg(not(platform="windows"))` tests, adding launcher +2; wave 6 adds **16** tests: db +1, repo +1, durable +5 and server +9, taking the total to 849 and native to 622), **111** UI js tests, **1,593**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the shell total to 1931; waves 4, 5 and 6 add no shell check or gate line; the **agent bash basics closure** (2026-12-28, including its P0/P1 containment review fixes) adds **13** assertions in `tests/host_tests.sh` — stdin EOF on plain exec, partial output + deadline marker on a plain timeout, a shell task's `workdir` run + parent untouched, `$LIMES_WORKDIR` parity for plain exec and a shell task, escaping shell/agent workdirs rejected with no side effects, the `$LIMES_SESSION_DIR/log/tasks/<id>.out` path displayed/readable, and `background:true` + `stop_on` rejection + command not run — plus **3** bwrap assertions in `tests/local_sandbox_tests.sh` (a task workdir runs in its subdirectory, the session root stays hidden, an escaping workdir is rejected without touching the session root), taking the total to **1947**),
+**266** Rust tests (wave 6's 265 + the host unit test `plain_exec_deadline_timeout_keeps_partial_output`), **850** MoonBit tests on main (wasm **117**, js **111**, native **622**; console **560**
+= src 98, server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; wave 5 moved 10 tests from launcher to durable with no net total change: launcher −6 tools −4 secrets, durable +6 tools +4 secret write/delete; the Windows-safe test port then splits two skill-symlink assertions into their own `#cfg(not(platform="windows"))` tests, adding launcher +2; wave 6 adds **16** tests: db +1, repo +1, durable +5 and server +9, taking the total to 849 and native to 622; the **agent bash basics closure** then adds **1** kernel prompt-contract test `prompt: bash basics are stated honestly` — kernel tests run wasm only, so wasm is 117 and native stays 622 — taking the total to **850**), **111** UI js tests, **1,593**
 wire assertions, **151** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
 151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **37** ADRs. The managed toolhost
 image, container smoke (**817** container assertions, CI-only) and release-image checks run in Docker/CI only
@@ -52,7 +52,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   validation and clamping, the `exec` stop/hang/stream fields (`stop_on` as a string or a
   list, the per-pattern and per-list limits, `hang_s` range, `stream` type and typed
   rejections), batch validation (empty, oversized, missing shell, timeout clamping),
-  background flags and the `job` action (ops, ids, timeout clamping), typed rejections,
+  background flags and the `job` action (ops, ids, timeout clamping), the `background:true`
+  shorthand rejecting `stop_on`/`hang_s`/`stream` with `bad-background` instead of dropping
+  them, the prompt contract the model is given (`kernel/src/prompt_test.mbt`:
+  `prompt: bash basics are stated honestly`), typed rejections,
   UTF-8 and quotes across the ABI, the full loop against a scripted model (including a
   streaming command's chunks and an early pattern match), budget stops, session resume,
   `ship`/`adopt` between two nodes.
@@ -78,6 +81,57 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   `stopped_early` and stream/hang facts. The human channel: a command no longer sees
   `$LIMES_INBOX`, writing through it fails, a decoy path exported by the deployment is not
   inherited, and a message written to the isolated inbox still reaches the model.
+- **Agent bash basics (closed 2026-12-28; P0/P1 containment follow-up).** `tests/host_tests.sh`
+  +13 assertions pin the contract the prompt now states: a plain `exec` gets EOF on stdin
+  instead of the host's input (stdin is `/dev/null`); a plain command that hits its deadline
+  keeps the output printed before it and reports `[killed after 1s timeout]` + `[exit 124]`; a
+  shell task with `workdir:"sub"` runs there (and the parent workdir is untouched); plain exec
+  and a shell task both see `$LIMES_WORKDIR` equal to their actual absolute working directory
+  (they match `$PWD`); escaping shell and agent workdirs (`../escape`, an absolute path outside
+  the session workdir) are rejected with the containment error and leave no directory, task
+  log or file behind; the displayed task log path is `$LIMES_SESSION_DIR/log/tasks/1.out` and
+  the model can read it through that path; and a `background:true` exec with `stop_on` is
+  rejected with `bad-background: background work is a plain shell task` while its command does
+  not run. `tests/local_sandbox_tests.sh` +3 bwrap assertions pin the sandbox side: a shell
+  task's `workdir:"sub"` runs where it was given (`TASK-PWD=.../sub`), the session root stays
+  hidden from it (`TASK-META-HIDDEN`), and an escaping workdir (`../state/sessions/...`) is
+  rejected without touching the session root. One Rust host unit test
+  (`plain_exec_deadline_timeout_keeps_partial_output`) pins the partial-output timeout result
+  outside the shell harness; the bwrap unit tests pin `BwrapPlan::build` refusing a workdir
+  equal to/inside the session directory or a symlinked workdir/session directory; and `kernel/src/prompt_test.mbt` pins
+  the prompt wording (fresh `bash -lc` per exec, no persisted `cd`/exports, closed stdin,
+  `timeout_s` default 120, 1 MiB output cap + `[output truncated at N bytes]`,
+  `$LIMES_SESSION_DIR/log/tasks/1.out`, the workdir-inside rule with `..`/symlinks refused,
+  `$PWD, and $LIMES_WORKDIR on the local runtime`, `background:true` shorthand,
+  foreground-only `stop_on`/`hang_s`/`stream`, and "When the host allows it" for the process
+  namespace).
+  **Task `workdir` containment.** Both shell and agent tasks resolve `workdir` relative to the
+  session workdir, accept an absolute path only when it is already inside it, create missing
+  directories one component at a time, and refuse `..`, root/prefix components and symlinked
+  components (`resolve_task_workdir`); agent tasks resolve synchronously in `spawn_agent`
+  before the task is recorded, so a rejected task has no meta/ledger row, task directory, log or
+  file; the tested escape paths also create no workdir. This closes the bwrap escape where an unrestricted shell-task `workdir` could bind the
+  session root or an arbitrary host directory read-write. `BwrapPlan::build` additionally
+  refuses a workdir equal to/inside the session directory or a symlinked workdir/session directory; the
+  "session root unmounted" guarantee assumes the session directory is outside the bound
+  workdir (the deployment's `/state` vs `/work`), while the CLI's pre-existing nested
+  `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind (unit-
+  tested and documented, not a new guarantee).
+  **`$LIMES_WORKDIR` and remote edges.** `command_env` sets `LIMES_WORKDIR` to the command's
+  actual absolute workdir for local plain exec, shell tasks with a `workdir`, and the child
+  commands of an agent task, so it matches `$PWD` on the local runtime. A remote shell task's
+  `workdir` is handed to the provider as `cwd` (OpenSandbox `command_body` pins the override;
+  real OpenSandbox integration stays deferred) with no local containment/creation check, and
+  a remote provider may keep its own environment values (only `$LIMES_TRANSCRIPT` is injected
+  by the provider). `spawn`/`wait`/`all` render local task `at`/log paths as
+  `$LIMES_SESSION_DIR/...` (absolute/URL values stay as given). Honest residual edges are
+  listed in [limitations](limitations.md#runtime-loop-and-sandbox): no per-command
+  `workdir`/`env` on `work.execute`/batch; remote shell `workdir` is provider-defined and the
+  local containment check does not apply to the provider's sandbox path; remote
+  `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; a background shell task that hits its own
+  deadline ends `Cancelled` with partial output but no timeout marker; remote `Task.at` is a
+  provider URL; plain/batch truncation keeps head and tail while streaming keeps only the
+  tail; no PTY/interactive stdin; and `&` jobs are still not a lifecycle.
 - **The session reader parity corpus.** `tests/fixtures/sessions/` holds five session
   directories (`basic`, `legacy`, `malformed`, `subagents`, `empty`) and one golden record per
   case; `crates/session/tests/parity.rs` and `console/session/parity_test.mbt` both assert they
@@ -343,6 +397,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   start/stop-before-row gap remains. Test accounting: db +1, repo +1, durable +5, server +9
   (`outbox` 7→13 and `tool_control` 6→9); console **560**, native **622**, MoonBit **849**; shell
   **1931**/Node **151** unchanged; production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94.
+  (Wave-6 figures; the agent bash basics closure and its P0/P1 containment follow-up after it
+  add 1 kernel prompt test, 1 Rust unit test, 13 `tests/host_tests.sh` assertions and 3
+  `tests/local_sandbox_tests.sh` bwrap assertions — current totals **850** MoonBit / **266** Rust
+  / **1947** shell, console still **560**, Node **151**.)
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -660,9 +718,12 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   forced-off command still sees the shared process tree, and the deadline still kills the
   whole group under isolation.
 - **Sandbox and provider checks**: `tests/local_sandbox_tests.sh` covers the bwrap mode — the
-  session root hidden while the workdir and `$LIMES_TRANSCRIPT` stay writable, the
+  session root hidden while the workdir and `$LIMES_TRANSCRIPT` stay writable, a shell task's
+  `workdir:"sub"` running in its subdirectory with the session root still hidden, an escaping
+  task workdir (`../state/sessions/...`) rejected without touching the session root, the
   `share`/`isolate` network switch, timeout and stop, and a missing or failing `bwrap` either
-  falling back (`auto`) or failing clearly (`bwrap`). The provider conformance suite
+  falling back (`auto`) or failing clearly (`bwrap`). The bwrap unit tests also pin refusing a
+  workdir equal to/inside the session directory or a symlinked workdir/session directory. The provider conformance suite
   (`crates/host/tests/provider_conformance.rs`, run by `just host-test`, CI's `integration`
   job and release's `integration` job) drives an
   in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on`
@@ -700,7 +761,7 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 849** = wasm 116 + js **111** + native **622** (console **560** =
+  **MoonBit totals on main: 850** = wasm **117** + js **111** + native **622** (console **560** =
   src 98, server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54;
   forge 8). **Wave 4 (2026-12-27)** adds **18**: `console/db` +9 (`outbox_wbtest.mbt`),
   `console/repo` +2 (`outbox_wbtest.mbt` — the package's first tests), `console/server` +7
@@ -721,7 +782,14 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   console to **560** (server **104**, db **58**, repo **3**, durable **42**; launcher stays
   148, src 98, core 66, session 41), native to **622** and the MoonBit total to **849**; shell
   **1931** and Node **151** unchanged; production files **94**, layer gate 7 `ok`/94/8,
-  security gate 6 ok/94. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
+  security gate 6 ok/94. **Agent bash basics closure (2026-12-28)** then adds **1** MoonBit
+  test in `kernel/src/prompt_test.mbt` (`prompt: bash basics are stated honestly`; kernel
+  tests run on the wasm target only, so wasm goes **116→117**, js stays 111 and native stays
+  622 — console **560** unchanged), **1** Rust host unit test
+  (`plain_exec_deadline_timeout_keeps_partial_output`; Rust **265→266**), **13** host-test assertions
+  in `tests/host_tests.sh` and **3** bwrap assertions in `tests/local_sandbox_tests.sh` (shell
+  **1931→1947**, from the P0/P1 containment follow-up); Node **151**, production files **94**, layer
+  gate 7 `ok`/94/8 and security gate 6 ok/94 are unchanged. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
   closure on 2026-12-27 adds `console/durable` +13, `console/server` +2
@@ -729,7 +797,7 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   `console/durable` +14 (retention +6, usage-ledger +3, MCP-catalog +3, secret read/health +2)
   and `console/core` −7 (6 retention + 2 quota-file tests moved to durable, 1 FS secret test
   replaced by 2 port/validation tests), for +7 MoonBit net (813 total); the layer gate now
-  prints 7 `ok` lines; with the new core `@fs`-free gate line the total is 1931 shell checks. ADR 0035
+  prints 7 `ok` lines; with the new core `@fs`-free gate line the total is 1931. ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
@@ -1022,7 +1090,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1931** shell checks in `just check`).
+  assertions (part of the **1947** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test

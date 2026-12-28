@@ -192,6 +192,10 @@ EXTRA_ENV="LIMES_LOCAL_SANDBOX=bwrap LIMES_BWRAP=$BWRAP_PATH"
 cat > "$TMP/bwrap.mock" <<'MOCK'
 {"action":"exec","shell":"{ echo \"PWD=$(pwd)\"; printf WORKDIR-WRITE > bwrap-write.txt; test -f bwrap-write.txt && echo WORKDIR-WRITE-OK || echo WORKDIR-WRITE-FAIL; test -n \"$LIMES_TRANSCRIPT\" && echo TRANSCRIPT-VAR-SET || echo TRANSCRIPT-VAR-EMPTY; test -n \"$LIMES_SESSION_DIR\" && echo SESSION-VAR-SET || echo SESSION-VAR-EMPTY; test -r \"$LIMES_TRANSCRIPT\" && echo TRANSCRIPT-READ-OK || echo TRANSCRIPT-READ-FAIL; if jq --arg m SHELL-EDIT-MARKER '. + [{\"role\":\"user\",\"content\":$m}]' \"$LIMES_TRANSCRIPT\" > \"$LIMES_TRANSCRIPT.tmp\" && mv \"$LIMES_TRANSCRIPT.tmp\" \"$LIMES_TRANSCRIPT\"; then echo TRANSCRIPT-WRITE-OK; else echo TRANSCRIPT-WRITE-FAIL; fi; test -e \"$LIMES_SESSION_DIR/meta.json\" && echo SESSION-META-VISIBLE || echo SESSION-META-HIDDEN; test -e \"$LIMES_SESSION_DIR/sandbox-marker\" && echo SESSION-MARKER-VISIBLE || echo SESSION-MARKER-HIDDEN; } > results.txt; cat results.txt","timeout_s":15}
 {"action":"exec","shell":"{ test -f bwrap-write.txt && echo WORKDIR-PERSISTED || echo WORKDIR-LOST; grep -q SHELL-EDIT-MARKER \"$LIMES_TRANSCRIPT\" && echo SURVIVED > survived.txt || echo LOST > survived.txt; cat survived.txt; } >> results.txt; cat results.txt","timeout_s":15}
+{"action":"task","op":"spawn","kind":"shell","spec":"{ echo \"TASK-PWD=$(pwd)\"; test -e \"$LIMES_SESSION_DIR/meta.json\" && echo TASK-META-VISIBLE || echo TASK-META-HIDDEN; } > task-results.txt","workdir":"sub","timeout_s":15}
+{"action":"task","op":"wait","id":1,"timeout_s":15}
+{"action":"exec","shell":"{ cat sub/task-results.txt; echo TASK-VIEW-END; } > task-view.txt; cat task-view.txt","timeout_s":10}
+{"action":"task","op":"spawn","kind":"shell","spec":"echo ESCAPED > escaped.txt","workdir":"../state/sessions/bwrapfs","timeout_s":10}
 {"action":"done","summary":"bwrap filesystem done"}
 MOCK
 rc=0
@@ -213,6 +217,14 @@ check "bwrap: the shell edit survives the next turn" "SURVIVED" \
 check "bwrap: the shell edit is in the persisted transcript" "yes" \
   "$(jq -r '[.[] | select(.content == "SHELL-EDIT-MARKER")] | length > 0 | if . then "yes" else "no" end' \
      "$home/sessions/bwrapfs/memory/transcript.json" 2>/dev/null || echo "no")"
+check_line "bwrap: a task workdir runs where it was given" "$work/task-view.txt" "TASK-PWD=$work/sub"
+check_line "bwrap: a task workdir does not expose the session root" "$work/task-view.txt" "TASK-META-HIDDEN"
+bwrap_escape=no
+if grep -q "must not contain '\.\.'" "$home/sessions/bwrapfs/memory/transcript.json" 2>/dev/null \
+   && [ ! -e "$home/sessions/bwrapfs/escaped.txt" ]; then
+  bwrap_escape=yes
+fi
+check "bwrap: a task workdir escape is rejected without touching the session root" "yes" "$bwrap_escape"
 case $doctor in
   *"local-sandbox: bwrap"*) ok "bwrap: doctor reports the mode" ;;
   *) bad "bwrap: doctor does not report local-sandbox: bwrap (got: $(printf '%s' "$doctor" | grep '^local-sandbox:' || echo missing))" ;;

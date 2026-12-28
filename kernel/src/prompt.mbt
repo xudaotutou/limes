@@ -33,9 +33,11 @@ pub fn system_prompt(
   s = s +
     "Anything that should keep running after this turn becomes a task, and you get a handle at once:\n"
   s = s +
-    "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"<cmd>\",\"timeout_s\":<1-86400>}    (a command; timeout_s is when the runtime kills it)\n"
+    "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"<cmd>\",\"timeout_s\":<1-86400>}    (a command; timeout_s is when the runtime kills it; optional \"workdir\" runs it in a subdirectory)\n"
   s = s +
-    "A command's output goes to a log file (you get its path); read it with a normal command when you care.\n"
+    "A single exec with \"background\":true is shorthand for a shell task; stop_on, hang_s and stream apply only to foreground commands.\n"
+  s = s +
+    "A command's output goes to a log file (you get its path; in local sessions it is under $LIMES_SESSION_DIR, e.g. $LIMES_SESSION_DIR/log/tasks/1.out); read it with a normal command when you care. A shell task's \"workdir\" must stay inside the task working directory (relative, or absolute within it) and is created if missing; '..' and symlinks are refused.\n"
   if subagents && harnesses.length() > 0 {
     s = s +
       "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\",\"harness\":\"<one of the loops below>\",\"spec\":\"<what it should do>\"}    (another copy of you: its own context, its own session)\n"
@@ -56,7 +58,7 @@ pub fn system_prompt(
         "then wait for it with {\"action\":\"task\",\"op\":\"wait\",\"id\":<n>} and return its summary as your done summary. If the loop you are running fits the task, do it yourself. Do not delegate to the loop you are currently running: that is self-recursion, not delegation.\n"
     }
     s = s +
-      "An agent task costs tokens on every turn; a shell task costs none. Both share your working directory unless you pass \"workdir\" (relative or absolute) \u2014 two agents editing the same files will overwrite each other silently.\n"
+      "An agent task costs tokens on every turn; a shell task costs none. Both share your working directory unless you pass \"workdir\" (relative, or absolute within the task working directory) \u2014 two agents editing the same files will overwrite each other silently.\n"
   }
   s = s +
     "Then, in a later turn: {\"action\":\"task\",\"op\":\"poll\"|\"wait\"|\"cancel\",\"id\":<n>,\"timeout_s\":<1-86400>} or {\"action\":\"task\",\"op\":\"all\"}\n\n"
@@ -64,9 +66,11 @@ pub fn system_prompt(
   s = s +
     "{\"action\":\"done\",\"summary\":\"<what was produced and where>\"}\n\n"
   s = s +
-    "The command runs as bash -lc in the task working directory and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it.\n\n"
+    "The command runs as bash -lc in the task working directory ($PWD, and $LIMES_WORKDIR on the local runtime) and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it.\n\n"
   s = s +
-    "Each command runs in its own process namespace: ps shows only that command, and you cannot signal the runtime or anything outside it. Use the task action for work that must outlive a turn.\n\n"
+    "Each exec is a fresh shell: cd and environment exports do not persist to the next command, so combine them in one line or use a task's workdir. stdin is closed (/dev/null), so a command waiting for input hangs until its timeout; pass input as arguments, files or a heredoc. timeout_s defaults to 120 if omitted; output is capped at 1 MiB by default (a [output truncated at N bytes] marker says so) and ends with [exit N].\n\n"
+  s = s +
+    "When the host allows it, each command runs in its own process namespace: ps shows only that command, and you cannot signal the runtime or anything outside it. Use the task action for work that must outlive a turn.\n\n"
   s = s + "Every observation ends with one status line, for example:\n"
   s = s +
     "[turn 4 | 9 msgs | ctx 18.4k/128.0k | 22.1k in / 640 out | $0.0031 | 4m12s]\n"

@@ -10,8 +10,11 @@ they settled. Current track and next come first, then release history, then refu
   schema-v6 audit detail/API, the K8s secret store + lease-only provider wiring, Proposals
   alerts and secret-file health; **storage layers** (2026-12-27/28) land ADR 0037 Phases 1–3,
   the Phase 4 first slice (schema-v7 outbox + MCP-catalog reconciler), the Phase 2a
-  file-store slice (console secret store + tool artifact store move to `console/durable`) and
-  Phase 4b (tool active-directory outbox + DB-first revoke).
+  file-store slice (console secret store + tool artifact store move to `console/durable`),
+  Phase 4b (tool active-directory outbox + DB-first revoke) and the **agent bash basics
+  closure** (2026-12-28: prompt/host agree on fresh shells, closed stdin, timeout/output
+  markers, contained shell/agent task workdirs, `$LIMES_WORKDIR`, readable task logs and
+  bwrap workdir/session guardrails).
   Next track: security and
   evidence, with K8s toolhost/skills as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
@@ -117,7 +120,11 @@ candidate is a failed fact; no secret/argv; the model cannot write the store; pe
 no background loop. Tests: **849** MoonBit (console **560** = src 98, server **104**, core 66,
 launcher **148**, session 41, db **58**, repo **3**, durable **42**; native **622**; wave 6 adds 16
 tests: db +1, repo +1, durable +5, server +9); shell **1931**,
-Node **151**, production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94 unchanged.
+Node **151**, production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94 unchanged
+(wave-6 figures; the agent bash basics closure and its P0/P1 containment follow-up below add
+1 kernel prompt test, 1 Rust host unit test, 13 `tests/host_tests.sh` assertions and 3
+`tests/local_sandbox_tests.sh` bwrap assertions — current totals **850** MoonBit / **266** Rust
+/ **1947** shell).
 Compatibility: an older wave-5 v7 console treats `sync_tool_active` as an unknown action failed fact
 and does not maintain active dirs (no data loss; keep the pre-upgrade backup). Remaining: the
 **remaining** main file store (`files.mbt`,
@@ -136,6 +143,41 @@ rows for other cross-store projections, outbox pruning/retention, a person UI an
 background/automatic reconciler. **K8s toolhost
 lifecycle and skill delivery remain the platform follow-up**; a browser Audit view and narrow
 concurrency/real-runtime coverage are still open.
+
+- **Agent bash basics (closed 2026-12-28; P0/P1 containment follow-up).** The prompt and host
+  now state and enforce the same command contract: each `exec` is a fresh `bash -lc` in the task
+  workdir (`$PWD`, and `$LIMES_WORKDIR` on the local runtime; `cd`/exports do not persist), stdin
+  is `/dev/null`, `timeout_s` defaults to 120, combined output is capped at 1 MiB with
+  `[output truncated at N bytes]` then `[exit N]`, and a plain or batch timeout keeps the output
+  printed before the deadline plus `[killed after Ns timeout]` and exit 124 (matching
+  `execute-until`/OpenSandbox). A shell or agent task's `workdir` must stay inside the task
+  workdir (relative, or absolute within it; created if missing; `..`, root/prefix and symlinks
+  refused; agent tasks resolve it before recording, so a rejected task leaves no meta/ledger row
+  or task directory/log), and displays a shell task's log path as `$LIMES_SESSION_DIR/log/tasks/<id>.out`.
+  `BwrapPlan::build` also refuses a workdir equal to/inside the session or a symlinked workdir/session directory;
+  the "session root unmounted" guarantee assumes the session is outside the bound workdir
+  (deployment `/state` vs `/work`), while the nested CLI `LIMES_HOME=$work/.limes` layout exposes
+  it through the workdir bind. `command_env` sets `$LIMES_WORKDIR` to the command's actual
+  absolute workdir on the local runtime; remote shell tasks pass `workdir` as provider `cwd`
+  (OpenSandbox) without local containment/creation (provider-defined). A single `exec` with
+  `"background":true` is a plain shell task and `stop_on`/`hang_s`/`stream` with it are rejected
+  as `bad-background`; the prompt qualifies the process-namespace claim with "When the host
+  allows it". **Residuals:** `work.execute`/batch take no per-command `workdir`/`env`; remote
+  shell `workdir` is provider-defined and the local containment check does not apply to the
+  provider's sandbox path; remote `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ (only
+  `$LIMES_TRANSCRIPT` is injected); the nested CLI layout caveat above; a background shell task
+  that hits its own `timeout_s` ends `Cancelled` like an explicit cancel (partial output in the
+  log, no timeout marker); a remote `Task.at` is the provider URL; plain/batch truncation keeps
+  head and tail while streaming keeps tail only; no PTY/interactive stdin; `&` backgrounding is
+  still not a lifecycle. Tests: **+1** kernel prompt test (`prompt: bash basics are stated
+  honestly`; wasm only), **+1** Rust unit test (`plain_exec_deadline_timeout_keeps_partial_output`),
+  **+13** assertions in `tests/host_tests.sh` (stdin EOF, timeout partial output + marker,
+  shell-task workdir + parent untouched, `$LIMES_WORKDIR` parity for plain exec and a shell
+  task, escaping shell/agent workdirs rejected with no side effects, readable log path,
+  background+stop rejection) and **+3** bwrap assertions in `tests/local_sandbox_tests.sh` (task
+  workdir subdirectory, session root hidden, escape rejected). Current totals: **850** MoonBit
+  (wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1947** shell checks;
+  Node 151, production 94, layer 7 `ok`/94/8 and security 6 ok/94 unchanged.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
   and the console registries person-managed in v0.21.0 and the local-first entry closed for
@@ -941,7 +983,7 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
 - **Limits this iteration.** No v4 file-registry migration, no multi-user/RBAC, no secret
   reveal/history, no MCP server discovery, no OAuth refresh-token custody, no K8s toolhost/
   skills management, no prompt injection or auto-selection of skills. See
-  [limitations](limitations.md#tools-toolhost-and-wasm).
+  [limitations](limitations.md#runtime-loop-and-sandbox).
 - **Verification.** ADR 0035 adds registry/secret/skill/toolhost tests across `console/db`,
   `console/launcher`, `console/core`, `console/server`, `ui/` and the shell suites
   (`provider_lease_tests.sh`, `mcp_console_tests.sh`, `tool_loop_tests.sh`,
@@ -1489,6 +1531,66 @@ no table, column, index, migration, API shape, route, audit action, interface or
   (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local
   only (no cross-process lock); outbox rows are never pruned, no outbox UI, no background/automatic reconciler, no
   journal UI, `session.db`/`usage.db`, Postgres seam or K8s toolhost lifecycle/skill delivery yet.
+
+### Agent bash basics closure (2026-12-28)
+
+**What closed.** The prompt (`kernel/src/prompt.mbt`) now states what the host enforces, and the
+host (`crates/host/src/agent_host.rs`, `crates/host/src/tasks.rs`, `crates/host/src/bwrap.rs`,
+`kernel/src/protocol.mbt`, `kernel/loop/loop.mbt`) matches it: each `exec` is a fresh `bash -lc`
+in the task workdir (`$PWD`, and `$LIMES_WORKDIR` on the local runtime; `cd` and environment
+exports do not persist), stdin is `/dev/null` (plain/batch previously inherited the host's
+stdin), `timeout_s` defaults to 120, combined stdout+stderr is capped at 1 MiB with a
+`[output truncated at N bytes]` marker then `[exit N]`. A plain or batch command that hits its
+deadline keeps the output printed before it plus `[killed after Ns timeout]` and exit 124,
+matching `execute-until` and OpenSandbox. A shell or agent task's `workdir` must stay inside the
+task workdir (relative, or absolute within it; created if missing; `..`, root/prefix and symlink
+components refused; agent tasks resolve it synchronously before recording, so a rejected task
+leaves no meta/ledger row, task directory, log or file); a local shell task runs there, while a
+remote shell task passes `workdir` to the provider as `cwd` (OpenSandbox's `command_body` pins
+the override) with no local containment/creation. `spawn`/`wait`/`all` show a local shell task's
+log path as `$LIMES_SESSION_DIR/log/tasks/<id>.out` (absolute paths and URLs stay as given). A
+single `exec` with `"background":true` is shorthand for a plain shell task; `stop_on`, `hang_s`
+or `stream` together with it is rejected as `bad-background` rather than silently dropped, and
+the command does not run. The prompt also qualifies the process-namespace claim with "When the
+host allows it", matching the host's probe-and-degrade behaviour.
+
+**P0/P1 containment follow-up.** A model-chosen shell-task `workdir` could previously escape
+the session workdir (`..` or an absolute path), letting `bwrap` bind the session root (with
+`meta.json`/`exec.jsonl`) or an arbitrary host directory read-write; `resolve_task_workdir` now
+constrains both shell and agent task workdirs inside the session workdir and validates before
+creation/recording. `BwrapPlan::build` also refuses a workdir equal to/inside the session
+directory or a symlinked workdir/session directory. The "session root unmounted" guarantee assumes the session
+directory is outside the bound workdir (the deployment's separate `/state` and `/work`); the
+CLI's pre-existing nested `LIMES_HOME=$work/.limes` layout exposes the session root through the
+workdir bind (unit-tested, kept working). `command_env` now sets `LIMES_WORKDIR` to the
+command's actual absolute workdir for local plain exec, shell tasks with a `workdir`, and agent
+children, so it matches `$PWD`; a remote provider may keep its own environment values (only
+`$LIMES_TRANSCRIPT` is injected).
+
+**Residuals, stated honestly.** `work.execute` and batch commands take no per-command `workdir`
+or `env`; a remote shell task's `workdir` is provider-defined and the local containment check
+does not apply to the provider's sandbox path (real OpenSandbox integration is deferred); remote
+`$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ from the host's values; the nested CLI layout
+exposes the session root through the workdir bind as noted above; a background shell task that
+reaches its own `timeout_s` ends as `Cancelled`, the same state as an explicit `cancel`, and its
+log has the partial output but no timeout marker; a remote `Task.at` is the provider's URL, not
+a readable path; output truncation keeps head and tail for plain/batch commands and only the
+tail for streaming ones; there is no PTY or interactive stdin; and `&` jobs are still not a
+lifecycle. See [limitations](limitations.md#runtime-loop-and-sandbox).
+
+**Verification.** Adds **1** kernel prompt test (`kernel/src/prompt_test.mbt`: `prompt: bash basics are
+stated honestly`; kernel tests are wasm-only, so wasm 116→117, native stays 622), **1** Rust unit
+test (`plain_exec_deadline_timeout_keeps_partial_output`; 265→266), **13** assertions in
+`tests/host_tests.sh` (plain-exec stdin EOF; plain timeout partial output + marker; shell-task
+workdir run + parent untouched; `$LIMES_WORKDIR` parity for plain exec and a shell task;
+escaping shell/agent workdirs rejected with no side effects; task log path display + model reads
+it; background+stop rejection + command not run) and **3** bwrap assertions in
+`tests/local_sandbox_tests.sh` (task workdir runs in its subdirectory; session root stays
+hidden; escaping workdir rejected without touching the session root; 1931→1947). The bwrap
+unit tests also cover refusing an in-session/symlinked workdir or session directory. Current totals: **850** MoonBit
+(wasm 117 / js 111 / native 622; console **560** unchanged), **266** Rust, **1947** shell checks;
+Node **151**, UI 111/1,593, golden 43, ADRs 37, production files **94**, layer gate 7 `ok`/94/8
+and security gate 6 ok/94 unchanged.
 
 ## v0.21.2 — MCP tool discovery
 

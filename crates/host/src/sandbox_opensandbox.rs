@@ -4143,6 +4143,10 @@ mod tests {
         // `cwd` is the sandbox path (the mount path), never a host path.
         let command = command_body(&config, "pwd", false, None, None);
         assert_eq!(command["cwd"], "/work");
+        // A task's own workdir overrides the session cwd for that command.
+        let sub = command_body(&config, "pwd", true, Some(5), Some("/work/sub"));
+        assert_eq!(sub["cwd"], "/work/sub");
+        assert_eq!(sub["background"], true);
     }
 
     #[test]

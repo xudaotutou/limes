@@ -247,7 +247,7 @@ pub async fn run(
               " " +
               task_state_text(item.state) +
               " at " +
-              item.at +
+              task_at_text(item.at) +
               "\n"
           }
           text
@@ -349,7 +349,11 @@ pub async fn run(
                     None,
                     None,
                   ) {
-                  Ok(task) => "[task " + task.id.to_string() + "] at " + task.at
+                  Ok(task) =>
+                    "[task " +
+                    task.id.to_string() +
+                    "] at " +
+                    task_at_text(task.at)
                   Err(e) => "[harness] could not start the task: " + e
                 }
                 note = note + "$ " + shells[i] + " &\n" + started + "\n"
@@ -561,6 +565,19 @@ fn status_line(
 }
 
 ///|
+/// A task's `at` in the form a shell command can read. The host returns paths relative to
+/// the session directory (`log/tasks/<id>.out`); the model's command runs in the work
+/// directory, so it needs `$LIMES_SESSION_DIR/` in front. Remote providers may return an
+/// absolute path or URL, which stays as given.
+fn task_at_text(at : String) -> String {
+  if at.has_prefix("/") || at.has_prefix("http://") || at.has_prefix("https://") {
+    at
+  } else {
+    "$LIMES_SESSION_DIR/" + at
+  }
+}
+
+///|
 /// One line a model can read: what happened to a task handle.
 fn task_state_text(state : @work.TaskState) -> String {
   match state {
@@ -568,7 +585,10 @@ fn task_state_text(state : @work.TaskState) -> String {
     Done(result) =>
       match result.exit_code {
         Some(code) =>
-          "exited with code " + code.to_string() + "; log " + result.output
+          "exited with code " +
+          code.to_string() +
+          "; log " +
+          task_at_text(result.output)
         None => "finished: " + result.output
       }
     Cancelled => "cancelled"
@@ -627,7 +647,7 @@ async fn spawn_task(action : Json, kind_text : String) -> String {
       "] " +
       task_state_text(task.state) +
       "; at " +
-      task.at
+      task_at_text(task.at)
     Err(e) => "[harness] could not start the task: " + e
   }
 }

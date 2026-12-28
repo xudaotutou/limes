@@ -27,7 +27,11 @@
 //!
 //! Everything else in the session root (`meta.json`, `exec.jsonl`, `host.pid`, the human
 //! inbox) is not mounted at all: it is not hidden by a permission bit a command could talk
-//! its way around, it simply does not exist in that mount namespace.
+//! its way around, it simply does not exist in that mount namespace. The one exception is a
+//! workdir that *contains* the session directory (the CLI's `LIMES_HOME=$work/.limes`
+//! layout): the workdir bind then exposes the session root, so the guarantee assumes the
+//! deployment's separate `/state` and `/work`; model-chosen task workdirs are constrained
+//! inside the session workdir and cannot bind the session root or another host directory.
 //!
 //! # Modes
 //!
@@ -608,6 +612,32 @@ impl BwrapPlan {
         }
         if options.session == Path::new("/") {
             bail!("bwrap: refusing to bind the host root as the sandbox session directory");
+        }
+        // A workdir inside the session directory (or the session root itself) would bind
+        // session internals writable; the model-facing task workdir is already constrained
+        // inside the session workdir, and this is the defense-in-depth check for direct
+        // callers. A workdir that *contains* the session is the CLI's `LIMES_HOME=$work/.limes`
+        // layout, kept working: there the session root is exposed through the workdir bind,
+        // so the "session root unmounted" guarantee assumes the deployment's separate
+        // `/state` and `/work` paths (see docs/limitations.md).
+        if options.workdir == options.session || options.workdir.starts_with(&options.session) {
+            bail!(
+                "bwrap: refusing a workdir that is the session directory or inside it: {}",
+                options.workdir.display()
+            );
+        }
+        for (what, path) in [
+            ("workdir", &options.workdir),
+            ("session", &options.session),
+        ] {
+            if let Ok(meta) = std::fs::symlink_metadata(path) {
+                if meta.file_type().is_symlink() {
+                    bail!(
+                        "bwrap: refusing a symlinked {what} directory {}",
+                        path.display()
+                    );
+                }
+            }
         }
 
         let mut layout = Layout::default();
@@ -1332,6 +1362,26 @@ mod tests {
         options.root_paths = vec![PathBuf::from("/usr")];
         let error = BwrapPlan::build(&options).unwrap_err().to_string();
         assert!(error.contains("refusing"), "{error}");
+
+        // A workdir inside the session (or the session root itself) is refused: it would
+        // bind session internals writable.
+        for inside in [session.clone(), session.join("work")] {
+            fs::create_dir_all(&inside).unwrap();
+            let options = test_options(&inside, &session);
+            let error = BwrapPlan::build(&options).unwrap_err().to_string();
+            assert!(error.contains("refusing"), "{error}");
+        }
+        // A symlinked workdir is refused instead of followed into another directory.
+        #[cfg(unix)]
+        {
+            let target = dir.join("work");
+            fs::create_dir_all(&target).unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let options = test_options(&link, &session);
+            let error = BwrapPlan::build(&options).unwrap_err().to_string();
+            assert!(error.contains("symlinked"), "{error}");
+        }
     }
 
     #[test]

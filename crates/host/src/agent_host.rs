@@ -1034,7 +1034,7 @@ fn spawn_watched_command(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    command_env(&mut command, session);
+    command_env(&mut command, session, workdir);
     #[cfg(unix)]
     command.process_group(0);
     // Recorded before the spawn so a stop that arrives while the process starts is still
@@ -1502,7 +1502,7 @@ pub async fn run_shell_report(
         .stdout(std::process::Stdio::from(out))
         .stderr(std::process::Stdio::from(err))
         .kill_on_drop(true);
-    command_env(&mut command, session);
+    command_env(&mut command, session, workdir);
     #[cfg(unix)]
     command.process_group(0);
 
@@ -1693,13 +1693,21 @@ const COMMAND_ENV_REMOVED: &[&str] = &[
     "LIMES_AGENT_COMPONENT",
 ];
 
-/// Pin one command's environment to the model's own memory: its transcript and session
-/// directory, and nothing that could name a person, a credential or the runtime.
-fn command_env(command: &mut Command, session: &Path) {
+/// Pin one command's environment to the model's own memory and workdir: its transcript,
+/// session directory and the absolute directory it actually runs in (`LIMES_WORKDIR`), and
+/// nothing that could name a person, a credential or the runtime. Setting `LIMES_WORKDIR`
+/// here keeps it truthful for plain exec, shell tasks with a `workdir`, and the child
+/// commands of an agent task (the process environment can hold the parent's value or none).
+fn command_env(command: &mut Command, session: &Path, workdir: &Path) {
     let (transcript, session_dir) = session_env(session);
+    // `state.workdir` can be the relative "." (a bare CLI run with LIMES_WORKDIR unset);
+    // the model-facing contract says $LIMES_WORKDIR names the command's directory, so make
+    // it absolute the same way `current_dir` resolves it.
+    let workdir = std::path::absolute(workdir).unwrap_or_else(|_| workdir.to_path_buf());
     command
         .env("LIMES_TRANSCRIPT", transcript)
-        .env("LIMES_SESSION_DIR", session_dir);
+        .env("LIMES_SESSION_DIR", session_dir)
+        .env("LIMES_WORKDIR", workdir);
     for name in COMMAND_ENV_REMOVED {
         command.env_remove(name);
     }
@@ -1721,6 +1729,86 @@ pub(crate) fn clamp_command_timeout(timeout_s: u32) -> u32 {
     }
 }
 
+/// Resolve one task's `workdir` to a directory **inside** the session workdir.
+///
+/// A relative path joins the session workdir; an absolute path is accepted only when it is
+/// already inside it. `..`, root/prefix components and symlinked path components are refused,
+/// and missing directories are created one component at a time. That closes the bwrap escape
+/// where a model-chosen task `workdir` could otherwise bind the session root (with
+/// `meta.json`/`exec.jsonl`) or an arbitrary host directory read-write. `None` or blank keeps
+/// the session workdir. Both shell and agent tasks use this helper.
+pub(crate) fn resolve_task_workdir(parent: &Path, workdir: Option<&str>) -> Result<PathBuf, String> {
+    let Some(raw) = workdir.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(parent.to_path_buf());
+    };
+    let root = std::fs::canonicalize(parent)
+        .map_err(|error| format!("resolving the task workdir {}: {error}", parent.display()))?;
+    let raw_path = Path::new(raw);
+    let relative = if raw_path.is_absolute() {
+        match raw_path
+            .strip_prefix(parent)
+            .or_else(|_| raw_path.strip_prefix(&root))
+        {
+            Ok(rest) => rest.to_path_buf(),
+            Err(_) => {
+                return Err(format!(
+                    "workdir {raw:?} must stay inside the task working directory"
+                ))
+            }
+        }
+    } else {
+        raw_path.to_path_buf()
+    };
+    let mut current = root.clone();
+    for component in relative.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                return Err(format!("workdir {raw:?} must not contain '..'"))
+            }
+            std::path::Component::Normal(part) => {
+                current.push(part);
+                match std::fs::symlink_metadata(&current) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            return Err(format!(
+                                "workdir {raw:?} must not traverse a symlink"
+                            ));
+                        }
+                        if !meta.is_dir() {
+                            return Err(format!("workdir {raw:?} is not a directory"));
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&current).map_err(|error| {
+                            format!("creating workdir {}: {error}", current.display())
+                        })?;
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "inspecting workdir component {}: {error}",
+                            current.display()
+                        ))
+                    }
+                }
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(format!(
+                    "workdir {raw:?} must stay inside the task working directory"
+                ))
+            }
+        }
+    }
+    let resolved = std::fs::canonicalize(&current)
+        .map_err(|error| format!("resolving workdir {}: {error}", current.display()))?;
+    if !resolved.starts_with(&root) {
+        return Err(format!(
+            "workdir {raw:?} must stay inside the task working directory"
+        ));
+    }
+    Ok(resolved)
+}
+
 /// `bash -lc` with a deadline.
 ///
 /// `live` mirrors each pipe chunk to `<session>/log/live-command.txt` for `limes watch`
@@ -1740,10 +1828,13 @@ async fn run_shell(
     let timeout_s = clamp_command_timeout(timeout_s);
     let mut command = shell_command(workdir, session, shell)?;
     command
+        // Both watched and background commands already close stdin; the plain/batch path
+        // must too, or a command like `cat` could read the host's stdin (or block on it).
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    command_env(&mut command, session);
+    command_env(&mut command, session, workdir);
     #[cfg(unix)]
     command.process_group(0);
     // Recorded before the spawn so a stop that arrives while the process starts is still
@@ -1833,12 +1924,19 @@ async fn run_shell(
                 stopped_early: false,
             })
         }
-        None if killed => Ok(ShellOutcome {
-            code: 124,
-            output: format!("[killed after {timeout_s}s timeout]"),
-            truncated: false,
-            stopped_early: false,
-        }),
+        None if killed => {
+            // The deadline killed the process tree; whatever it printed before that is still
+            // the model's evidence (a failing build's first error), so keep it and append the
+            // same marker `execute-until` and the OpenSandbox backend use.
+            let (mut text, truncated) = cap_pipe_output(text, cap, pipe_capped);
+            text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
+            Ok(ShellOutcome {
+                code: 124,
+                output: text,
+                truncated,
+                stopped_early: false,
+            })
+        }
         None => {
             let (text, truncated) = cap_pipe_output(text, cap, pipe_capped);
             Ok(ShellOutcome {
@@ -2473,18 +2571,20 @@ fn register_remote_task(
     Ok(abi_task_from_remote(task, wit_id))
 }
 
-/// The remote half of `work.spawn`: one `bash -lc` in the provider's sandbox, no harness and
-/// no workdir override (the backend binds the session workdir when the session is opened —
-/// `sandbox.rs` mismatch 3).
+/// The remote half of `work.spawn`: one `bash -lc` in the provider's sandbox, no harness.
+/// A task `workdir` is handed to the provider as `cwd` (the OpenSandbox backend passes it on;
+/// a provider that ignores `cwd` keeps its session workdir — see `sandbox.rs` mismatch 3).
 async fn spawn_remote_shell(
     sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
     remote_tasks: RemoteTaskMap,
     exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
     workdir: PathBuf,
+    task_workdir: Option<String>,
     spec: String,
     timeout_s: u32,
 ) -> Result<abi::Task, String> {
-    let request = crate::sandbox::SpawnSpec::shell(spec.clone(), timeout_s);
+    let mut request = crate::sandbox::SpawnSpec::shell(spec.clone(), timeout_s);
+    request.workdir = task_workdir;
     let task = sandbox
         .spawn(request)
         .await
@@ -2896,6 +2996,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 remote_tasks: RemoteTaskMap,
                 exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
                 workdir: PathBuf,
+                task_workdir: Option<String>,
                 spec: String,
                 timeout_s: u32,
             },
@@ -2936,6 +3037,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                     remote_tasks: state.remote_tasks.clone(),
                     exec_log: state.exec_log.clone(),
                     workdir: state.workdir.clone(),
+                    task_workdir: workdir.clone(),
                     spec,
                     timeout_s: timeout_s.unwrap_or(120),
                 };
@@ -2945,17 +3047,23 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
             };
             Plan::Local(match kind {
                 abi::TaskKind::Shell => {
+                    let spawn_workdir = match
+                        resolve_task_workdir(&state.workdir, workdir.as_deref())
+                    {
+                        Ok(dir) => dir,
+                        Err(error) => return Plan::Local(Err(error)),
+                    };
                     let spawned = tasks.spawn_shell(
                         spec.clone(),
                         timeout_s.unwrap_or(120),
                         state.session.clone(),
-                        state.workdir.clone(),
+                        spawn_workdir.clone(),
                     );
                     if spawned.is_ok() {
                         state.exec_log.record(&crate::exec_log::Entry {
                             kind: "background",
                             shell: spec,
-                            workdir: state.workdir.display().to_string(),
+                            workdir: spawn_workdir.display().to_string(),
                             exit: None,
                             duration_ms: 0,
                             truncated: false,
@@ -3000,10 +3108,20 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 remote_tasks,
                 exec_log,
                 workdir,
+                task_workdir,
                 spec,
                 timeout_s,
             } => Box::pin(async move {
-                spawn_remote_shell(sandbox, remote_tasks, exec_log, workdir, spec, timeout_s).await
+                spawn_remote_shell(
+                    sandbox,
+                    remote_tasks,
+                    exec_log,
+                    workdir,
+                    task_workdir,
+                    spec,
+                    timeout_s,
+                )
+                .await
             }),
         };
         Box::pin(async move {
@@ -4821,7 +4939,11 @@ mod tests {
     #[test]
     fn commands_get_their_memory_and_nothing_that_runs_or_pays_for_another_limes() {
         let mut command = Command::new("true");
-        command_env(&mut command, Path::new("/tmp/limes-command-env"));
+        command_env(
+            &mut command,
+            Path::new("/tmp/limes-command-env"),
+            Path::new("/tmp/limes-command-workdir"),
+        );
         let envs: Vec<(String, Option<String>)> = command
             .as_std_mut()
             .get_envs()
@@ -4840,6 +4962,14 @@ mod tests {
             "a command edits the model's memory"
         );
         assert!(kept("LIMES_SESSION_DIR"));
+        assert_eq!(
+            envs.iter()
+                .find(|(name, _)| name == "LIMES_WORKDIR")
+                .and_then(|(_, value)| value.clone())
+                .as_deref(),
+            Some("/tmp/limes-command-workdir"),
+            "LIMES_WORKDIR must name the directory the command actually runs in"
+        );
         let transcript = envs
             .iter()
             .find(|(name, _)| name == "LIMES_TRANSCRIPT")
@@ -5189,6 +5319,8 @@ mod tests {
     struct FakeTaskSandbox {
         tasks: std::sync::Mutex<Vec<crate::sandbox::Task>>,
         cancelled: std::sync::atomic::AtomicUsize,
+        /// The `workdir` of the last spawn, so routing tests can see it reached the backend.
+        spawned_workdir: std::sync::Mutex<Option<Option<String>>>,
     }
 
     impl FakeTaskSandbox {
@@ -5284,6 +5416,7 @@ mod tests {
         ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::Task>>
         {
             // The fake backend hands out id 9, as a provider's ids start at 1.
+            *self.spawned_workdir.lock().expect("spawned workdir") = Some(spec.workdir.clone());
             self.push(9);
             let task = self.task(9).expect("the fake task was just pushed");
             assert_eq!(spec.kind, crate::sandbox::TaskKind::Shell);
@@ -5426,11 +5559,17 @@ mod tests {
             map.clone(),
             exec_log,
             dir.clone(),
+            Some("sub".to_string()),
             "echo hi".to_string(),
             30,
         )
         .await
         .expect("a remote shell task");
+        assert_eq!(
+            fake.spawned_workdir.lock().expect("spawned workdir").clone(),
+            Some(Some("sub".to_string())),
+            "a shell task workdir must reach the provider as its cwd"
+        );
         assert_eq!(handle.id, REMOTE_TASK_BIT | 9);
         assert_eq!(handle.at, "/work/.limes-tasks/9.out");
         assert!(matches!(handle.kind, abi::TaskKind::Shell));
@@ -5665,6 +5804,31 @@ mod tests {
         assert!(
             !live_log_path(&session).exists(),
             "the live log must be removed when the command ends"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn plain_exec_deadline_timeout_keeps_partial_output() {
+        let (dir, session) = sandbox_dirs("plain-timeout");
+        let inflight = Inflight::new();
+        let outcome = run_shell(&dir, "echo before; sleep 10", 1, &inflight, &session, true)
+            .await
+            .expect("the command starts");
+        assert!(
+            !outcome.stopped_early,
+            "the model's own deadline is not an early stop: {outcome:?}"
+        );
+        assert_eq!(outcome.code, 124);
+        assert!(
+            outcome.output.contains("before"),
+            "partial output must survive the deadline: {:?}",
+            outcome.output
+        );
+        assert!(
+            outcome.output.contains("[killed after 1s timeout]"),
+            "the deadline marker is the existing one: {:?}",
+            outcome.output
         );
         let _ = fs::remove_dir_all(dir);
     }

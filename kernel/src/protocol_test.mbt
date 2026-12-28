@@ -327,10 +327,23 @@ test "step: stop_on, hang_s and stream combine in canonical order" {
 }
 
 ///|
-test "step: background true is a shell task and ignores stop_on, hang_s and stream" {
+test "step: background true is a shell task and rejects stop_on, hang_s and stream" {
+  // A task has no output watcher. Dropping these fields silently would let the model think
+  // it asked for an early stop; reject the reply so it can send a foreground command or a
+  // plain background task instead.
+  let mixed = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"sleep 1\",\"background\":true,\"stop_on\":[\"done\"],\"hang_s\":5,\"stream\":true,\"timeout_s\":5}",
+  )
+  assert_eq(
+    reason_of(mixed),
+    Some(
+      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+    ),
+  )
+  // A plain background exec is still a task.
   assert_eq(
     @protocol.step(
-      1, 0, 0, "{\"action\":\"exec\",\"shell\":\"sleep 1\",\"background\":true,\"stop_on\":[\"done\"],\"hang_s\":5,\"stream\":true,\"timeout_s\":5}",
+      1, 0, 0, "{\"action\":\"exec\",\"shell\":\"sleep 1\",\"background\":true,\"timeout_s\":5}",
     ),
     "{\"v\":1,\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"sleep 1\",\"timeout_s\":5}",
   )
