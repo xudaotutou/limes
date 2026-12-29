@@ -230,6 +230,30 @@ case $doctor in
   *) bad "bwrap: doctor does not report local-sandbox: bwrap (got: $(printf '%s' "$doctor" | grep '^local-sandbox:' || echo missing))" ;;
 esac
 
+# ---- bwrap: a nested LIMES_HOME inside the workdir is hidden with a tmpfs ---------------
+# The CLI convenience LIMES_HOME=$work/.limes puts the session records and other home state
+# inside the bound workdir. The workdir bind still exposes the tree, but a fresh tmpfs is
+# mounted over the home before memory/, log/tasks/ and skills/ are bound back in.
+nested_work=$TMP/nested/work
+nested_home=$nested_work/.limes
+mkdir -p "$nested_home/sessions/nested"
+printf 'nested session record\n' > "$nested_home/sessions/nested/nested-marker"
+printf 'nested home secret\n' > "$nested_home/nested-home-secret"
+EXTRA_ENV="LIMES_LOCAL_SANDBOX=bwrap LIMES_BWRAP=$BWRAP_PATH"
+cat > "$TMP/nested.mock" <<'MOCK'
+{"action":"exec","shell":"{ echo \"NESTED-PWD=$(pwd)\"; if test -e \"$LIMES_SESSION_DIR/nested-marker\" || test -e \"$LIMES_SESSION_DIR/meta.json\" || test -e \"$LIMES_SESSION_DIR/../../nested-home-secret\"; then echo NESTED-HIDDEN=no; else echo NESTED-HIDDEN=yes; fi; test -r \"$LIMES_TRANSCRIPT\" && echo NESTED-TRANSCRIPT=OK || echo NESTED-TRANSCRIPT=FAIL; printf NESTED-WRITE > nested-write.txt && echo NESTED-WRITE=OK || echo NESTED-WRITE=FAIL; } > nested-results.txt; cat nested-results.txt","timeout_s":15}
+{"action":"done","summary":"nested bwrap done"}
+MOCK
+rc=0
+limes_run "$nested_work" "$nested_home" nested "$TMP/nested.mock" "$TMP/nested.out" "$TMP/nested.err" \
+  "show the nested sandbox" || rc=$?
+check "nested: the run finishes" "0" "$rc"
+check "nested: the summary is printed" "nested bwrap done" "$(cat "$TMP/nested.out" 2>/dev/null || true)"
+check_line "nested: the workdir is the command's cwd" "$nested_work/nested-results.txt" "NESTED-PWD=$nested_work"
+check_line "nested: session records and home state stay hidden" "$nested_work/nested-results.txt" "NESTED-HIDDEN=yes"
+check_line "nested: \$LIMES_TRANSCRIPT is readable inside the hidden home" "$nested_work/nested-results.txt" "NESTED-TRANSCRIPT=OK"
+check_line "nested: the workdir is still writable" "$nested_work/nested-results.txt" "NESTED-WRITE=OK"
+
 # ---- network namespace: share keeps the gateway reachable, isolate takes it away ------
 # A fresh netns has its own loopback, so a listener bound on this process's loopback is the
 # cheapest offline way to tell the two modes apart — and it is the property that matters:

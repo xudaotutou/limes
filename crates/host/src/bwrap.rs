@@ -27,11 +27,14 @@
 //!
 //! Everything else in the session root (`meta.json`, `exec.jsonl`, `host.pid`, the human
 //! inbox) is not mounted at all: it is not hidden by a permission bit a command could talk
-//! its way around, it simply does not exist in that mount namespace. The one exception is a
-//! workdir that *contains* the session directory (the CLI's `LIMES_HOME=$work/.limes`
-//! layout): the workdir bind then exposes the session root, so the guarantee assumes the
-//! deployment's separate `/state` and `/work`; model-chosen task workdirs are constrained
-//! inside the session workdir and cannot bind the session root or another host directory.
+//! its way around, it simply does not exist in that mount namespace. The CLI convenience
+//! `LIMES_HOME=$work/.limes` puts the home (and session root) inside the bound workdir; a
+//! fresh tmpfs is mounted over the nested home right after the workdir bind, so the home and
+//! session records stay hidden while `memory/`, `log/tasks/`, `skills/` and catalogs are
+//! bound back inside. When `LIMES_HOME` *is* the workdir, the workdir itself cannot be
+//! hidden, so only the `sessions/` root is hidden (other home files are workdir content and
+//! stay visible). Model-chosen task workdirs are constrained inside the session workdir and
+//! cannot bind the session root or another host directory.
 //!
 //! # Modes
 //!
@@ -549,6 +552,10 @@ pub struct BwrapOptions {
     /// Extra read-only identity binds (a skills catalog, the MCP catalog directory). Only
     /// paths under a root bind are skipped, because they are already visible.
     pub ro_binds: Vec<PathBuf>,
+    /// Host paths inside the workdir that must not be exposed through the workdir bind:
+    /// the CLI's `LIMES_HOME=$work/.limes` layout is hidden with a fresh tmpfs before
+    /// `<session>/memory`, `log/tasks`, `skills` and read-only catalogs are bound back in.
+    pub hide_paths: Vec<PathBuf>,
     /// Bind `<session>/log/tasks` read-write (it exists).
     pub bind_log_tasks: bool,
     /// Bind `<session>/skills` read-only (it exists).
@@ -573,6 +580,7 @@ impl BwrapOptions {
             session: session.into(),
             root_paths: minimal_root_paths(),
             ro_binds: Vec::new(),
+            hide_paths: Vec::new(),
             bind_log_tasks: false,
             bind_session_skills: false,
             isolate_net: false,
@@ -664,9 +672,21 @@ impl BwrapPlan {
         layout.fixed("--proc", Path::new("/proc"));
         layout.fixed("--tmpfs", Path::new(SANDBOX_TMP));
 
-        // Writable and extra surfaces, shallowest first so a nested bind lands in its parent.
+        // The workdir is bound first: it is the command's tree and every other writable
+        // surface is either outside it (a deployment's /state) or nested inside it (the
+        // CLI's `LIMES_HOME=$work/.limes`). Any nested home is hidden right after the
+        // workdir bind, before the session's safe subdirectories are bound back in.
+        layout.bind(BindMode::ReadWrite, &options.workdir)?;
+        let mut hides = options.hide_paths.clone();
+        hides.sort_by(|left, right| depth(left).cmp(&depth(right)).then_with(|| left.cmp(right)));
+        for hide in hides {
+            if hide != options.workdir && hide.starts_with(&options.workdir) {
+                layout.hide(&hide);
+            }
+        }
+        // Remaining writable and extra surfaces, shallowest first so a nested bind lands in
+        // its parent (including inside a hidden home's fresh tmpfs).
         let mut surfaces = vec![
-            (BindMode::ReadWrite, options.workdir.clone(), true),
             (BindMode::ReadWrite, options.session.join(MEMORY_DIR), true),
         ];
         if options.bind_log_tasks {
@@ -773,6 +793,36 @@ fn absolute_existing_dir(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Host paths to hide behind a tmpfs because a workdir bind would otherwise expose them.
+///
+/// The CLI convenience `LIMES_HOME=$work/.limes` puts the session directory (and `human/`,
+/// `console.db`, other sessions) inside the bound workdir. When `LIMES_HOME` is strictly
+/// inside the workdir, hide the whole home and bind back only `memory/`, `log/tasks/`,
+/// `skills/` and catalogs; when `LIMES_HOME` *is* the workdir, hide the `sessions/` root
+/// (the workdir itself cannot be hidden). A deployment's separate `/state` and `/work` needs
+/// no hiding; a workdir nested inside the home exposes only the workdir.
+fn hidden_paths(workdir: &Path, session: &Path) -> Vec<PathBuf> {
+    let Some(sessions) = session.parent() else {
+        return Vec::new();
+    };
+    if sessions.file_name().and_then(|name| name.to_str()) != Some("sessions") {
+        return Vec::new();
+    }
+    let Some(home) = sessions.parent() else {
+        return Vec::new();
+    };
+    if !sessions.starts_with(workdir) {
+        return Vec::new();
+    }
+    if home == workdir {
+        vec![sessions.to_path_buf()]
+    } else if home.starts_with(workdir) {
+        vec![home.to_path_buf()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The bwrap command for one session, or `None` when the resolved choice is the legacy path.
 ///
 /// This is the only function that touches the environment; [BwrapPlan::build] and [decide]
@@ -801,7 +851,9 @@ pub fn bwrap_plan(workdir: &Path, session: &Path) -> Result<Option<BwrapPlan>> {
             session.display()
         )
     })?;
+    let hide_paths = hidden_paths(&workdir, &session);
     let mut options = BwrapOptions::new(binary, workdir, session);
+    options.hide_paths = hide_paths;
     options.isolate_net = decision.net == Net::Isolate;
     // A PID namespace is a capability, not a requirement: this container can mount a fresh
     // `/proc` but cannot mount it inside a new PID namespace.
@@ -849,6 +901,8 @@ struct Layout {
     identity: Vec<PathBuf>,
     /// Directories known to exist in the sandbox (mount points and `--dir` targets).
     created: Vec<PathBuf>,
+    /// Host paths hidden behind a fresh tmpfs (the CLI's nested `LIMES_HOME`).
+    hidden: Vec<PathBuf>,
 }
 
 impl Layout {
@@ -879,14 +933,31 @@ impl Layout {
         self.created.push(target.to_path_buf());
     }
 
+    /// Mount a fresh tmpfs over `target`, hiding whatever the workdir bind exposed there.
+    fn hide(&mut self, target: &Path) {
+        self.fixed("--tmpfs", target);
+        self.hidden.push(target.to_path_buf());
+    }
+
+    /// A path hidden behind a `--tmpfs` (its own target or a descendant) is not exposed by
+    /// the workdir identity bind any more.
+    fn under_hidden(&self, path: &Path) -> bool {
+        self.hidden
+            .iter()
+            .any(|hide| path == hide || path.starts_with(hide))
+    }
+
     /// A path that a host identity bind already exposes: no need to bind it again.
     ///
     /// Fixed mounts (`/dev`, `/proc`, `/tmp`) are *not* identity binds and do not count: a
-    /// session under `/tmp` is not visible just because `/tmp` is a fresh tmpfs.
+    /// session under `/tmp` is not visible just because `/tmp` is a fresh tmpfs. A path under
+    /// a hidden root is not visible through the workdir either.
     fn visible(&self, path: &Path) -> bool {
-        self.identity
-            .iter()
-            .any(|mount| path == mount || path.starts_with(mount))
+        !self.under_hidden(path)
+            && self
+                .identity
+                .iter()
+                .any(|mount| path == mount || path.starts_with(mount))
     }
 
     /// Emit `--dir` for missing parents, then `--bind`/`--ro-bind source target`.
@@ -913,8 +984,13 @@ impl Layout {
             }
             // A parent that a host identity bind already exposes exists in the mount view;
             // creating it would be a mkdir inside a read-only mount (`/usr/...`). A fixed
-            // mount is different: `/tmp` is a fresh tmpfs, so a room under it has to be made.
-            if self.identity.iter().any(|mount| parent.starts_with(mount)) && parent.exists() {
+            // mount is different: `/tmp` is a fresh tmpfs, so a room under it has to be made,
+            // and a hidden root is a fresh tmpfs too, so rooms inside it need `--dir` even
+            // though the workdir identity bind would otherwise cover them.
+            if !self.under_hidden(parent)
+                && self.identity.iter().any(|mount| parent.starts_with(mount))
+                && parent.exists()
+            {
                 continue;
             }
             self.flag("--dir");
@@ -1337,14 +1413,40 @@ mod tests {
         let work = dir.join("work");
         let session = work.join(".limes/sessions/one");
         fs::create_dir_all(session.join("memory")).unwrap();
+        fs::create_dir_all(session.join("log/tasks")).unwrap();
+        let home = work.join(".limes");
 
-        let args = argv(&test_options(&work, &session));
+        // A nested LIMES_HOME is hidden with a fresh tmpfs after the workdir bind, before
+        // the session's safe subdirectories are bound back inside that tmpfs.
+        assert_eq!(hidden_paths(&work, &session), vec![home.clone()]);
+        let mut options = test_options(&work, &session);
+        options.hide_paths = hidden_paths(&work, &session);
+        options.bind_log_tasks = true;
+        let args = BwrapPlan::build(&options).unwrap().argv();
         let work_bind =
             pair_index(&args, "--bind", &work.display().to_string()).expect("a workdir bind");
+        let home_tmpfs =
+            pair_index(&args, "--tmpfs", &home.display().to_string()).expect("a home tmpfs");
         let memory = session.join("memory");
         let memory_bind =
             pair_index(&args, "--bind", &memory.display().to_string()).expect("a memory bind");
-        assert!(work_bind < memory_bind, "{args:?}");
+        assert!(work_bind < home_tmpfs, "{args:?}");
+        assert!(home_tmpfs < memory_bind, "{args:?}");
+        let session_text = session.display().to_string();
+        assert!(
+            pair_index(&args, "--bind", &session_text).is_none()
+                && pair_index(&args, "--ro-bind", &session_text).is_none(),
+            "the session root itself must not be bound: {args:?}"
+        );
+
+        // When LIMES_HOME *is* the workdir, only the sessions root can be hidden (the
+        // workdir itself cannot); a home outside the workdir needs no hiding.
+        let same = work.join("sessions/one");
+        fs::create_dir_all(same.join("memory")).unwrap();
+        assert_eq!(hidden_paths(&work, &same), vec![work.join("sessions")]);
+        let elsewhere = dir.join("state/sessions/one");
+        fs::create_dir_all(elsewhere.join("memory")).unwrap();
+        assert!(hidden_paths(&work, &elsewhere).is_empty());
     }
 
     #[test]

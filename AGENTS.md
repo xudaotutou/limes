@@ -49,8 +49,10 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   recorded and `task.started` has no workdir.
   Task `workdir` is constrained inside the session workdir so bwrap cannot be made to bind
   the session root or another host directory; `bwrap` also refuses a workdir equal to/inside
-  the session or a symlink (the session root is unmounted only while it is outside the bound
-  workdir: the CLI's nested `LIMES_HOME=$work/.limes` layout exposes it). `work.execute` and
+  the session or a symlink. A nested CLI `LIMES_HOME` inside the workdir is hidden with a
+  fresh tmpfs after the workdir bind (`memory/`, `log/tasks/`, `skills/` and catalogs are
+  bound back inside; when `LIMES_HOME` *is* the workdir only the `sessions/` root is hidden,
+  since the workdir itself cannot be; a home outside the workdir needs no hiding). `work.execute` and
   batch still take no per-command workdir/env (sending either is rejected; use `cd`/inline
   env or a task's `workdir`); remote shell tasks take an absolute POSIX sandbox `workdir`
   (trimmed; must start `/`; relative/Windows paths refused) and pass it as provider `cwd`
@@ -59,11 +61,11 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   under a remote provider use the provider's session cwd. Tests: `tests/host_tests.sh` (fresh-shell stdin
   EOF, timeout partial output, shell-task workdir + `$LIMES_WORKDIR` parity, escaping
   workdirs rejected for shell and agent tasks, unsupported fields (including mixed batches and
-  non-spawn workdir) rejected with no command run, batch stdin EOF + timeout partial
-  output/marker, timed-out task log marker, cancel log no marker, `journal` requested
-  `workdir`, readable log path, `task all` log once, background+stop rejection),
-  `local_sandbox_tests.sh` (bwrap
-  task workdir/session-root/escape), a Rust unit test
+  non-spawn workdir) rejected with no command run and rejected workdirs start no task/agent
+  session, batch stdin EOF + timeout partial output/marker, timed-out task log marker, cancel
+  log no marker, `journal` requested `workdir`, readable log path, `task all` log once,
+  background+stop rejection), `local_sandbox_tests.sh` (bwrap task workdir/session-root/escape
+  plus nested `LIMES_HOME` hidden/home-state/tmpfs-session), a Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and
   `kernel/src/prompt_test.mbt` (contract).
 - **The console** is a MoonBit control plane on MoonBack 0.9.0 (`console/`): it serves the
@@ -791,13 +793,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1957`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1964`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1957** shell checks, **266** Rust tests,
+  and component version lines. Current v0.21.2: **1964** shell checks, **266** Rust tests,
   **850** MoonBit tests (wasm **117** / js **111** / native **622**; console **560** = src 98,
   server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**

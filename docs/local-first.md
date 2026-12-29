@@ -907,7 +907,10 @@ silently ignored; each `exec` is a fresh `bash -lc` in the task workdir (`$PWD`,
 task workdir (relative, or absolute within it; created if missing; `..`, root/prefix and symlinks refused; agent tasks resolve it before
 the task is recorded), and `bwrap` also refuses a workdir equal to/inside the session or a symlinked workdir/session directory. The
 "session root unmounted" guarantee assumes the session directory is outside the bound workdir (the deployment's separate `/state` and
-`/work`); the CLI's nested `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind. `stdin` is `/dev/null`
+`/work`). The CLI's nested `LIMES_HOME=$work/.limes` layout is hidden with a fresh tmpfs instead of exposed: the whole home is hidden
+when it is strictly inside the workdir and only `memory/`, `log/tasks/`, `skills/` and read-only catalogs are bound back in; when
+`LIMES_HOME` is the workdir itself, only the `sessions/` root hides (the workdir cannot be hidden, so other home content — `human/`,
+`console.db`, `audit` — stays visible); a home outside the workdir or a workdir inside the home needs no hiding. `stdin` is `/dev/null`
 (plain and batch), `timeout_s` defaults to 120 (clamped to 1–86400), combined output is capped at 1 MiB with `[output truncated at N bytes]`
 then `[exit N]`, and a plain or batch timeout keeps the partial output plus `[killed after Ns timeout]` and exit 124; a **local**
 background shell task that reaches its own `timeout_s` stays `Cancelled` but its log ends with `[killed after Ns timeout]`, distinguishing
@@ -1269,12 +1272,13 @@ the managed toolhost's `tools/state/idempotency.json`).
   candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
   console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
   change; wave-6 package tests are **db 58, repo 3, durable 42, server 104** with console **560** and native **622**. The **agent bash
-  basics closure** (2026-12-28, including its P0/P1 containment and residual-closure follow-ups) then adds 1 kernel prompt test, 1
-  Rust host unit test, 23 `tests/host_tests.sh` assertions (226 `ok` lines; the previous 21 plus the `journal` requested-`workdir` and
-  explicit-cancel-no-marker checks, with mixed batch and non-spawn `workdir` folded into the rejected-fields check) and 3
-  `tests/local_sandbox_tests.sh` bwrap assertions (51 `ok` lines with bwrap; the protocol and prompt tests were updated, counts
-  unchanged), so current totals are **850** MoonBit (wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust and **1957**
-  shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6 ok/94.
+  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure and nested-bwrap follow-ups) then adds 1 kernel
+  prompt test, 1 Rust host unit test, 24 `tests/host_tests.sh` assertions (227 `ok` lines; the previous 23 plus `a rejected workdir
+  starts no task and creates no agent session`) and 9 `tests/local_sandbox_tests.sh` bwrap assertions (57 `ok` lines with bwrap; the
+  previous 3 plus six nested-`LIMES_HOME` assertions; the protocol and prompt tests were updated and the bwrap unit test extended, so
+  MoonBit 850 and Rust 266 are unchanged), so current totals are **850** MoonBit (wasm 117 / js 111 / native 622; console 560
+  unchanged), **266** Rust and **1964** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
+  ok/94.
 - **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
   workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use
   explicit-boundary materialization plus rollback-on-known-error without outbox rows; the pre-existing toolhost start/stop-before-row gap

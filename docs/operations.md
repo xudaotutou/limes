@@ -963,7 +963,9 @@ containment for shell and agent tasks, bwrap guardrails, `$LIMES_WORKDIR` parity
 `workdir` and `done` extras; watch fields refused by presence; the local-only background-task timeout log marker
 and explicit-cancel distinction; a POSIX absolute-only remote workdir; `task all` printing a finished shell log
 once; the requested `workdir` in the journal and the qualified resolved-directory facts; and the prompt's batch
-all-or-nothing background rule) are included below:
+all-or-nothing background rule) and the **nested-bwrap follow-up** (a nested `LIMES_HOME` hidden with a fresh
+tmpfs — whole home when strictly inside the workdir, only `sessions/` when `LIMES_HOME == workdir`) are included
+below:
 
 - **Fresh shell per exec.** Each `exec` is a new `bash -lc` in the task workdir (`$PWD`, and `$LIMES_WORKDIR` on the local runtime); `cd`
   and environment exports do not persist to the next command. Combine them on one line, or use a task's `workdir`; `work.execute` and
@@ -1016,25 +1018,34 @@ all-or-nothing background rule) are included below:
   task's `exec_log` and in an agent task's child command facts only when the child runs commands; `task.started` has no `workdir`, and a
   remote shell task's provider `cwd` is not recorded. `BwrapPlan::build` also refuses a workdir equal to/inside the session directory or a
   symlinked workdir/session directory: the "session root unmounted" guarantee assumes the session directory is outside the bound workdir
-  (the deployment's separate `/state` and `/work`), while the CLI's pre-existing nested `LIMES_HOME=$work/.limes` layout exposes the
-  session root through the workdir bind (unit-tested; keep the deployment state split).
+  (the deployment's separate `/state` and `/work`). The CLI's nested `LIMES_HOME=$work/.limes` layout is now hidden instead of exposed:
+  `hidden_paths(workdir, session)` mounts a fresh `--tmpfs <home>` after the workdir bind when the home is strictly inside the workdir,
+  then binds back only `memory/`, `log/tasks/`, `skills/` and read-only catalogs; when `LIMES_HOME` *is* the workdir, the workdir itself
+  cannot be hidden, so only the `sessions/` root is hidden (other home content — `human/`, `console.db`, `audit` — is workdir content
+  and stays visible); when the home is outside the workdir (deployment `/state` vs `/work`) or the workdir is inside the home, nothing is
+  hidden. `BwrapOptions.hide_paths` carries the paths, and `Layout` tracks hidden roots so binds/`--dir` inside the tmpfs are emitted
+  correctly and the session root itself is never bound.
 
 Remaining edges: exec/batch still take no per-command `workdir`/`env` (sending either is rejected), and batch/task stop fields are not
 supported (rejected); remote shell `workdir` is provider-defined and POSIX absolute-only, with no local containment/creation, and the
 local containment check does not apply to the provider's sandbox path; remote `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ from the
 host's values; a local background shell task that reaches its own `timeout_s` stays `Cancelled` (only its log marker differs), while a
-remote provider's timeout state/log is provider-side (OpenSandbox maps exit 124 to `Done` and no host marker is appended); the bwrap
-nested-CLI caveat above applies; a remote `Task.at` is the provider's URL, not a local path; output truncation keeps head and tail for
+remote provider's timeout state/log is provider-side (OpenSandbox maps exit 124 to `Done` and no host marker is appended); a nested
+`LIMES_HOME` is hidden with a fresh tmpfs (whole home when strictly inside the workdir; only `sessions/` when `LIMES_HOME == workdir`,
+other home content staying visible); a remote `Task.at` is the provider's URL, not a local path; output truncation keeps head and tail for
 plain/batch commands and only the tail for streaming ones; no PTY or interactive stdin; `&` backgrounding is still not a lifecycle.
-Tests: `tests/host_tests.sh` +23 host-test assertions (226 `ok` lines: the earlier stdin/timeout/workdir/`$LIMES_WORKDIR`/escape/log/
-background checks, unsupported fields including a mixed batch and a non-spawn task `workdir` rejected with no command run, batch stdin
-EOF + timeout partial output/marker, timed-out task log partial output + deadline marker, an explicit cancel leaving no timeout marker,
-journal `task.requested` carrying the requested `workdir`, and `task all` log path once), `tests/local_sandbox_tests.sh` +3 bwrap
-assertions (51 `ok` lines with bwrap: task workdir runs in its subdirectory, session root hidden, escaping workdir rejected without
-touching the session root), the host stop test waiting for `host.pid` before `limes stop` (load-robust), Rust unit test
-`plain_exec_deadline_timeout_keeps_partial_output`, bwrap unit tests, the kernel prompt test
+Tests: `tests/host_tests.sh` +24 host-test assertions (227 `ok` lines: the earlier stdin/timeout/workdir/`$LIMES_WORKDIR`/escape/log/
+background checks, a rejected workdir starting no task and creating no agent session, unsupported fields including a mixed batch and a
+non-spawn task `workdir` rejected with no command run, batch stdin EOF + timeout partial output/marker, timed-out task log partial output
++ deadline marker, an explicit cancel leaving no timeout marker, journal `task.requested` carrying the requested `workdir`, and `task
+all` log path once), `tests/local_sandbox_tests.sh` +9 bwrap assertions (57 `ok` lines with bwrap: task workdir runs in its
+subdirectory, session root hidden, escaping workdir rejected without touching the session root, and six nested-`LIMES_HOME` assertions:
+the nested CLI run/summary, workdir cwd, hidden session records and home state, readable `$LIMES_TRANSCRIPT` inside the hidden home,
+writable workdir), the host stop test waiting for `host.pid` before `limes stop` (load-robust), Rust unit test
+`plain_exec_deadline_timeout_keeps_partial_output`, bwrap unit tests (including the extended
+`a_session_inside_the_workdir_is_bound_after_the_workdir`), the kernel prompt test
 (`prompt: bash basics are stated honestly`, assertions extended) and the replaced protocol rejection/acceptance test; current suite
-totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1957** shell checks.
+totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1964** shell checks.
 
 ### A workspace the session may destroy
 

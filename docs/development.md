@@ -205,7 +205,7 @@ process-local only (one console process per home; no cross-process lock). Tests:
 durable +5 (tools 6→11), server +9 (outbox 7→13, tool_control 6→9); console **560**, native **622**,
 MoonBit **849**; shell **1931**/Node **151**; production files **94**; layer gate 7 `ok`/94/8.
 
-**Agent bash basics closure (2026-12-28; P0/P1 containment + residual-closure follow-ups).**
+**Agent bash basics closure (2026-12-28; P0/P1 containment + residual-closure + nested-bwrap follow-ups).**
 `kernel/src/prompt.mbt` now states the contract the host enforces — fresh `bash -lc` per `exec`
 in the task workdir (`$PWD, and $LIMES_WORKDIR on the local runtime`; `cd` and environment exports
 do not persist), stdin `/dev/null`, `timeout_s` default 120 (clamped to 1–86400), combined output
@@ -238,8 +238,15 @@ before recording it, so a rejected task leaves no meta/ledger row, task director
 `crates/host/src/bwrap.rs` (`BwrapPlan::build`) additionally refuses a workdir equal to/inside
 the session directory or a symlinked workdir/session directory; the "session root unmounted"
 guarantee assumes the session directory is outside the bound workdir (deployment `/state` vs
-`/work`), while the CLI's nested `LIMES_HOME=$work/.limes` layout exposes the session root
-through the workdir bind (pre-existing, unit-tested). `kernel/src/protocol.mbt` rejects
+`/work`). The CLI's nested `LIMES_HOME=$work/.limes` layout is now hidden with a fresh tmpfs
+instead of exposed: `hidden_paths(workdir, session)` returns the home when it is strictly inside
+the workdir (`--tmpfs <home>` after the workdir bind, then only `memory/`, `log/tasks/`,
+`skills/` and read-only catalogs are bound back inside), the `sessions/` root when `LIMES_HOME`
+*is* the workdir (the workdir itself cannot be hidden; other home content — `human/`,
+`console.db`, `audit` — is workdir content and stays visible), and nothing when the home is
+outside the workdir or the workdir is inside the home; `BwrapOptions.hide_paths` carries the
+paths, and `Layout` tracks hidden roots so binds/`--dir` inside the tmpfs are emitted correctly
+and the session root itself is never bound. `kernel/src/protocol.mbt` rejects
 unsupported fields instead of dropping them: `has_value` treats `null` as absent,
 `parse_background` rejects a non-boolean `background`, `task_extra_error` refuses task
 `background`/stop fields/`env` (`bad-background`/`bad-task-watch`/`bad-env`), a non-spawn task
@@ -266,21 +273,29 @@ assertions extended), the replaced protocol test covers strict rejections (mixed
 non-spawn workdir, `done` extras, watch-field presence) and accepted forms (homogeneous
 all-background/all-foreground batches, per-command batch `background`, task `workdir`,
 `null`/false), Rust host unit test +1 (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap
-unit tests for the in-session/symlinked workdir or session refusals, `tests/host_tests.sh` +23
-host-test assertions (226 `ok` lines: stdin EOF on plain and batch, timeout partial output +
+unit tests for the in-session/symlinked workdir or session refusals (the extended
+`a_session_inside_the_workdir_is_bound_after_the_workdir` test pins `hidden_paths`, the work
+bind → home tmpfs → memory bind order and that the session root is never bound; no new test
+function, so Rust stays 266), `tests/host_tests.sh` +24
+host-test assertions (227 `ok` lines: stdin EOF on plain and batch, timeout partial output +
 marker on plain and batch, shell-task workdir + parent untouched, `$LIMES_WORKDIR` parity,
-escaping shell/agent workdirs rejected with no side effects, unsupported fields including mixed
+escaping shell/agent workdirs rejected with no side effects, a rejected workdir starts no task
+and creates no agent session, unsupported fields including mixed
 batches and non-spawn workdir rejected with reasons and no command run, timed-out task log
 partial output + deadline marker, explicit cancel log no marker, journal requested `workdir`,
 `task all` log path once, readable task log path, background+stop rejection; the host stop test
-waits for `host.pid` before `limes stop`) and `tests/local_sandbox_tests.sh` +3 bwrap assertions
-(51 `ok` lines with bwrap: task workdir in its subdirectory, session root hidden, escape rejected
-without touching the session root). Current totals: **850** MoonBit (wasm 117 / js 111 / native
-622; console 560 unchanged), **266** Rust, **1957** shell checks; Node 151, production files 94,
+waits for `host.pid` before `limes stop`) and `tests/local_sandbox_tests.sh` +9 bwrap assertions
+(57 `ok` lines with bwrap: task workdir in its subdirectory, session root hidden, escape rejected
+without touching the session root, and six nested-`LIMES_HOME` assertions — nested CLI
+run/summary, workdir cwd, hidden session records and home state, readable `$LIMES_TRANSCRIPT`
+inside the hidden home, writable workdir). Current totals: **850** MoonBit (wasm 117 / js 111 / native
+622; console 560 unchanged), **266** Rust, **1964** shell checks; Node 151, production files 94,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged. Residual edges (no per-command
 `workdir`/`env` on `work.execute`/batch, now rejected; batch/task stop fields rejected; remote
 `workdir` is provider-defined, POSIX absolute-only, with no local containment/creation; remote
-`$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; nested CLI layout caveat; local background
+`$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; a nested `LIMES_HOME` is hidden with a fresh
+tmpfs, but when `LIMES_HOME == workdir` only the `sessions/` root can be hidden (the workdir
+itself cannot, so other home content stays visible); local background
 timeout state stays `Cancelled` with only a log marker, remote timeout provider-side; remote
 `Task.at` is a URL; streaming truncates tail only; no PTY/interactive stdin; `&` not a lifecycle)
 are in [limitations](limitations.md#runtime-loop-and-sandbox) and

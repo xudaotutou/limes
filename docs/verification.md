@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1957 shell checks + 266 Rust tests + 850 MoonBit tests, all offline
+just check   # 1964 shell checks + 266 Rust tests + 850 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,9 +27,9 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1957** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1964** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the shell total to 1931; waves 4, 5 and 6 add no shell check or gate line; the **agent bash basics closure** (2026-12-28, including its P0/P1 containment and residual-closure follow-ups) adds **23** assertions in `tests/host_tests.sh` (226 `ok` lines in that suite) — stdin EOF on plain exec and on a batch command, partial output + deadline marker on a plain timeout and on a batch timeout, a shell task's `workdir` run + parent untouched, `$LIMES_WORKDIR` parity for plain exec and a shell task, escaping shell/agent workdirs rejected with no side effects, unsupported exec/batch/task fields (including a mixed background/foreground batch and a non-spawn task `workdir`) rejected with reasons and no command run, a timed-out task log keeping partial output and ending with the deadline marker, an explicit cancel's log leaving no timeout marker, `journal` `task.requested` carrying the requested `workdir` (`.data.workdir`), `task all` naming a finished shell task's log path once, the `$LIMES_SESSION_DIR/log/tasks/<id>.out` path displayed/readable, and `background:true` + `stop_on` rejection + command not run — plus **3** bwrap assertions in `tests/local_sandbox_tests.sh` (51 `ok` lines with bwrap; a task workdir runs in its subdirectory, the session root stays hidden, an escaping workdir is rejected without touching the session root), taking the total to **1957**),
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the shell total to 1931; waves 4, 5 and 6 add no shell check or gate line; the **agent bash basics closure** (2026-12-28, including its P0/P1 containment, residual-closure and nested-bwrap follow-ups) adds **24** assertions in `tests/host_tests.sh` (227 `ok` lines in that suite) — stdin EOF on plain exec and on a batch command, partial output + deadline marker on a plain timeout and on a batch timeout, a shell task's `workdir` run + parent untouched, `$LIMES_WORKDIR` parity for plain exec and a shell task, escaping shell/agent workdirs rejected with no side effects, a rejected workdir starts no task and creates no agent session, unsupported exec/batch/task fields (including a mixed background/foreground batch and a non-spawn task `workdir`) rejected with reasons and no command run, a timed-out task log keeping partial output and ending with the deadline marker, an explicit cancel's log leaving no timeout marker, `journal` `task.requested` carrying the requested `workdir` (`.data.workdir`), `task all` naming a finished shell task's log path once, the `$LIMES_SESSION_DIR/log/tasks/<id>.out` path displayed/readable, and `background:true` + `stop_on` rejection + command not run — plus **9** bwrap assertions in `tests/local_sandbox_tests.sh` (57 `ok` lines with bwrap; a task workdir runs in its subdirectory, the session root stays hidden, an escaping workdir is rejected without touching the session root, and six nested-`LIMES_HOME` assertions: the nested CLI run finishes and prints its summary with the workdir as cwd, session records and home state stay hidden behind the fresh tmpfs, `$LIMES_TRANSCRIPT` stays readable inside the hidden home, and the workdir remains writable), taking the total to **1964**),
 **266** Rust tests (wave 6's 265 + the host unit test `plain_exec_deadline_timeout_keeps_partial_output`), **850** MoonBit tests on main (wasm **117**, js **111**, native **622**; console **560**
 = src 98, server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; wave 5 moved 10 tests from launcher to durable with no net total change: launcher −6 tools −4 secrets, durable +6 tools +4 secret write/delete; the Windows-safe test port then splits two skill-symlink assertions into their own `#cfg(not(platform="windows"))` tests, adding launcher +2; wave 6 adds **16** tests: db +1, repo +1, durable +5 and server +9, taking the total to 849 and native to 622; the **agent bash basics closure** then adds **1** kernel prompt-contract test `prompt: bash basics are stated honestly` — kernel tests run wasm only, so wasm is 117 and native stays 622 — taking the total to **850**), **111** UI js tests, **1,593**
 wire assertions, **151** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
@@ -94,21 +94,22 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   `stopped_early` and stream/hang facts. The human channel: a command no longer sees
   `$LIMES_INBOX`, writing through it fails, a decoy path exported by the deployment is not
   inherited, and a message written to the isolated inbox still reaches the model.
-- **Agent bash basics (closed 2026-12-28; P0/P1 containment + residual-closure follow-ups).**
-  `tests/host_tests.sh` +23 assertions (226 `ok` lines) pin the contract the prompt states: a
+- **Agent bash basics (closed 2026-12-28; P0/P1 containment + residual-closure + nested-bwrap follow-ups).**
+  `tests/host_tests.sh` +24 assertions (227 `ok` lines) pin the contract the prompt states: a
   plain `exec` gets EOF on stdin instead of the host's input (stdin is `/dev/null`); plain and
   batch commands that hit their deadline keep the output printed before it and report
   `[killed after 1s timeout]` + `[exit 124]`; a shell task with `workdir:"sub"` runs there (and
   the parent workdir is untouched); plain exec and a shell task both see `$LIMES_WORKDIR` equal
   to their actual absolute working directory (they match `$PWD`); escaping shell and agent
   workdirs (`../escape`, an absolute path outside the session workdir) are rejected with the
-  containment error and leave no directory, task log or file behind; the displayed task log
-  path is `$LIMES_SESSION_DIR/log/tasks/1.out` and the model can read it through that path; a
-  `background:true` exec with `stop_on` is rejected with `bad-background: background work is a
-  plain shell task` while its command does not run; unsupported exec/batch/task fields are
-  rejected with their typed reasons (`bad-workdir`, `bad-env`, `bad-batch-watch`,
-  `bad-batch-mix`, `bad-task-watch`; the rejected-fields check includes a mixed
-  background/foreground batch and a non-spawn `task all` with `workdir`) and none of the
+  containment error and leave no directory, task log or file behind, and a rejected workdir
+  starts no task and creates no agent session (`agents/` absent and no `task.started`); the
+  displayed task log path is `$LIMES_SESSION_DIR/log/tasks/1.out` and the model can read it
+  through that path; a `background:true` exec with `stop_on` is rejected with `bad-background:
+  background work is a plain shell task` while its command does not run; unsupported
+  exec/batch/task fields are rejected with their typed reasons (`bad-workdir`, `bad-env`,
+  `bad-batch-watch`, `bad-batch-mix`, `bad-task-watch`; the rejected-fields check includes a
+  mixed background/foreground batch and a non-spawn `task all` with `workdir`) and none of the
   rejected commands runs; whole-batch stdin is EOF and a timed-out batch command keeps its
   partial output plus the deadline marker/exit 124; a timed-out local background shell task's
   log keeps its partial output and ends with `[killed after 1s timeout]`, while `an explicit
@@ -117,13 +118,21 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   shell task's log path once (`#1 exited with code 0; log $LIMES_SESSION_DIR/log/tasks/1.out`).
   The host stop test now waits for `host.pid` before `limes stop` (load-robust under a busy
   suite).
-  `tests/local_sandbox_tests.sh` +3 bwrap assertions pin the sandbox side: a shell task's
-  `workdir:"sub"` runs where it was given (`TASK-PWD=.../sub`), the session root stays hidden
-  from it (`TASK-META-HIDDEN`), and an escaping workdir (`../state/sessions/...`) is rejected
-  without touching the session root. One Rust host unit test
+  `tests/local_sandbox_tests.sh` +9 bwrap assertions (57 `ok` lines with bwrap) pin the sandbox
+  side: a shell task's `workdir:"sub"` runs where it was given (`TASK-PWD=.../sub`), the
+  session root stays hidden from it (`TASK-META-HIDDEN`), and an escaping workdir
+  (`../state/sessions/...`) is rejected without touching the session root; six nested-layout
+  assertions run the nested CLI layout (`$work/.limes/sessions/nested` with a session marker
+  and a home secret) and verify the run and summary, the workdir as command
+  cwd, session records and home state hidden, `$LIMES_TRANSCRIPT` readable inside the hidden
+  home, and the workdir still writable. One Rust host unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`) pins the partial-output timeout result
   outside the shell harness; the bwrap unit tests pin `BwrapPlan::build` refusing a workdir
-  equal to/inside the session directory or a symlinked workdir/session directory; and
+  equal to/inside the session directory or a symlinked workdir/session directory, and the
+  extended `a_session_inside_the_workdir_is_bound_after_the_workdir` test pins `hidden_paths`
+  (whole home when strictly inside the workdir, `sessions/` when `LIMES_HOME == workdir`,
+  nothing for an outside home), the work bind → home tmpfs → memory bind order, and that the
+  session root itself is never bound; and
   `kernel/src/prompt_test.mbt` pins the prompt wording, with assertions extended for the
   residual closure (fresh `bash -lc` per exec, no persisted `cd`/exports, closed stdin,
   `timeout_s` default 120, 1 MiB output cap + `[output truncated at N bytes]`,
@@ -171,8 +180,18 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   read-write. `BwrapPlan::build` additionally refuses a workdir equal to/inside the session
   directory or a symlinked workdir/session directory; the "session root unmounted" guarantee
   assumes the session directory is outside the bound workdir (the deployment's `/state` vs
-  `/work`), while the CLI's pre-existing nested `LIMES_HOME=$work/.limes` layout exposes the
-  session root through the workdir bind (unit-tested and documented, not a new guarantee).
+  `/work`).
+  **Nested `LIMES_HOME`.** The CLI convenience `LIMES_HOME=$work/.limes` puts the home (and
+  session root) inside the bound workdir; `hidden_paths(workdir, session)` now hides it with a
+  fresh tmpfs instead of exposing it through the workdir bind: when the home is strictly inside
+  the workdir, the whole home is hidden (`--tmpfs <home>` after the workdir bind) and only
+  `memory/`, `log/tasks/`, `skills/` and read-only catalogs are bound back inside; when
+  `LIMES_HOME` *is* the workdir, the workdir itself cannot be hidden, so only the `sessions/`
+  root is hidden (other home content — `human/`, `console.db`, `audit` — is workdir content and
+  stays visible); when the home is outside the workdir (deployment `/state` vs `/work`) or the
+  workdir is inside the home, nothing is hidden. `BwrapOptions.hide_paths` carries the paths;
+  `Layout` tracks hidden roots so binds/`--dir` inside the tmpfs are emitted correctly and the
+  session root itself is never bound.
   **Background shell task timeout (local runtime).** A **local** background shell task that
   reaches its own `timeout_s` still ends `Cancelled` (the lifecycle is pinned), but its log now
   ends with `\n[killed after Ns timeout]` after the partial output, so a timeout is
@@ -207,8 +226,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   supported (rejected); remote shell `workdir` is provider-defined and POSIX absolute-only, with
   no local containment/creation and a provider that ignores `cwd` keeps its session workdir; remote
   `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; a local background shell task's state stays
-  `Cancelled` on timeout (only its log marker differs; a remote timeout is provider-side); the
-  bwrap nested-CLI caveat above; remote `Task.at` is a provider URL; plain/batch truncation
+  `Cancelled` on timeout (only its log marker differs; a remote timeout is provider-side); a
+  nested `LIMES_HOME` is hidden with a fresh tmpfs (whole home when strictly inside the
+  workdir; only `sessions/` when `LIMES_HOME == workdir`, other home content staying visible);
+  remote `Task.at` is a provider URL; plain/batch truncation
   keeps head and tail while streaming keeps only the tail; no PTY/interactive stdin; and `&`
   jobs are still not a lifecycle.
 - **The session reader parity corpus.** `tests/fixtures/sessions/` holds five session
@@ -476,10 +497,11 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   start/stop-before-row gap remains. Test accounting: db +1, repo +1, durable +5, server +9
   (`outbox` 7→13 and `tool_control` 6→9); console **560**, native **622**, MoonBit **849**; shell
   **1931**/Node **151** unchanged; production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94.
-  (Wave-6 figures; the agent bash basics closure and its P0/P1 containment and residual-closure
-  follow-ups after it add 1 kernel prompt test, 1 Rust unit test, 23 `tests/host_tests.sh`
-  assertions and 3 `tests/local_sandbox_tests.sh` bwrap assertions — current totals **850**
-  MoonBit / **266** Rust / **1957** shell, console still **560**, Node **151**.)
+  (Wave-6 figures; the agent bash basics closure and its P0/P1 containment, residual-closure and
+  nested-bwrap follow-ups after it add 1 kernel prompt test, 1 Rust unit test, 24
+  `tests/host_tests.sh` assertions and 9 `tests/local_sandbox_tests.sh` bwrap assertions —
+  current totals **850** MoonBit / **266** Rust / **1964** shell, console still **560**, Node
+  **151**.)
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -799,10 +821,14 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
 - **Sandbox and provider checks**: `tests/local_sandbox_tests.sh` covers the bwrap mode — the
   session root hidden while the workdir and `$LIMES_TRANSCRIPT` stay writable, a shell task's
   `workdir:"sub"` running in its subdirectory with the session root still hidden, an escaping
-  task workdir (`../state/sessions/...`) rejected without touching the session root, the
-  `share`/`isolate` network switch, timeout and stop, and a missing or failing `bwrap` either
-  falling back (`auto`) or failing clearly (`bwrap`). The bwrap unit tests also pin refusing a
-  workdir equal to/inside the session directory or a symlinked workdir/session directory. The provider conformance suite
+  task workdir (`../state/sessions/...`) rejected without touching the session root, the nested
+  CLI layout (`LIMES_HOME=$work/.limes`) hiding the home and session records behind a fresh tmpfs
+  while `$LIMES_TRANSCRIPT` stays readable and the workdir writable, the `share`/`isolate`
+  network switch, timeout and stop, and a missing or failing `bwrap` either falling back
+  (`auto`) or failing clearly (`bwrap`). The bwrap unit tests also pin refusing a workdir
+  equal to/inside the session directory or a symlinked workdir/session directory, and the
+  extended `a_session_inside_the_workdir_is_bound_after_the_workdir` test pins `hidden_paths`,
+  the work bind → home tmpfs → memory bind order, and that the session root is never bound. The provider conformance suite
   (`crates/host/tests/provider_conformance.rs`, run by `just host-test`, CI's `integration`
   job and release's `integration` job) drives an
   in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on`
@@ -865,13 +891,13 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   test in `kernel/src/prompt_test.mbt` (`prompt: bash basics are stated honestly`; kernel
   tests run on the wasm target only, so wasm goes **116→117**, js stays 111 and native stays
   622 — console **560** unchanged), **1** Rust host unit test
-  (`plain_exec_deadline_timeout_keeps_partial_output`; Rust **265→266**), **23** host-test assertions
-  in `tests/host_tests.sh` (226 `ok` lines; the previous 21 plus the `journal` requested
-  `workdir` and explicit-cancel-no-marker checks, with mixed batch and non-spawn `workdir`
-  folded into the rejected-fields check) and **3** bwrap assertions in
-  `tests/local_sandbox_tests.sh` (51 `ok` lines with bwrap; shell **1931→1957**, from the
-  P0/P1 containment and residual-closure follow-ups; the protocol and prompt tests were
-  updated, count unchanged); Node **151**, production files **94**, layer gate 7 `ok`/94/8 and
+  (`plain_exec_deadline_timeout_keeps_partial_output`; Rust **265→266**), **24** host-test assertions
+  in `tests/host_tests.sh` (227 `ok` lines; the previous 23 plus `a rejected workdir starts no
+  task and creates no agent session`) and **9** bwrap assertions in
+  `tests/local_sandbox_tests.sh` (57 `ok` lines with bwrap; the previous 3 plus six
+  nested-`LIMES_HOME` assertions; shell **1931→1964**, from the P0/P1 containment,
+  residual-closure and nested-bwrap follow-ups; the protocol and prompt tests were updated and
+  the bwrap unit test was extended, so MoonBit **850** and Rust **266** are unchanged); Node **151**, production files **94**, layer gate 7 `ok`/94/8 and
   security gate 6 ok/94 are unchanged. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
@@ -1173,7 +1199,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1957** shell checks in `just check`).
+  assertions (part of the **1964** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test

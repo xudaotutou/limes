@@ -76,12 +76,12 @@ last-good/candidate-manifest-name mismatch), server +9 (`outbox_wbtest.mbt` 7→
 DB-derived rollback), taking
 server to **104**, db **58**, repo **3**, durable **42** and the console total to **560**
 (MoonBit total 849 at wave 6; native 622). The post-wave-6 **agent bash basics closure**
-(2026-12-28), with its P0/P1 containment and residual-closure follow-ups, changes no console
+(2026-12-28), with its P0/P1 containment, residual-closure and nested-bwrap follow-ups, changes no console
 package test — console stays **560** — and adds **1** kernel prompt test (wasm only: wasm
 116→117, MoonBit total **850**; native stays 622; the protocol test was replaced, count
-unchanged; prompt assertions extended), **1** Rust host unit test (Rust **266**), **23**
-`tests/host_tests.sh` assertions (226 `ok` lines) and **3** `tests/local_sandbox_tests.sh` bwrap
-assertions (51 `ok` lines with bwrap; shell **1957**); Node **151**, production files **94**,
+unchanged; prompt assertions extended), **1** Rust host unit test (Rust **266**), **24**
+`tests/host_tests.sh` assertions (227 `ok` lines) and **9** `tests/local_sandbox_tests.sh` bwrap
+assertions (57 `ok` lines with bwrap; shell **1964**); Node **151**, production files **94**,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 are unchanged. The bash contract (fresh
 `bash -lc` per exec, `$LIMES_WORKDIR` matching `$PWD` on the local runtime, closed stdin,
 `timeout_s` default 120 clamped to 1–86400, 1 MiB output cap, deadline partial output + exit 124,
@@ -89,7 +89,10 @@ local shell/agent task `workdir` contained inside the task workdir with `..`/sym
 remote shell task `workdir` a POSIX absolute sandbox path — trimmed, must start `/`; relative
 and Windows-style paths refused; blank absent — passed as provider `cwd` with no local
 containment/creation, bwrap refusing an in-session workdir or a symlinked workdir/session
-directory, local task log paths shown as `$LIMES_SESSION_DIR/log/tasks/<id>.out` and readable
+directory, a nested `LIMES_HOME` hidden with a fresh tmpfs — whole home when strictly inside
+the workdir with `memory/`, `log/tasks/`, `skills/` and catalogs bound back inside; only
+`sessions/` when `LIMES_HOME == workdir`, other home content staying visible; nothing for an
+outside home — local task log paths shown as `$LIMES_SESSION_DIR/log/tasks/<id>.out` and readable
 with a normal command while a remote provider's path may be a URL, `task all` printing a
 finished shell log once, a local-only `[killed after Ns timeout]` marker on a timed-out
 background task's log with no marker on an explicit cancel and a provider-side remote timeout
@@ -98,7 +101,8 @@ fields — including mixed background/foreground batches as `bad-batch-mix`, non
 `workdir` as `bad-workdir`, `done` extras, and watch fields refused by presence while
 `background:null`/`workdir:null` stay absent — and journal `task.requested` carrying the
 requested `workdir` (null or string) with the resolved directory only in a local `exec_log` or
-an agent task's child command facts when it runs commands; null stop fields on a single exec
+an agent task's child command facts when it runs commands; a rejected workdir starts no task
+and creates no agent session; null stop fields on a single exec
 still keep their typed rejections) and its residual edges live in the host/kernel; see
 [limitations](../docs/limitations.md#runtime-loop-and-sandbox) and
 [verification](../docs/verification.md#offline-suites). `just moon-test` runs them;
@@ -481,12 +485,13 @@ entries (pre-existing); the lock is process-local only (one console process per 
 cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package change; 16 tests added (db +1, repo +1,
 durable +5, server +9); console **560**, native **622**, MoonBit **849**; shell **1931**/Node
 **151** unchanged; production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94.
-(Wave-6 figures; the agent bash basics closure and its P0/P1 containment and residual-closure
-follow-ups after it add 1 kernel prompt test, 1 Rust host unit test, 23 `tests/host_tests.sh`
-assertions (the previous 21 plus the journal requested-`workdir` and explicit-cancel-no-marker
-checks, with mixed batch and non-spawn `workdir` folded into the rejected-fields check) and 3
-`tests/local_sandbox_tests.sh` bwrap assertions — current totals **850** MoonBit / **266** Rust /
-**1957** shell, console **560** unchanged.)
+(Wave-6 figures; the agent bash basics closure and its P0/P1 containment, residual-closure and
+nested-bwrap follow-ups after it add 1 kernel prompt test, 1 Rust host unit test, 24
+`tests/host_tests.sh` assertions (the previous 23 plus `a rejected workdir starts no task and
+creates no agent session`) and 9 `tests/local_sandbox_tests.sh` bwrap assertions (the previous 3
+plus six nested-`LIMES_HOME` assertions; the bwrap unit test was extended without adding a Rust
+test function) — current totals **850** MoonBit / **266** Rust /
+**1964** shell, console **560** unchanged.)
 **Still pending:** the **remaining main** file/blob store (`files.mbt`, `human_files.mbt`,
 `artifact_manifest.mbt`, `git.mbt`, `skills.mbt`) and toolhost lifecycle still live in `console/launcher`
 (Phase 2 not complete; wave 5 moved the secret store and tool store); other cross-store projections still have no outbox row (file

@@ -73,10 +73,10 @@ The optional local sandbox narrows those two without a container, a daemon or a 
 | value | behaviour |
 |---|---|
 | `none` (default) | the wrapper above and nothing more |
-| `bwrap` | each command runs under `bwrap` with a minimal read-only root (the toolchain, `/etc`), the workdir and `<session>/memory` writable, and the session root not mounted at all — provided the session directory is outside the bound workdir; a workdir that contains the session (CLI `LIMES_HOME=$work/.limes`) exposes it through the workdir bind, and task workdirs are constrained inside the session workdir so they cannot bind the session root or another host directory |
+| `bwrap` | each command runs under `bwrap` with a minimal read-only root (the toolchain, `/etc`), the workdir and `<session>/memory` writable, and the session root not mounted at all; a nested CLI `LIMES_HOME` inside the workdir is hidden with a fresh tmpfs (when `LIMES_HOME` *is* the workdir only the `sessions/` root can be hidden), and task workdirs are constrained inside the session workdir so they cannot bind the session root or another host directory |
 | `auto` (recommended) | `bwrap` when the probes pass, `none` otherwise; `limes doctor` says which and why |
 
-The session root stays out of view when it is outside the bound workdir (the deployment layout): `meta.json`, `exec.jsonl` and the human directory are unbound; `<session>/memory` is bound, so `$LIMES_TRANSCRIPT` keeps its absolute path and commands can still edit the transcript with `jq`/`sed`. A nested `LIMES_HOME=$work/.limes` (CLI convenience) exposes the session root through the workdir bind, and task workdirs are constrained inside the session workdir (bwrap also refuses a workdir inside/equal to the session or symlinked). Network is separate: `LIMES_LOCAL_SANDBOX_NET=share` (default) keeps the host namespace (egress + loopback gateway); `isolate` gives loopback only, cutting egress *and* gateway — no mode keeps one without an egress proxy, and none ships. `LIMES_BWRAP` names the binary (Alpine `bubblewrap`, ~72 KB); `nsjail` is not implemented.
+The session root stays out of view: `meta.json`, `exec.jsonl` and the human directory are unbound; `<session>/memory` is bound, so `$LIMES_TRANSCRIPT` keeps its absolute path and commands can still edit the transcript with `jq`/`sed`. A nested CLI `LIMES_HOME=$work/.limes` is hidden with a fresh tmpfs right after the workdir bind, then `memory/`, `log/tasks/`, `skills/` and catalogs are bound back inside; when `LIMES_HOME` *is* the workdir, the workdir itself cannot be hidden and only the `sessions/` root is hidden (other home content is workdir content). Task workdirs are constrained inside the session workdir (bwrap also refuses a workdir inside/equal to the session or symlinked). Network is separate: `LIMES_LOCAL_SANDBOX_NET=share` (default) keeps the host namespace (egress + loopback gateway); `isolate` gives loopback only, cutting egress *and* gateway — no mode keeps one without an egress proxy, and none ships. `LIMES_BWRAP` names the binary (Alpine `bubblewrap`, ~72 KB); `nsjail` is not implemented.
 
 Blast radius, not trust boundary: still a host-kernel process, no cgroups, no syscall filter; nested user/PID-namespace limits apply inside containers (probed, omitted if unavailable, reported). Production isolation stays a remote provider or the sandbox boundary below; OpenSandbox is mock-tested only with real integration deferred (2026-12-20), so active execution-sandbox work is local bwrap and active Wasm work is the tool plane. In-house Wasm workloads are deferred ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md), [wasm-provider.md](wasm-provider.md)); [limitations](limitations.md) lists the exact gaps.
 
@@ -535,26 +535,28 @@ on the local runtime. Task `workdir` resolution is constrained inside the sessio
 rejects `..`, root/prefix and symlink components, for **both** shell and agent tasks:
 the earlier unrestricted shell-task `workdir` let a model bind the session root or an
 arbitrary host directory read-write under `bwrap`. `BwrapPlan::build` also refuses a workdir
-equal to/inside the session directory or a symlinked workdir; a workdir that *contains* the
-session (the CLI's `LIMES_HOME=$work/.limes` layout) stays supported and exposes the session
-root through the workdir bind, so the "session root unmounted" guarantee assumes the
-deployment's separate `/state` and `/work`. `work.execute` and batch still take no
+equal to/inside the session directory or a symlinked workdir. A nested CLI `LIMES_HOME` inside
+the workdir is hidden with a fresh tmpfs before `memory/`, `log/tasks/`, `skills/` and
+catalogs are bound back inside (when `LIMES_HOME` *is* the workdir only the `sessions/` root
+is hidden; the deployment's separate `/state` and `/work` needs no hiding). `work.execute` and batch still take no
 per-command workdir/env (sending either is now rejected; use `cd`/inline env or a task's
 `workdir`); a remote shell task's `workdir` must be a trimmed absolute POSIX sandbox path
 (must start `/`; relative/Windows-style paths refused), passed to the provider as `cwd`
 (OpenSandbox; real integration remains deferred), with no local containment/creation and
 provider-defined env; a local background task's deadline remains `Cancelled` like an explicit
 cancel, with the log marker above as the distinction (a remote provider reports its own
-state/URL). Tests: `host_tests.sh` +23 host-test assertions (stdin EOF on plain/batch, timeout partial output +
+state/URL). Tests: `host_tests.sh` +24 host-test assertions (stdin EOF on plain/batch, timeout partial output +
 marker on plain/batch, shell-task workdir + `$LIMES_WORKDIR` parity, escaping workdirs
 rejected for shell and agent tasks with no side effects, unsupported exec/batch/task fields
-(including mixed batches and non-spawn workdir) rejected with no command run, timed-out task
-log partial output + marker, cancel log no marker, `journal` requested workdir, `task all`
-log path once, readable log path, background+stop rejection), `local_sandbox_tests.sh` +3
-bwrap assertions (task workdir/session-root/escape), one Rust unit test
+(including mixed batches and non-spawn workdir) rejected with no command run and rejected
+workdirs start no task/agent session, timed-out task log partial output + marker, cancel log
+no marker, `journal` requested workdir, `task all` log path once, readable log path,
+background+stop rejection), `local_sandbox_tests.sh` +9 bwrap assertions (task
+workdir/session-root/escape plus nested `LIMES_HOME` hidden/home-state/transcript/workdir),
+one Rust unit test
 (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, one kernel prompt
 test, and protocol test updates; MoonBit total **850** (wasm **117**, js **111**,
-native **622**), Rust **266**, shell **1957**; production files 94, layer/security gates
+native **622**), Rust **266**, shell **1964**; production files 94, layer/security gates
 unchanged; no new route/API/WIT/package/schema.
 
 **Phase 3 repository layer + core filesystem closure (landed 2026-12-27):** `console/repo`

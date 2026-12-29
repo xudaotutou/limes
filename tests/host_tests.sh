@@ -701,6 +701,12 @@ if [ -e "$TMP/escape" ] || [ -e "$escape_abs" ] || [ -e "$workescape/escaped.txt
   escape_side_effects=yes
 fi
 check "an escaping workdir creates no directory, task log or file" "no" "$escape_side_effects"
+escape_rows=no
+if [ -e "$workescape/.limes/sessions/escape/agents" ] \
+   || grep -q '"kind":"task.started"' "$workescape/.limes/sessions/escape/journal.jsonl" 2>/dev/null; then
+  escape_rows=yes
+fi
+check "a rejected workdir starts no task and creates no agent session" "no" "$escape_rows"
 
 # ---- unsupported fields are rejected, not silently dropped -----------------------------
 workfields=$TMP/workfields && mkdir -p "$workfields"

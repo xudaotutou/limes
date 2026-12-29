@@ -76,10 +76,11 @@ mock-tested client are not a property.
   old way; `auto` (recommended) uses bubblewrap when it probes usable, else degrades to the old wrapper
   instead of failing; `bwrap` asks explicitly. Active, it gives each command a minimal mount view — toolchain
   read-only; workdir and `<session>/memory` writable; session root, `meta.json`, `exec.jsonl` and the human
-  directory unmounted — so the record and metadata cannot be read or rewritten, **while the session
-  directory is outside the bound workdir** (deployment `/state` vs `/work`; the CLI's nested
-  `LIMES_HOME=$work/.limes` layout exposes the session root through the workdir bind, pre-existing and
-  unit-tested). Model-chosen task `workdir` is constrained inside the session workdir (no `..`, absolute
+  directory unmounted — so the record and metadata cannot be read or rewritten. A nested CLI
+  `LIMES_HOME=$work/.limes` is hidden with a fresh tmpfs after the workdir bind and only `memory/`,
+  `log/tasks/`, `skills/` and catalogs are bound back inside; when `LIMES_HOME` *is* the workdir, the
+  workdir itself cannot be hidden, so only the `sessions/` root is hidden and other home content
+  (`human/`, `console.db`, audit) remains workdir content. Model-chosen task `workdir` is constrained inside the session workdir (no `..`, absolute
   outside, or symlinks) and bwrap also refuses a workdir inside/equal to the session or symlinked, so the
   workdir cannot be used to bind the session root or another host directory. Still not separated: same
   kernel (shared kernel bug; no seccomp, no cgroup CPU/memory/PID limit — `bwrap` has none, `nsjail` is not
@@ -133,16 +134,17 @@ mock-tested client are not a property.
   stdin, and `&` jobs are still not a lifecycle. The journal `task.requested` carries the requested
   `workdir` (null or string); the resolved directory is in a local shell task's `exec_log` and in an
   agent task's child command facts when it runs commands, not in `task.started`, and a remote
-  provider `cwd` is not recorded. Tests: `tests/host_tests.sh` +23 assertions (stdin EOF on
+  provider `cwd` is not recorded. Tests: `tests/host_tests.sh` +24 assertions (stdin EOF on
   plain/batch, timeout partial output + marker on plain/batch, shell-task workdir + `$LIMES_WORKDIR`
   parity, escaping workdirs rejected for shell and agent tasks, unsupported exec/batch/task fields
-  including mixed batches and non-spawn workdir rejected with no command run, timed-out task log
+  including mixed batches and non-spawn workdir rejected with no command run and no task/agent session
+  started, timed-out task log
   partial output + marker, cancel log no marker, `journal` requested workdir, `task all` path once,
-  readable log path, background+stop rejection), `tests/local_sandbox_tests.sh` +3 bwrap assertions
-  (task workdir/session-root/escape), one Rust unit test
-  (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt test;
-  current totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1957** shell
-  checks.
+  readable log path, background+stop rejection), `tests/local_sandbox_tests.sh` +9 bwrap assertions
+  (task workdir/session-root/escape plus nested `LIMES_HOME` hidden/home-state/transcript/workdir),
+  one Rust unit test (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one
+  kernel prompt test; current totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust,
+  **1964** shell checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).
