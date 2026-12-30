@@ -337,7 +337,7 @@ test "step: background true is a shell task and rejects stop_on, hang_s and stre
   assert_eq(
     reason_of(mixed),
     Some(
-      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to a single foreground exec",
     ),
   )
   // A plain background exec is still a task.
@@ -364,7 +364,7 @@ test "step: unsupported or silently-dropped fields are rejected" {
   // Every such field is refused with a typed reason instead of being ignored.
   let cases : Array[(String, String)] = [
     (
-      "{\"action\":\"exec\",\"shell\":\"x\",\"workdir\":\"sub\"}", "bad-workdir: exec has no workdir field; cd inside the shell or use a task's workdir",
+      "{\"action\":\"exec\",\"shell\":\"x\",\"workdir\":\"sub\"}", "bad-workdir: exec has no workdir field; an exec runs in the task workdir",
     ),
     (
       "{\"action\":\"exec\",\"shell\":\"x\",\"env\":{\"A\":\"1\"}}", "bad-env: exec has no env field; set variables inline in the shell",
@@ -382,7 +382,7 @@ test "step: unsupported or silently-dropped fields are rejected" {
     ),
     (
       "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"workdir\":\"sub\"}]}",
-      "bad-workdir: command 0 has no workdir field; cd inside its shell or use a task's workdir",
+      "bad-workdir: command 0 has no workdir field; a batch command runs in the task workdir",
     ),
     (
       "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"env\":{\"A\":\"1\"}}]}",
@@ -390,7 +390,7 @@ test "step: unsupported or silently-dropped fields are rejected" {
     ),
     (
       "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\"}],\"background\":true}",
-      "bad-batch-background: put background on each command in the batch, not on the batch itself",
+      "bad-batch-background: a batch has no top-level background: background belongs on each command",
     ),
     (
       "{\"action\":\"exec\",\"commands\":[{\"shell\":\"x\",\"background\":1}]}",
@@ -421,7 +421,7 @@ test "step: unsupported or silently-dropped fields are rejected" {
     ),
     (
       "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\"},{\"shell\":\"b\",\"background\":true}]}",
-      "bad-batch-mix: a batch is either all background or all foreground; send two replies instead",
+      "bad-batch-mix: a batch is either all background or all foreground; mixed batches are rejected",
     ),
     (
       "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"stream\":null}]}", "bad-batch-watch: command 0: stop_on, hang_s and stream apply only to a single foreground exec",
@@ -443,18 +443,18 @@ test "step: unsupported or silently-dropped fields are rejected" {
       "{\"action\":\"done\",\"summary\":\"d\",\"env\":{\"A\":\"1\"}}", "bad-env: done has no env field",
     ),
     (
-      "{\"action\":\"done\",\"summary\":\"d\",\"background\":true}", "bad-background: done is not work; drop the background field",
+      "{\"action\":\"done\",\"summary\":\"d\",\"background\":true}", "bad-background: done has no background field",
     ),
     (
       "{\"action\":\"done\",\"summary\":\"d\",\"stream\":false}", "bad-watch: done has no output watcher; stop_on, hang_s and stream belong on an exec",
     ),
     (
       "{\"action\":\"exec\",\"shell\":\"x\",\"background\":true,\"stop_on\":[]}",
-      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to a single foreground exec",
     ),
     (
       "{\"action\":\"exec\",\"shell\":\"x\",\"background\":true,\"stream\":false}",
-      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+      "bad-background: background work is a plain shell task: stop_on, hang_s and stream apply only to a single foreground exec",
     ),
   ]
   for pair in cases {
@@ -632,7 +632,7 @@ test "step: a batch of two commands is canonicalised" {
       ),
     ),
     Some(
-      "bad-batch-mix: a batch is either all background or all foreground; send two replies instead",
+      "bad-batch-mix: a batch is either all background or all foreground; mixed batches are rejected",
     ),
   )
 }
@@ -682,7 +682,7 @@ test "step: an empty batch is rejected" {
   let out = @protocol.step(1, 0, 0, "{\"action\":\"exec\",\"commands\":[]}")
   assert_eq(
     reason_of(out),
-    Some("empty-batch: commands was empty; use action done or one shell"),
+    Some("empty-batch: commands was empty; a batch needs at least one command"),
   )
 }
 

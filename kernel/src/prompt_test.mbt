@@ -158,7 +158,7 @@ test "prompt: bash basics are stated honestly" {
   assert_true(p.contains("timeout_s defaults to 120"))
   assert_true(p.contains("[output truncated at N bytes]"))
   assert_true(p.contains("$LIMES_SESSION_DIR/log/tasks/1.out"))
-  assert_true(p.contains("a shell task's \"workdir\""))
+  assert_true(p.contains("A local shell task's \"workdir\""))
   assert_true(p.contains("\"background\":true is shorthand"))
   assert_true(
     p.contains(
@@ -173,4 +173,9 @@ test "prompt: bash basics are stated honestly" {
   assert_true(p.contains("its log ends with [killed after Ns timeout]"))
   assert_true(p.contains("A batch runs together"))
   assert_true(p.contains("it is all foreground or all background"))
+  // Freehand: the prompt states capabilities, limits and facts; it does not script the
+  // model's next move.
+  assert_true(!p.contains("send two replies"))
+  assert_true(!p.contains("combine them in one line"))
+  assert_true(!p.contains("set timeout_s to the time it deserves"))
 }

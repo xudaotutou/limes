@@ -297,7 +297,7 @@ test "compile_batch canonicalises a two-command batch" {
 test "compile_batch rejects an empty batch" {
   let out = compile_batch(json_list("[]"))
   assert_eq(
-    out, "{\"v\":1,\"action\":\"retry\",\"reason\":\"empty-batch: commands was empty; use action done or one shell\"}",
+    out, "{\"v\":1,\"action\":\"retry\",\"reason\":\"empty-batch: commands was empty; a batch needs at least one command\"}",
   )
 }
 

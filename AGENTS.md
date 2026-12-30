@@ -58,13 +58,18 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   (trimmed; must start `/`; relative/Windows paths refused) and pass it as provider `cwd`
   (OpenSandbox; no local containment/creation, and a remote provider may keep its own
   env/timeout state/log URL); agent tasks are always resolved locally and their child commands
-  under a remote provider use the provider's session cwd. Tests: `tests/host_tests.sh` (fresh-shell stdin
+  under a remote provider use the provider's session cwd. Freehand check:
+  [architecture — Agent shell contract](docs/architecture.md#agent-shell-contract) (the prompt
+  states capabilities/bounds/facts, not workflow advice; no auto-retry/approval/compaction/
+  auto-capture). Tests: `tests/host_tests.sh` (fresh-shell stdin
   EOF, timeout partial output, shell-task workdir + `$LIMES_WORKDIR` parity, escaping
   workdirs rejected for shell and agent tasks, unsupported fields (including mixed batches and
   non-spawn workdir) rejected with no command run and rejected workdirs start no task/agent
-  session, batch stdin EOF + timeout partial output/marker, timed-out task log marker, cancel
-  log no marker, `journal` requested `workdir`, readable log path, `task all` log once,
-  background+stop rejection), `local_sandbox_tests.sh` (bwrap task workdir/session-root/escape
+  session, batch stdin EOF + timeout partial output/marker, timed-out task log marker without
+  a blank line, cancel log no marker, `journal` requested `workdir`, readable log path,
+  `task all` paths for finished shell/running/cancelled/agent tasks, all-background batch
+  handles+logs, background+stop rejection), `local_sandbox_tests.sh` (bwrap task
+  workdir/session-root/escape
   plus nested `LIMES_HOME` hidden/home-state/tmpfs-session), a Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and
   `kernel/src/prompt_test.mbt` (contract).
@@ -559,9 +564,11 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
 - **Control-plane DB: SQLite WAL `console.db` is host-owned, single-replica, and local-FS only (ADR 0032 Phase 1; schema v7, ADR 0037 wave 4; v6 audit detail ADR 0036; v5 since ADR 0035); on macOS it lives in the `limes-console-state` Docker volume, and on Windows/Kiri in the WSL-ext4 state root (DrvFs refused).** Launches, `request_id` idempotency, quota/retention inputs, console audit, file-facts/human-file metadata, the person registries and the outbox live in `<home>/console.db` (`launches`/`console_audit` append-only triggers; `file_sessions` (`files`/`empty`/`repo`), `sources` (uploads or one Git row with `url`/`ref`/`commit`), `human_files`, `artifacts`, `projects`; tool sedimentation's `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from the 25 `console_audit` actions); ADR 0035's `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets` (metadata + fingerprint only, never the value) and singleton `toolhost`; the schema-v7 **`outbox`** (`id`, `created_at`, `fact_kind`, `fact_id`, `action`, `target`, `attempts`, `status` ∈ `pending`/`done`/`failed`, bounded `last_error`, fixed `detail_json`; `(status,id)` index; no secret/credential/value; rows never pruned yet); `meta`; `user_version=7`; `artifacts.from` ∈ `outputs`/`pinned`/`declared`). `console/db` is the only package that calls SQLite, through `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11); the only DB writers are `console/db` (plus its one-time legacy importer and the same-transaction outbox enqueue) and `console/repo` (ADR 0037 Phase 3 domain records + persistence use cases + outbox read/mark), called by `console/server` and `console/launcher` (**0** direct `@db`; was 131/28) for project rows (`/api/projects`), tool/build/grant/control-event rows (`/mcp`, `/api/tool-proposals`), registry rows (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`), the provider/MCP/active-tool record loads, the outbox facts/transitions, and the repository-backed audit sink (`repo.audit_sink()` → `@core.ConsoleAuditSink`); `@db`/`limes/console/db` appear only in `console/db` and `console/repo` (server/launcher manifests keep `console/db` only in `for "wbtest"` blocks); **`console/core` production code does not import `console/db`** (`scripts/check-console-layers.sh` gates the SQLite/core/@db rules, core's no-`@fs` rule and the server/launcher `@db` ceilings at **0/0**; 7 `ok` lines, **94 production files / 8 manifests**); core writes no files; the server writes no files directly (tool artifact files and manifest validation are in `console/durable/tools.mbt`; secret values and secret-store read/health in `console/durable/secrets.mbt`; skills by `console/launcher/skills.mbt`; retention sweep and derived MCP catalogs by `console/durable/{retention,mcp_catalog}.mbt`; toolhost lifecycle by `console/launcher/toolhost.mbt`); the toolhost reads `<home>/tools/active` and its own `<home>/tools/state/idempotency.json` (managed container: `/state`), writes only that state, and never reads or writes `console.db`; with the community client there is no vendored SQLite C source to exclude, and `console/db/*` is still allow-listed for the `.imported` renames. The DB is `0600` under `<home>`, host-owned/outside the agent, and on K8s on the console's own `/state` PVC (not the shared claim). WAL must be verified on open with a clear error (no fallback); `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`; no NFS/SMB/RWX; Windows/Kiri state root on a WSL ext4/Kiri volume (not DrvFs). One console replica; K8s single-node in Phase 1 (multi-node/HA is Phase 3 Postgres). A v1–v6 DB migrates to v7 on open inside one `BEGIN IMMEDIATE` transaction with rows/triggers preserved (v2 adds `human_files`/`artifacts.from='declared'`; v3 adds Git columns, `mode='repo'` and `projects`; v4 adds `tools`, `tool_builds`, `capability_grants` and `control_events`; v5 adds the seven ADR 0035 registry tables, empty — there is no v4 file-registry import — and rebuilds `capability_grants` so `grant_kind` is `auto|person` with legacy `operator` rows rewritten; v6 adds `console_audit.detail` (ADR 0036; existing rows `''`, append-only triggers kept) and `GET,HEAD /api/audit` reads it; v7 adds the `outbox` table/index (ADR 0037 wave 4; existing rows/triggers preserved; `POST /api/outbox/reconcile` and `GET,HEAD /api/outbox` operate on it)); a fresh DB ends at v7; an older console refuses a newer DB (no downgrade), so keep a pre-upgrade backup if the old binary may be needed. Legacy `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are imported once and renamed `.imported`; new sessions never write them, and the importer still imports only `outputs`/`pinned` rows. Session records, `audit/usage.jsonl`, transcript, the human channel (`inbox.jsonl`, human files, `project.md`), repo seeds (`.git`), pushed remote branches, MCP catalogs, config/keys (`git.token`), the secret store and skill bytes under `<home>/skills/` and tool artifact bytes under `<home>/tools/` stay files; tool/build/grant/control-event and registry rows are in the DB (v7), and outbox rows are DB-only (backed up/restored with `console.db`; not separate files); `human_files` rows and human-channel bytes must be backed up/restored together, `projects`/Git/registry rows and tool records are in the DB, and `git.token`/remote branches/secret-store values are separate; `session.db`/`usage.db` are Phase 2 and Postgres is Phase 3 ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md), [ADR 0035](docs/adr/0035-person-console-registries-and-toolhost.md), [ADR 0037](docs/adr/0037-durable-and-sqlite-layers.md)).
 - **Spend evidence is the gateway's hash-chained `usage.jsonl`**, outside the sandbox's reach.
   `meta.json` is a display convenience; the transcript is the model's draft.
-- **The host decides nothing about the task.** No per-command approval, fixed timeout or policy
-  in the gateway; refusals belong in the environment (no credential, no route, a throwaway
-  workspace). A host-side compactor that rewrites the model's memory is a bug.
+- **The host decides nothing about the task.** No per-command approval, fixed command timeout
+  or task policy in the gateway; refusals belong in the environment (no credential, no route, a
+  throwaway workspace). The model sets `timeout_s` within the environment's 1–86400 bound; 120
+  is only the default when it omits the field. A host-side compactor that rewrites the model's
+  memory is a bug.
 - **The exec record (`exec.jsonl`) is the host's word, not proof against a hostile model.**
 - **Freehand: the model decides the task; the environment supplies facts and bounds.** No
   planner, compactor, per-command approval, hidden prompt policy, automatic capture of model
@@ -572,7 +579,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   its design/PR: what stays with the model, what the environment enforces, what is a fact
   versus policy, and what the model can see; a proposal that cannot state this is not
   ready. The durable file-I/O rules are in
-  [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md#freehand-check).
+  [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md#freehand-check); the
+  agent shell contract's model/environment split is in
+  [architecture — Agent shell contract](docs/architecture.md#agent-shell-contract).
 
 ## Tests
 
@@ -793,13 +802,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1964`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1969`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1964** shell checks, **266** Rust tests,
+  and component version lines. Current v0.21.2: **1969** shell checks, **266** Rust tests,
   **850** MoonBit tests (wasm **117** / js **111** / native **622**; console **560** = src 98,
   server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**

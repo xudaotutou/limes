@@ -419,7 +419,7 @@ fn compile_batch(list : Array[Json]) -> String {
   let n = list.length()
   if n == 0 {
     return emit_error(
-      "empty-batch", "commands was empty; use action done or one shell",
+      "empty-batch", "commands was empty; a batch needs at least one command",
     )
   }
   if n > MAX_COMMANDS {
@@ -436,7 +436,7 @@ fn compile_batch(list : Array[Json]) -> String {
     if has_value(c, "workdir") {
       return emit_error(
         "bad-workdir",
-        "command \{i} has no workdir field; cd inside its shell or use a task's workdir",
+        "command \{i} has no workdir field; a batch command runs in the task workdir",
       )
     }
     if has_value(c, "env") {
@@ -474,7 +474,7 @@ fn compile_batch(list : Array[Json]) -> String {
   }
   if backgrounds.contains(true) && backgrounds.contains(false) {
     return emit_error(
-      "bad-batch-mix", "a batch is either all background or all foreground; send two replies instead",
+      "bad-batch-mix", "a batch is either all background or all foreground; mixed batches are rejected",
     )
   }
   emit_exec_many(shells, timeouts, backgrounds)
@@ -537,9 +537,7 @@ pub fn step(
       return emit_error("bad-env", "done has no env field")
     }
     if has_value(env, "background") {
-      return emit_error(
-        "bad-background", "done is not work; drop the background field",
-      )
+      return emit_error("bad-background", "done has no background field")
     }
     if present(env, "stop_on") ||
       present(env, "hang_s") ||
@@ -675,7 +673,7 @@ pub fn step(
   // the top level of a batch).
   if has_value(env, "workdir") {
     return emit_error(
-      "bad-workdir", "exec has no workdir field; cd inside the shell or use a task's workdir",
+      "bad-workdir", "exec has no workdir field; an exec runs in the task workdir",
     )
   }
   if has_value(env, "env") {
@@ -697,7 +695,7 @@ pub fn step(
           }
           if has_value(env, "background") {
             return emit_error(
-              "bad-batch-background", "put background on each command in the batch, not on the batch itself",
+              "bad-batch-background", "a batch has no top-level background: background belongs on each command",
             )
           }
           compile_batch(list)
@@ -750,7 +748,7 @@ pub fn step(
       present(env, "hang_s") ||
       present(env, "stream") {
       return emit_error(
-        "bad-background", "background work is a plain shell task: stop_on, hang_s and stream apply only to foreground exec; send two replies or use a foreground command",
+        "bad-background", "background work is a plain shell task: stop_on, hang_s and stream apply only to a single foreground exec",
       )
     }
     return emit_task(

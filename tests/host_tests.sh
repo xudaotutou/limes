@@ -389,6 +389,7 @@ worksub=$TMP/worksub && mkdir -p "$worksub"
 cat > "$TMP/mocksub.txt" <<'MOCK'
 {"action":"subagent","op":"spawn","task":"child work","harness":"minimal"}
 {"action":"subagent","op":"wait","id":1,"timeout_s":30}
+{"action":"task","op":"all"}
 {"action":"done","summary":"parent collected the child"}
 @key=child work {"action":"subagent","op":"spawn","task":"grandchild","harness":"minimal"}
 @key=child work {"action":"done","summary":"the child did its work"}
@@ -405,6 +406,10 @@ esac
 case $notes in
   *'task 1 finished:'*) ok "wait reports the sub-agent's result" ;;
   *) bad "wait did not report the sub-agent's result: $notes" ;;
+esac
+case $notes in
+  *'#1 finished: the child did its work at $LIMES_SESSION_DIR/agents/agent-1'*) ok "task all shows a finished agent task with its session path" ;;
+  *) bad "task all did not show the agent task's session path: $notes" ;;
 esac
 child=$(find "$worksub/.limes/sessions/sub/agents" -name meta.json 2>/dev/null | head -1)
 if [ -n "$child" ]; then
@@ -726,7 +731,7 @@ fields_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
 fields_ok=yes
 for phrase in 'bad-workdir: exec has no workdir field' 'bad-env: exec has no env field' \
   'bad-batch-watch: command 0: stop_on, hang_s and stream apply only to a single foreground exec' \
-  'bad-batch-mix: a batch is either all background or all foreground; send two replies instead' \
+  'bad-batch-mix: a batch is either all background or all foreground; mixed batches are rejected' \
   'bad-task-watch: a task has no output watcher' \
   'bad-workdir: workdir belongs on a task spawn, not on op all'; do
   case $fields_notes in
@@ -762,6 +767,28 @@ case $batch_notes in
   *) bad "a timed-out batch command did not report marker + exit 124: $batch_notes" ;;
 esac
 
+# ---- an all-background batch starts every command as its own task ---------------------
+workbatchbg=$TMP/workbatchbg && mkdir -p "$workbatchbg"
+cat > "$TMP/mockbatchbg.txt" <<'MOCK'
+{"action":"exec","commands":[{"shell":"echo batch-one; sleep 0.2","background":true,"timeout_s":10},{"shell":"echo batch-two; sleep 0.2","background":true,"timeout_s":10}]}
+{"action":"task","op":"wait","id":1,"timeout_s":20}
+{"action":"task","op":"wait","id":2,"timeout_s":20}
+{"action":"task","op":"all"}
+{"action":"done","summary":"batch background tested"}
+MOCK
+(cd "$workbatchbg" && env -u LIMES_WORKDIR LIMES_MOCK="$TMP/mockbatchbg.txt" LIMES_HOME="$workbatchbg/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session batchbg "batch background" > /dev/null 2>&1)
+bg_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workbatchbg/.limes/sessions/batchbg/transcript.json")
+bg_handles=$(printf '%s\n' "$bg_notes" | grep -c '^\[task [0-9]*\] at ' || true)
+bg_logs=no
+[ "$(cat "$workbatchbg/.limes/sessions/batchbg/log/tasks/1.out" 2>/dev/null)" = "batch-one" ] \
+  && [ "$(cat "$workbatchbg/.limes/sessions/batchbg/log/tasks/2.out" 2>/dev/null)" = "batch-two" ] \
+  && bg_logs=yes
+check "an all-background batch starts every command as a task and both run" "2|yes" "$bg_handles|$bg_logs"
+bg_all=$(printf '%s\n' "$bg_notes" | grep -c '^#[12] exited with code 0; log \$LIMES_SESSION_DIR/log/tasks/[12].out$' || true)
+check "task all lists both batch tasks with their log paths" "2" "$bg_all"
+
 # ---- a background exec rejects stop fields instead of dropping them -------------------
 workbgstop=$TMP/workbgstop && mkdir -p "$workbgstop"
 cat > "$TMP/mockbgstop.txt" <<'MOCK'
@@ -784,6 +811,7 @@ workjobs=$TMP/workjobs && mkdir -p "$workjobs"
 cat > "$TMP/mockjobs.txt" <<'MOCK'
 {"action":"exec","shell":"for i in 1 2 3; do echo part $i; sleep 0.3; done","background":true,"timeout_s":30}
 {"action":"job","op":"poll","id":1}
+{"action":"task","op":"all"}
 {"action":"exec","shell":"sleep 1","timeout_s":5}
 {"action":"job","op":"poll","id":1}
 {"action":"job","op":"wait","id":1,"timeout_s":20}
@@ -806,6 +834,10 @@ case $notes in
   *) bad "poll did not report the job running: $notes" ;;
 esac
 case $notes in
+  *'#1 running at $LIMES_SESSION_DIR/log/tasks/1.out'*) ok "task all shows a running task with its log path" ;;
+  *) bad "task all did not show the running task's path: $notes" ;;
+esac
+case $notes in
   *'task 1 exited with code 0'*) ok "wait reports how the task ended" ;;
   *) bad "wait did not report the exit: $notes" ;;
 esac
@@ -823,6 +855,7 @@ cat > "$TMP/mockcancel.txt" <<'MOCK'
 {"action":"exec","shell":"bash -c 'sleep 300 & echo $! > gc.pid; wait'","background":true,"timeout_s":60}
 {"action":"exec","shell":"sleep 1","timeout_s":5}
 {"action":"job","op":"cancel","id":1}
+{"action":"task","op":"all"}
 {"action":"done","summary":"cancel tested"}
 MOCK
 (cd "$workcancel" && LIMES_MOCK="$TMP/mockcancel.txt" LIMES_HOME="$workcancel/.limes" \
@@ -838,6 +871,12 @@ else
   esac
 fi
 
+cancel_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workcancel/.limes/sessions/cancel/transcript.json")
+case $cancel_notes in
+  *'#1 cancelled at $LIMES_SESSION_DIR/log/tasks/1.out'*) ok "task all shows a cancelled task with its log path" ;;
+  *) bad "task all did not show the cancelled task's path: $cancel_notes" ;;
+esac
 cancel_log="$workcancel/.limes/sessions/cancel/log/tasks/1.out"
 check "an explicit cancel leaves no timeout marker in the task log" "no" \
   "$(grep -q '\[killed after ' "$cancel_log" 2>/dev/null && echo yes || echo no)"
@@ -858,8 +897,8 @@ check "a job deadline cancels it on its own" "yes" \
 dead_log="$workdead/.limes/sessions/dead/log/tasks/1.out"
 check "a timed-out task log keeps its partial output" "yes" \
   "$(grep -q 'before-task-timeout' "$dead_log" 2>/dev/null && echo yes || echo no)"
-check "a timed-out task log ends with the deadline marker" "[killed after 1s timeout]" \
-  "$(tail -n 1 "$dead_log" 2>/dev/null || true)"
+check "a timed-out task log has output then marker, without a blank line" "1|[killed after 1s timeout]" \
+  "$(wc -l < "$dead_log" 2>/dev/null | tr -d ' ')|$(tail -n 1 "$dead_log" 2>/dev/null || true)"
 
 # a session never leaves a live job behind
 workleak=$TMP/workleak && mkdir -p "$workleak"

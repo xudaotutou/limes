@@ -134,17 +134,21 @@ mock-tested client are not a property.
   stdin, and `&` jobs are still not a lifecycle. The journal `task.requested` carries the requested
   `workdir` (null or string); the resolved directory is in a local shell task's `exec_log` and in an
   agent task's child command facts when it runs commands, not in `task.started`, and a remote
-  provider `cwd` is not recorded. Tests: `tests/host_tests.sh` +24 assertions (stdin EOF on
-  plain/batch, timeout partial output + marker on plain/batch, shell-task workdir + `$LIMES_WORKDIR`
-  parity, escaping workdirs rejected for shell and agent tasks, unsupported exec/batch/task fields
-  including mixed batches and non-spawn workdir rejected with no command run and no task/agent session
-  started, timed-out task log
-  partial output + marker, cancel log no marker, `journal` requested workdir, `task all` path once,
-  readable log path, background+stop rejection), `tests/local_sandbox_tests.sh` +9 bwrap assertions
-  (task workdir/session-root/escape plus nested `LIMES_HOME` hidden/home-state/transcript/workdir),
-  one Rust unit test (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one
-  kernel prompt test; current totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust,
-  **1964** shell checks.
+  provider `cwd` is not recorded. The prompt and wire errors state capabilities, defaults, bounds
+  and facts, not workflow advice; the model/environment/fact split is the
+  [Freehand check for the agent shell contract](architecture.md#agent-shell-contract). Tests:
+  `tests/host_tests.sh` +29 assertions (stdin EOF on plain/batch, timeout partial output + marker
+  on plain/batch without a blank line, shell-task workdir + `$LIMES_WORKDIR` parity, escaping
+  workdirs rejected for shell and agent tasks, unsupported exec/batch/task fields including mixed
+  batches and non-spawn workdir rejected with no command run and no task/agent session started,
+  timed-out task log partial output + marker without a blank line, cancel log no marker, `journal`
+  requested workdir, `task all` paths for finished shell/running/cancelled/agent tasks,
+  all-background batch handles+logs, readable log path, background+stop rejection),
+  `tests/local_sandbox_tests.sh` +9 bwrap assertions (task workdir/session-root/escape plus nested
+  `LIMES_HOME` hidden/home-state/transcript/workdir), one Rust unit test
+  (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt
+  test (including no-workflow-advice checks); current totals **850** MoonBit (wasm 117 / js 111 /
+  native 622), **266** Rust, **1969** shell checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).

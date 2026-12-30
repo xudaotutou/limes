@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -421,12 +421,10 @@ impl Tasks {
                     if timed_out {
                         // The deadline is distinct from a cancel in the log, where the model
                         // reads the output; the state stays Cancelled (pinned lifecycle).
-                        if let Ok(mut log) = OpenOptions::new().append(true).open(&log_abs) {
-                            let _ = write!(
-                                log,
-                                "\n[killed after {timeout_s}s timeout]"
-                            );
-                        }
+                        append_log_marker(
+                            &log_abs,
+                            &format!("[killed after {timeout_s}s timeout]"),
+                        );
                     }
                     if stopped_by_us {
                         abi::TaskState::Cancelled
@@ -826,6 +824,31 @@ fn kind_from_str(text: &str) -> abi::TaskKind {
         abi::TaskKind::Agent
     } else {
         abi::TaskKind::Shell
+    }
+}
+
+/// Append a factual marker to a task's log without doubling a trailing newline (and without
+/// a leading newline when the log is empty). Best effort like the rest of the task log: a
+/// marker that cannot be written must not turn a finished task into a failed one.
+fn append_log_marker(path: &Path, marker: &str) {
+    let needs_newline = match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > 0 => {
+            let mut file = match std::fs::File::open(path) {
+                Ok(file) => file,
+                Err(_) => return,
+            };
+            let mut last = [0u8; 1];
+            file.seek(SeekFrom::End(-1)).is_ok()
+                && file.read_exact(&mut last).is_ok()
+                && last[0] != b'\n'
+        }
+        _ => false,
+    };
+    if let Ok(mut log) = OpenOptions::new().append(true).open(path) {
+        if needs_newline {
+            let _ = write!(log, "\n");
+        }
+        let _ = write!(log, "{marker}");
     }
 }
 

@@ -39,7 +39,7 @@ pub fn system_prompt(
   s = s +
     "A single exec with \"background\":true is shorthand for a shell task; stop_on, hang_s and stream apply only to a single foreground exec (batch/task/background carrying them is rejected).\n"
   s = s +
-    "A command's output goes to a log file (you get its path; in local sessions it is under $LIMES_SESSION_DIR, e.g. $LIMES_SESSION_DIR/log/tasks/1.out, readable with a normal command; a remote provider's path may be a URL). A local a shell task's \"workdir\" must stay inside the task working directory (relative or absolute within it; created if missing; '..' and symlinks refused); a remote shell task takes an absolute sandbox path. A local shell task timing out ends cancelled like a cancel; its log ends with [killed after Ns timeout].\n"
+    "A command's output goes to a log file (you get its path; in local sessions it is under $LIMES_SESSION_DIR, e.g. $LIMES_SESSION_DIR/log/tasks/1.out, readable with a normal command; a remote provider's path may be a URL). A local shell task's \"workdir\" must stay inside the task working directory (relative or absolute within it; created if missing; '..' and symlinks refused); a remote shell task takes an absolute sandbox path. A local shell task timing out ends cancelled like a cancel; its log ends with [killed after Ns timeout].\n"
   if subagents && harnesses.length() > 0 {
     s = s +
       "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\",\"harness\":\"<one of the loops below>\",\"spec\":\"<what it should do>\"}    (another copy of you: its own context, its own session)\n"
@@ -68,11 +68,11 @@ pub fn system_prompt(
   s = s +
     "{\"action\":\"done\",\"summary\":\"<what was produced and where>\"}\n\n"
   s = s +
-    "The command runs as bash -lc in the task working directory ($PWD, and $LIMES_WORKDIR on the local runtime) and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call: set timeout_s to the time it deserves rather than polling it.\n\n"
+    "The command runs as bash -lc in the task working directory ($PWD, and $LIMES_WORKDIR on the local runtime) and returns combined stdout/stderr with the exit code. A command may run for many minutes in a single call; timeout_s sets its deadline.\n\n"
   s = s +
-    "Each exec is a fresh shell: cd and environment exports do not persist to the next command, so combine them in one line or use a task's workdir. exec and batch take no workdir/env (sending either is rejected); use cd or inline env. stdin is closed (/dev/null), so a command waiting for input hangs until its timeout; pass input as arguments, files or a heredoc. timeout_s defaults to 120 if omitted; output is capped at 1 MiB by default (a [output truncated at N bytes] marker says so) and ends with [exit N].\n\n"
+    "Each exec is a fresh shell in the task workdir: cd and environment exports do not persist to the next command. exec and batch take no workdir/env field (sending either is rejected); a command changes directory or environment with cd or inline assignments. stdin is closed (/dev/null), so a command waiting for input hangs until its timeout; pass input as arguments, files or a heredoc. timeout_s defaults to 120 if omitted; output is capped at 1 MiB by default (a [output truncated at N bytes] marker says so) and ends with [exit N].\n\n"
   s = s +
-    "When the host allows it, each command runs in its own process namespace: ps shows only that command, and you cannot signal the runtime or anything outside it. Use the task action for work that must outlive a turn.\n\n"
+    "When the host allows it, each command runs in its own process namespace: ps shows only that command, and you cannot signal the runtime or anything outside it. A foreground command belongs to the turn; a task outlives it.\n\n"
   s = s + "Every observation ends with one status line, for example:\n"
   s = s +
     "[turn 4 | 9 msgs | ctx 18.4k/128.0k | 22.1k in / 640 out | $0.0031 | 4m12s]\n"

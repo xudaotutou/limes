@@ -1267,34 +1267,38 @@ async fn watch_spawned_command(
         WatchEnd::Completed => outcome.code = code,
         WatchEnd::Timeout(seconds) => {
             outcome.code = 124;
-            outcome
-                .output
-                .push_str(&format!("\n[killed after {seconds}s timeout]"));
+            append_marker(
+                &mut outcome.output,
+                &format!("[killed after {seconds}s timeout]"),
+            );
         }
         WatchEnd::Hang(seconds) => {
             outcome.code = 124;
-            outcome
-                .output
-                .push_str(&format!("\n[stopped early: no output for {seconds}s]"));
+            append_marker(
+                &mut outcome.output,
+                &format!("[stopped early: no output for {seconds}s]"),
+            );
             outcome.stopped_early = true;
         }
         WatchEnd::Pattern(pattern) => {
             outcome.code = 124;
-            outcome
-                .output
-                .push_str(&format!("\n[stopped early: output matched {pattern:?}]"));
+            append_marker(
+                &mut outcome.output,
+                &format!("[stopped early: output matched {pattern:?}]"),
+            );
             outcome.stopped_early = true;
         }
         WatchEnd::Human => {
             outcome.code = 130;
-            outcome.output.push_str("\n[stopped by the human]");
+            append_marker(&mut outcome.output, "[stopped by the human]");
             outcome.stopped_early = true;
         }
         WatchEnd::ReaderDropped => {
             outcome.code = 124;
-            outcome
-                .output
-                .push_str("\n[stopped early: the reader stopped reading]");
+            append_marker(
+                &mut outcome.output,
+                "[stopped early: the reader stopped reading]",
+            );
             outcome.stopped_early = true;
         }
     }
@@ -1468,7 +1472,7 @@ fn apply_human_stop(
             result.output.truncate(index);
         }
     }
-    result.output.push_str("\n[stopped by the human]");
+    append_marker(&mut result.output, "[stopped by the human]");
     result.exit_code = 130;
     result.stopped_early = true;
     result
@@ -1600,6 +1604,17 @@ async fn drain<T: Default>(mut task: tokio::task::JoinHandle<T>) -> T {
 /// says what the command was doing. Everything in between is dropped, so a command printing a
 /// gigabyte cannot grow the host's memory (and then the transcript) without bound. Returns the
 /// bytes and whether anything was dropped.
+/// Append a factual marker to command output without adding a blank line when the command
+/// already ended with one (or when it printed nothing): `before` becomes
+/// `before\n[marker]`, `before\n` also becomes `before\n[marker]`, and empty output becomes
+/// `[marker]`. The marker is the host's fact, never a prefix the command can forge.
+fn append_marker(text: &mut String, marker: &str) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(marker);
+}
+
 #[cfg(test)]
 async fn read_pipe_capped(
     reader: impl tokio::io::AsyncRead + Unpin,
@@ -1904,7 +1919,7 @@ async fn run_shell(
         .unwrap_or(false);
     if human_stopped {
         let (mut text, truncated) = cap_pipe_output(text, cap, pipe_capped);
-        text.push_str("\n[stopped by the human]");
+        append_marker(&mut text, "[stopped by the human]");
         if let Some(task) = stop_task.take() {
             task.abort();
         }
@@ -1933,7 +1948,10 @@ async fn run_shell(
             // the model's evidence (a failing build's first error), so keep it and append the
             // same marker `execute-until` and the OpenSandbox backend use.
             let (mut text, truncated) = cap_pipe_output(text, cap, pipe_capped);
-            text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
+            append_marker(
+                &mut text,
+                &format!("[killed after {timeout_s}s timeout]"),
+            );
             Ok(ShellOutcome {
                 code: 124,
                 output: text,
@@ -5695,8 +5713,8 @@ mod tests {
         assert_eq!(relabelled.exit_code, 130);
         assert!(relabelled.stopped_early);
         assert_eq!(
-            relabelled.output, "partial\n\n[stopped by the human]",
-            "the deadline marker must not survive a person's stop"
+            relabelled.output, "partial\n[stopped by the human]",
+            "the deadline marker must not survive a person's stop, and the host adds no blank line"
         );
 
         // A stop that arrives after a normal command finished does not rewrite its answer.
@@ -5857,16 +5875,9 @@ mod tests {
             "the model's own deadline is not an early stop: {outcome:?}"
         );
         assert_eq!(outcome.code, 124);
-        assert!(
-            outcome.output.contains("before"),
-            "partial output must survive the deadline: {:?}",
-            outcome.output
-        );
-        assert!(
-            outcome.output.contains("[killed after 1s timeout]"),
-            "the deadline marker is the existing one: {:?}",
-            outcome.output
-        );
+        // Output then marker, no blank line between them, one marker only: the command's
+        // trailing newline is not doubled by the host.
+        assert_eq!(outcome.output, "before\n[killed after 1s timeout]");
         let _ = fs::remove_dir_all(dir);
     }
 
