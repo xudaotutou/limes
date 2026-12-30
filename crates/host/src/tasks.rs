@@ -89,6 +89,10 @@ struct Entry {
     /// Set when a cancel asked for this to stop, so a runner that notices can report
     /// `cancelled` rather than `done`.
     killed: Arc<AtomicBool>,
+    /// Set by a shell runner whose own deadline fired. The task state stays `Cancelled`
+    /// (the WIT lifecycle has no timeout variant); the log marker, task ledger and journal
+    /// carry the distinction so a timeout is a fact, not a guess from a shared state.
+    timed_out: Arc<AtomicBool>,
     /// This task's own process groups (plus the tree's, for stray detection).
     inflight: Inflight,
     #[allow(dead_code)] // kept for the ledger/replay view; not read on the hot path
@@ -176,6 +180,7 @@ impl Tasks {
                             session: None,
                             handle: None,
                             killed: Arc::new(AtomicBool::new(true)),
+                            timed_out: Arc::new(AtomicBool::new(false)),
                             inflight: self.parts.inflight.child_of(),
                             depth: 0,
                             harness: value["harness"].as_str().unwrap_or("").to_string(),
@@ -184,8 +189,12 @@ impl Tasks {
                 }
                 Some("end") => {
                     let state = state_from_json(&value);
+                    let timed_out = value["timed_out"].as_bool().unwrap_or(false);
                     match entries.get_mut(&id) {
-                        Some(entry) => entry.state = state,
+                        Some(entry) => {
+                            entry.state = state;
+                            entry.timed_out.store(timed_out, Ordering::Relaxed);
+                        }
                         None => {
                             entries.insert(
                                 id,
@@ -196,6 +205,7 @@ impl Tasks {
                                     session: None,
                                     handle: None,
                                     killed: Arc::new(AtomicBool::new(true)),
+                                    timed_out: Arc::new(AtomicBool::new(timed_out)),
                                     inflight: self.parts.inflight.child_of(),
                                     depth: 0,
                                     harness: value["harness"].as_str().unwrap_or("").to_string(),
@@ -277,7 +287,14 @@ impl Tasks {
         self.record(value);
     }
 
-    fn record_end(&self, id: u32, kind: &abi::TaskKind, at: &str, state: &abi::TaskState) {
+    fn record_end(
+        &self,
+        id: u32,
+        kind: &abi::TaskKind,
+        at: &str,
+        state: &abi::TaskState,
+        timed_out: bool,
+    ) {
         let mut value = serde_json::json!({
             "id": id,
             "event": "end",
@@ -288,6 +305,9 @@ impl Tasks {
             for (k, v) in fields {
                 value[k] = v;
             }
+        }
+        if timed_out {
+            value["timed_out"] = serde_json::json!(true);
         }
         self.record(value);
     }
@@ -370,11 +390,13 @@ impl Tasks {
         let log_abs = log_dir.join(format!("{id}.out"));
         let at = format!("log/tasks/{id}.out");
         let killed = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
 
         let tasks = self.clone();
         let inflight = self.parts.inflight.child_of();
         let inflight_for_run = inflight.clone();
         let killed_for_run = killed.clone();
+        let timed_out_for_run = timed_out.clone();
         let shell_for_run = shell.clone();
         let at_for_run = at.clone();
 
@@ -396,6 +418,7 @@ impl Tasks {
                 session: None,
                 handle: None,
                 killed: killed.clone(),
+                timed_out: timed_out.clone(),
                 inflight,
                 depth: 0,
                 harness: String::new(),
@@ -420,7 +443,9 @@ impl Tasks {
                 Ok((code, stopped_by_us, timed_out)) => {
                     if timed_out {
                         // The deadline is distinct from a cancel in the log, where the model
-                        // reads the output; the state stays Cancelled (pinned lifecycle).
+                        // reads the output; the state stays Cancelled (pinned lifecycle), and
+                        // the flag reaches the ledger/journal as a durable fact.
+                        timed_out_for_run.store(true, Ordering::Relaxed);
                         append_log_marker(
                             &log_abs,
                             &format!("[killed after {timeout_s}s timeout]"),
@@ -524,6 +549,7 @@ impl Tasks {
                 session: Some(dir),
                 handle: None,
                 killed: Arc::new(AtomicBool::new(false)),
+                timed_out: Arc::new(AtomicBool::new(false)),
                 inflight: inflight.clone(),
                 depth,
                 harness: harness.clone(),
@@ -660,17 +686,21 @@ impl Tasks {
             match guard.get_mut(&id) {
                 Some(entry) if !is_terminal(&entry.state) => {
                     entry.state = state.clone();
-                    Some((entry.kind.clone(), entry.at.clone()))
+                    Some((
+                        entry.kind.clone(),
+                        entry.at.clone(),
+                        entry.timed_out.load(Ordering::Relaxed),
+                    ))
                 }
                 // Already terminal: the first record wins. Cancelling something that finished
                 // a moment ago must not rewrite what it actually did.
                 _ => None,
             }
         };
-        let Some((kind, at)) = recorded else {
+        let Some((kind, at, timed_out)) = recorded else {
             return false;
         };
-        self.record_end(id, &kind, &at, &state);
+        self.record_end(id, &kind, &at, &state, timed_out);
         self.notify.notify_waiters();
         self.trim();
         true
@@ -692,6 +722,15 @@ impl Tasks {
             return Err(unknown(id));
         };
         Ok(entry.state.clone())
+    }
+
+    /// Whether this task's own deadline (not a cancel or the person's stop) ended it.
+    /// Remote tasks are provider-side and report false here.
+    pub fn timed_out(&self, id: u32) -> bool {
+        self.lock()
+            .get(&id)
+            .map(|entry| entry.timed_out.load(Ordering::Relaxed))
+            .unwrap_or(false)
     }
 
     /// Wait until the task stops or the timeout expires; a timeout leaves it running.

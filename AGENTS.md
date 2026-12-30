@@ -39,10 +39,13 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   `background` and non-string `workdir`; watch fields on batch/task/background/done are
   refused by presence (including `null`/`false`/empty), while `background:null` and
   `workdir:null` still count as absent. A **local** shell task that hits its `timeout_s`
-  still ends `Cancelled` (lifecycle unchanged), but its log ends with
-  `[killed after Ns timeout]`, distinguishing a timeout from an explicit cancel/person stop;
+  still ends `Cancelled` (lifecycle unchanged; WIT has no timeout state), but the timeout is
+  a durable host fact: its log ends with `[killed after Ns timeout]`, its task ledger
+  (`log/tasks/index.jsonl`) end event and the session journal `task.finished` carry
+  `"timed_out": true` (absent for an explicit cancel/person stop; replayed from the ledger);
   a remote provider's timeout state/log URL is provider-side (OpenSandbox maps exit 124 to
-  Done, no host marker). `task all` prints a finished shell task's log path once, and
+  Done, no host marker or `timed_out`). `task all` prints a finished shell task's log path
+  once, and
   `journal` `task.requested` carries the requested `workdir` (null or string); the resolved
   directory is recorded in a local shell task's `exec_log` and in an agent task's child
   command facts when it runs commands, while a remote shell task's provider `cwd` is not
@@ -66,9 +69,10 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   workdirs rejected for shell and agent tasks, unsupported fields (including mixed batches and
   non-spawn workdir) rejected with no command run and rejected workdirs start no task/agent
   session, batch stdin EOF + timeout partial output/marker, timed-out task log marker without
-  a blank line, cancel log no marker, `journal` requested `workdir`, readable log path,
-  `task all` paths for finished shell/running/cancelled/agent tasks, all-background batch
-  handles+logs, background+stop rejection), `local_sandbox_tests.sh` (bwrap task
+  a blank line, timeout `timed_out: true` in journal and task ledger, cancel log no marker and
+  no `timed_out`, `journal` requested `workdir`, readable log path, `task all` paths for
+  finished shell/running/cancelled/agent tasks, all-background batch handles+logs,
+  background+stop rejection), `local_sandbox_tests.sh` (bwrap task
   workdir/session-root/escape
   plus nested `LIMES_HOME` hidden/home-state/tmpfs-session), a Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and
@@ -802,13 +806,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1969`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1971`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1969** shell checks, **266** Rust tests,
+  and component version lines. Current v0.21.2: **1971** shell checks, **266** Rust tests,
   **850** MoonBit tests (wasm **117** / js **111** / native **622**; console **560** = src 98,
   server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**

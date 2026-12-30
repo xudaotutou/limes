@@ -972,6 +972,7 @@ fn journal_task_terminal(
     seen: &std::sync::Mutex<BTreeSet<u32>>,
     id: u32,
     state: &abi::TaskState,
+    timed_out: bool,
 ) {
     let Some((status, detail)) = task_status(state) else {
         return;
@@ -983,14 +984,17 @@ fn journal_task_terminal(
     if already {
         return;
     }
-    journal.append(
-        "task.finished",
-        serde_json::json!({
-            "task_id": id,
-            "status": status,
-            "detail": detail.chars().take(2048).collect::<String>(),
-        }),
-    );
+    let mut event = serde_json::json!({
+        "task_id": id,
+        "status": status,
+        "detail": detail.chars().take(2048).collect::<String>(),
+    });
+    if timed_out {
+        // A task's own deadline stays `Cancelled` on the wire (WIT has no timeout state);
+        // this host fact distinguishes it from a cancel/person stop.
+        event["timed_out"] = serde_json::json!(true);
+    }
+    journal.append("task.finished", event);
 }
 
 fn shell_denied() -> anyhow::Error {
@@ -3226,6 +3230,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         });
         let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
         let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
+        let task_table = accessor.with(|mut access| access.data_mut().tasks.clone());
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
             Plan::Local(outcome) => Box::pin(async move { outcome }),
             Plan::Remote(sandbox, remote_tasks, id) => {
@@ -3234,8 +3239,12 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         };
         Box::pin(async move {
             let result = future.await;
+            let timed_out = task_table
+                .as_ref()
+                .map(|tasks| tasks.timed_out(id))
+                .unwrap_or(false);
             if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
-                journal_task_terminal(journal, &terminal_seen, id, state);
+                journal_task_terminal(journal, &terminal_seen, id, state, timed_out);
             }
             result
         })
@@ -3264,6 +3273,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         });
         let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
         let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
+        let task_table = accessor.with(|mut access| access.data_mut().tasks.clone());
         let call_id = crate::journal::new_call_id("wait");
         let started = Instant::now();
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
@@ -3313,8 +3323,12 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 }
                 journal.append("task.wait", event);
             }
+            let timed_out = task_table
+                .as_ref()
+                .map(|tasks| tasks.timed_out(id))
+                .unwrap_or(false);
             if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
-                journal_task_terminal(journal, &terminal_seen, id, state);
+                journal_task_terminal(journal, &terminal_seen, id, state, timed_out);
             }
             result
         })
@@ -3345,6 +3359,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         });
         let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
         let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
+        let task_table = accessor.with(|mut access| access.data_mut().tasks.clone());
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
             Plan::Local(outcome) => Box::pin(async move { outcome }),
             Plan::Remote(sandbox, remote_tasks, id) => {
@@ -3353,8 +3368,12 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         };
         Box::pin(async move {
             let result = future.await;
+            let timed_out = task_table
+                .as_ref()
+                .map(|tasks| tasks.timed_out(id))
+                .unwrap_or(false);
             if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
-                journal_task_terminal(journal, &terminal_seen, id, state);
+                journal_task_terminal(journal, &terminal_seen, id, state, timed_out);
             }
             result
         })

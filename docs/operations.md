@@ -966,7 +966,9 @@ once; the requested `workdir` in the journal and the qualified resolved-director
 all-or-nothing background rule), the **nested-bwrap follow-up** (a nested `LIMES_HOME` hidden with a fresh
 tmpfs — whole home when strictly inside the workdir, only `sessions/` when `LIMES_HOME == workdir`) and the
 **Freehand-alignment follow-up** (factual prompt and wire wording, markers appended without blank lines, `task
-all` paths for agent/running/cancelled/all-background-batch tasks) are included below; the Freehand boundary is
+all` paths for agent/running/cancelled/all-background-batch tasks) and the **timeout-fact follow-up** (a local
+task timeout recorded as `"timed_out": true` in the task ledger and journal `task.finished`, absent on cancel/person
+stop, while the wire state stays `Cancelled`) are included below; the Freehand boundary is
 [architecture — Agent shell contract](architecture.md#agent-shell-contract): the prompt states capabilities,
 defaults, bounds and facts, never workflow advice, and nothing auto-retries, approves, compacts or auto-captures.
 
@@ -998,11 +1000,18 @@ defaults, bounds and facts, never workflow advice, and nothing auto-retries, app
   an absolute path in the sandbox`); there is no local containment or creation check, and the absolute path is passed to the provider as
   `cwd` (OpenSandbox; provider-defined, a provider that ignores `cwd` keeps its session workdir).
 - **Background task timeout (local runtime).** A **local** background shell task that reaches its own `timeout_s` still ends `Cancelled`
-  (the lifecycle is unchanged), but its log keeps the partial output and ends with `[killed after Ns timeout]` on the next line with no
-  blank line, so a timeout is distinguishable from an explicit cancel or a person stop; an explicit cancel leaves **no** timeout marker
-  (pinned by a host test), and the prompt states "A local shell task timing out ends cancelled like a cancel; its log ends with
-  `[killed after Ns timeout]`". A remote provider's timeout state/log is provider-side: OpenSandbox maps exit 124 to `Done` and the host
-  appends no marker or URL log.
+  on the WIT wire (the lifecycle is unchanged; WIT has no timeout state), but the timeout is a durable host fact in three layers:
+  (1) its log keeps the partial output and ends with `[killed after Ns timeout]` on the next line with no
+  blank line; (2) the **task ledger** `log/tasks/index.jsonl` end event gets `"timed_out": true` when the task's own deadline fired
+  (absent for an explicit cancel or person stop; replayed from the ledger on resume); (3) the **session journal** `task.finished` gets
+  `"timed_out": true` when the terminal is observed (poll/wait/cancel), with `status` remaining `cancelled` and detail empty (absent
+  otherwise); `Tasks::timed_out(id)` feeds it. An explicit cancel leaves **no** timeout marker (pinned by a host test) and no `timed_out`
+  in the journal or task ledger (pinned by a host test), and the prompt states "A local shell task timing out ends cancelled like a
+  cancel; its log ends with `[killed after Ns timeout]`". The model still sees only its log marker and `Cancelled` state; the
+  ledger/journal `timed_out` facts are host/person facts — the model acts on the marker/state, the host records the fact and makes no
+  auto-retry, auto-cancel or stop decision (Freehand: [architecture — Agent shell contract](architecture.md#agent-shell-contract)). A
+  remote provider's timeout state/log is provider-side: OpenSandbox maps exit 124 to `Done` and the host appends no marker, `timed_out`
+  or URL log.
 - **Strict fields: nothing silently dropped.** Unsupported or inapplicable fields are refused with typed reasons instead of being ignored:
   exec/batch `workdir`/`env` → `bad-workdir`/`bad-env` (per-command batch reasons name the command); batch top-level or per-command
   `stop_on`/`hang_s`/`stream` → `bad-batch-watch`; batch top-level `background` → `bad-batch-background: a batch has no top-level
@@ -1030,7 +1039,9 @@ defaults, bounds and facts, never workflow advice, and nothing auto-retries, app
   $LIMES_SESSION_DIR/log/tasks/1.out`); an all-background batch lists both tasks with their log paths, and its start lines show
   `[task N] at $LIMES_SESSION_DIR/...`. `spawn`/`wait`/`all` render a local task's `at`/log path as
   `$LIMES_SESSION_DIR/log/tasks/<id>.out` so the model's shell can read it with a normal command
-  (absolute paths/URLs stay as given; the prompt says a remote provider's path may be a URL). Journal `task.requested` carries the
+  (absolute paths/URLs stay as given; the prompt says a remote provider's path may be a URL). Journal `task.finished` carries
+  `"timed_out": true` when a local task's own deadline ended it (absent for a cancel/person stop; `status` stays `cancelled`, detail
+  empty); `task.requested` carries the
   requested `workdir` as null or a string (the `jq` path is `.data.workdir`); the resolved actual directory is recorded in a local shell
   task's `exec_log` and in an agent task's child command facts only when the child runs commands; `task.started` has no `workdir`, and a
   remote shell task's provider `cwd` is not recorded. `BwrapPlan::build` also refuses a workdir equal to/inside the session directory or a
@@ -1046,15 +1057,18 @@ defaults, bounds and facts, never workflow advice, and nothing auto-retries, app
 Remaining edges: exec/batch still take no per-command `workdir`/`env` (sending either is rejected), and batch/task stop fields are not
 supported (rejected); remote shell `workdir` is provider-defined and POSIX absolute-only, with no local containment/creation, and the
 local containment check does not apply to the provider's sandbox path; remote `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ from the
-host's values; a local background shell task that reaches its own `timeout_s` stays `Cancelled` (only its log marker differs), while a
-remote provider's timeout state/log is provider-side (OpenSandbox maps exit 124 to `Done` and no host marker is appended); a nested
+host's values; a local background shell task that reaches its own `timeout_s` stays `Cancelled` on the wire while its log marker,
+task-ledger end event and journal `task.finished` record the timeout (`timed_out: true`; absent for a cancel/person stop), while a
+remote provider's timeout state/log is provider-side (OpenSandbox maps exit 124 to `Done`; no host marker or `timed_out` is appended); a nested
 `LIMES_HOME` is hidden with a fresh tmpfs (whole home when strictly inside the workdir; only `sessions/` when `LIMES_HOME == workdir`,
 other home content staying visible); a remote `Task.at` is the provider's URL, not a local path; output truncation keeps head and tail for
 plain/batch commands and only the tail for streaming ones; no PTY or interactive stdin; `&` backgrounding is still not a lifecycle.
-Tests: `tests/host_tests.sh` +29 host-test assertions (232 `ok` lines: the earlier stdin/timeout/workdir/`$LIMES_WORKDIR`/escape/log/
+Tests: `tests/host_tests.sh` +31 host-test assertions (234 `ok` lines: the earlier stdin/timeout/workdir/`$LIMES_WORKDIR`/escape/log/
 background checks, a rejected workdir starting no task and creating no agent session, unsupported fields including a mixed batch and a
 non-spawn task `workdir` rejected with no command run, batch stdin EOF + timeout partial output/marker, timed-out task log partial output
-+ deadline marker with no blank line (`wc -l` = 1), an explicit cancel leaving no timeout marker, journal `task.requested` carrying the
++ deadline marker with no blank line (`wc -l` = 1), an explicit cancel leaving no timeout marker, a timed-out task recording
+`timed_out: true` in journal and task ledger (`true|true`), an explicit cancel recording no `timed_out` in journal or task ledger
+(`absent|absent`), journal `task.requested` carrying the
 requested `workdir`, `task all` paths for a finished shell task plus a finished agent task (`$LIMES_SESSION_DIR/agents/agent-1`), a
 running task and a cancelled task, an all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both logs
 and both `task all` entries), `tests/local_sandbox_tests.sh` +9 bwrap assertions (57 `ok` lines with bwrap: task workdir runs in its
@@ -1064,8 +1078,9 @@ writable workdir), the host stop test waiting for `host.pid` before `limes stop`
 `plain_exec_deadline_timeout_keeps_partial_output` (asserting the exact `before\n[killed after 1s timeout]` output), bwrap unit tests
 (including the extended `a_session_inside_the_workdir_is_bound_after_the_workdir`), the kernel prompt test
 (`prompt: bash basics are stated honestly`, assertions extended with the factual wording and no-workflow-advice checks) and the replaced
-protocol rejection/acceptance test (with the factual `bad-batch-mix`/`bad-background`/`bad-batch-background` strings); current suite
-totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1969** shell checks.
+protocol rejection/acceptance test (with the factual `bad-batch-mix`/`bad-background`/`bad-batch-background` strings); the
+timeout-fact assertions extend the existing host tests (no new Rust test function, so Rust stays 266); current suite
+totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1971** shell checks.
 
 ### A workspace the session may destroy
 

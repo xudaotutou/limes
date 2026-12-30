@@ -877,6 +877,12 @@ case $cancel_notes in
   *'#1 cancelled at $LIMES_SESSION_DIR/log/tasks/1.out'*) ok "task all shows a cancelled task with its log path" ;;
   *) bad "task all did not show the cancelled task's path: $cancel_notes" ;;
 esac
+cancel_timed_out=$(jq -r 'select(.kind == "task.finished") | .data.timed_out // "absent"' \
+  "$workcancel/.limes/sessions/cancel/journal.jsonl" 2>/dev/null | head -n 1)
+cancel_ledger_timed_out=$(jq -r 'select(.event == "end" and .id == 1) | .timed_out // "absent"' \
+  "$workcancel/.limes/sessions/cancel/log/tasks/index.jsonl" 2>/dev/null | tail -n 1)
+check "an explicit cancel records no timed_out in journal or task ledger" "absent|absent" \
+  "$cancel_timed_out|$cancel_ledger_timed_out"
 cancel_log="$workcancel/.limes/sessions/cancel/log/tasks/1.out"
 check "an explicit cancel leaves no timeout marker in the task log" "no" \
   "$(grep -q '\[killed after ' "$cancel_log" 2>/dev/null && echo yes || echo no)"
@@ -899,6 +905,12 @@ check "a timed-out task log keeps its partial output" "yes" \
   "$(grep -q 'before-task-timeout' "$dead_log" 2>/dev/null && echo yes || echo no)"
 check "a timed-out task log has output then marker, without a blank line" "1|[killed after 1s timeout]" \
   "$(wc -l < "$dead_log" 2>/dev/null | tr -d ' ')|$(tail -n 1 "$dead_log" 2>/dev/null || true)"
+dead_timed_out=$(jq -r 'select(.kind == "task.finished") | .data.timed_out // false' \
+  "$workdead/.limes/sessions/dead/journal.jsonl" 2>/dev/null | head -n 1)
+dead_ledger_timed_out=$(jq -r 'select(.event == "end" and .id == 1) | .timed_out // false' \
+  "$workdead/.limes/sessions/dead/log/tasks/index.jsonl" 2>/dev/null | tail -n 1)
+check "a timed-out task records timed_out in journal and task ledger" "true|true" \
+  "$dead_timed_out|$dead_ledger_timed_out"
 
 # a session never leaves a live job behind
 workleak=$TMP/workleak && mkdir -p "$workleak"

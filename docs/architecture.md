@@ -754,9 +754,13 @@ refuses a workdir equal to/inside the session directory or a symlinked workdir. 
 workdir only the `sessions/` root can be hidden (the workdir itself cannot be); a home outside
 the workdir or a workdir inside the home needs no hiding. `task all` names a finished shell
 task's log path once; a **local** background shell task that hits its own `timeout_s` still
-ends `Cancelled` (the lifecycle is pinned), but its log now ends with
-`[killed after Ns timeout]`; a remote provider's timeout state/log URL is provider-side
-(OpenSandbox maps exit 124 to Done and no host marker is appended). `journal` `task.requested`
+ends `Cancelled` (the lifecycle is pinned; WIT has no timeout state), but the timeout is a
+durable host fact: the log ends with `[killed after Ns timeout]`, the task ledger
+(`log/tasks/index.jsonl`) end event and session journal `task.finished` carry
+`"timed_out": true` when the task's own deadline fired (absent for an explicit cancel/person
+stop; replayed from the ledger on resume), and `Tasks::timed_out(id)` exposes it. A remote
+provider's timeout state/log URL is provider-side (OpenSandbox maps exit 124 to Done and no
+host marker or `timed_out` is recorded). `journal` `task.requested`
 carries the requested `workdir` (null or string); the resolved directory is recorded in a local
 shell task's `exec_log` and in an agent task's child command facts when it runs commands, while
 a remote shell task's provider `cwd` is not recorded and `task.started` has no workdir.
@@ -783,11 +787,15 @@ a remote shell task's provider `cwd` is not recorded and `task.started` has no w
   `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR`/`$LIMES_TRANSCRIPT`, and typed `bad-*` reasons are facts
   the model can act on. `timeout_s` 120 is a default when the model did not choose, not a fixed
   cutoff; 1 MiB and 1–86400 are bounds with visible markers; rejecting unsupported fields is
-  validation, not a hidden plan or a retry decision. Nothing auto-retries, auto-resumes,
-  compacts, approves a command, or captures a successful command as a tool.
+  validation, not a hidden plan or a retry decision. A task timeout is recorded as a host fact
+  in the ledger/journal (`timed_out: true`) while its wire state stays `Cancelled`, and the
+  model still sees its log marker; the host records the fact and makes no retry/cancel/stop
+  decision. Nothing auto-retries, auto-resumes, compacts, approves a command, or captures a
+  successful command as a tool.
 - **What the model can see:** the command's combined output with exit/status markers; task
   handles, poll/wait/all lines and the log path its own shell can read; its environment
-  variables; typed rejection reasons. It does not see host `exec.jsonl`, the journal, bwrap
+  variables; typed rejection reasons. It does not see host `exec.jsonl`, the journal/ledger
+  (`timed_out` is a host/person fact), bwrap
   mount details, audit rows or another principal's state; a remote provider's log URL, env,
   timeout state and cwd are provider-side and documented as not host facts.
 - **Deliberately not added:** per-command `workdir`/`env` on `work.execute`/batch (the WIT
@@ -796,18 +804,19 @@ a remote shell task's provider `cwd` is not recorded and `task.started` has no w
   interactive stdin/PTY; remote workdir creation; automatic retries, fixed command policy,
   hidden prompt strategy, or auto-capture of successful commands.
 
-**Tests.** `host_tests.sh` +29 host-test assertions (stdin EOF on plain/batch, timeout partial
+**Tests.** `host_tests.sh` +31 host-test assertions (stdin EOF on plain/batch, timeout partial
 output + marker on plain/batch without a blank line, shell-task workdir + `$LIMES_WORKDIR`
 parity, escaping workdirs rejected for shell and agent tasks with no side effects, unsupported
 exec/batch/task fields including mixed batches and non-spawn workdir rejected with no command
 run and no task/agent session started, timed-out task log partial output + marker without a
-blank line, cancel log no marker, `journal` requested workdir, `task all` paths for finished
+blank line, timeout `timed_out: true` in journal and task ledger, cancel log no marker and no
+`timed_out`, `journal` requested workdir, `task all` paths for finished
 shell/running/cancelled/agent tasks, readable log path, all-background batch tasks, background
 +stop rejection), `local_sandbox_tests.sh` +9 bwrap assertions (task workdir/session-root/escape
 plus nested `LIMES_HOME` hidden/home-state/transcript/workdir), one Rust unit test
 (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, one kernel prompt test
 (including no workflow-advice checks), and protocol test updates; MoonBit total **850** (wasm
-**117**, js **111**, native **622**), Rust **266**, shell **1969**; production files 94,
+**117**, js **111**, native **622**), Rust **266**, shell **1971**; production files 94,
 layer/security gates unchanged; no new route/API/WIT/package/schema. The agent-loop closure
 history is in [development](development.md) and [roadmap](roadmap.md); the shell contract's
 Freehand boundaries are the block above.

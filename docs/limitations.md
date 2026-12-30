@@ -125,10 +125,13 @@ mock-tested client are not a property.
   `workdir` is contained inside the session workdir and is not forwarded as provider `cwd`, so under
   a remote provider their child commands use the provider's session cwd); `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` are set by the
   host only for local commands (a remote image may differ; only `$LIMES_TRANSCRIPT` is injected); a
-  **local** background shell task that reaches its own `timeout_s` still ends as `Cancelled` (same
-  state as an explicit cancel), but its log ends with `[killed after Ns timeout]`; a remote provider
-  reports its own timeout state/URL (OpenSandbox maps exit 124 to Done and no host marker is
-  appended); a remote `Task.at` is the provider's URL, not a readable path (local `at` is
+  **local** background shell task that reaches its own `timeout_s` still ends as `Cancelled` on the
+  wire (same state as an explicit cancel; WIT has no timeout state), but the timeout is now a
+  durable host fact: its log ends with `[killed after Ns timeout]`, the task ledger end event and
+  session journal `task.finished` carry `"timed_out": true` (absent for an explicit cancel/person
+  stop; replayed from the ledger), and the model still only sees the log marker + `Cancelled`
+  state (journal/ledger are host/person facts); a remote provider reports its own timeout
+  state/URL (OpenSandbox maps exit 124 to Done and no host marker/`timed_out` is appended); a remote `Task.at` is the provider's URL, not a readable path (local `at` is
   session-relative and displayed with `$LIMES_SESSION_DIR/`); output truncation keeps head and tail
   for plain/batch commands and only the tail for streaming ones; there is no PTY or interactive
   stdin, and `&` jobs are still not a lifecycle. The journal `task.requested` carries the requested
@@ -137,18 +140,19 @@ mock-tested client are not a property.
   provider `cwd` is not recorded. The prompt and wire errors state capabilities, defaults, bounds
   and facts, not workflow advice; the model/environment/fact split is the
   [Freehand check for the agent shell contract](architecture.md#agent-shell-contract). Tests:
-  `tests/host_tests.sh` +29 assertions (stdin EOF on plain/batch, timeout partial output + marker
+  `tests/host_tests.sh` +31 assertions (stdin EOF on plain/batch, timeout partial output + marker
   on plain/batch without a blank line, shell-task workdir + `$LIMES_WORKDIR` parity, escaping
   workdirs rejected for shell and agent tasks, unsupported exec/batch/task fields including mixed
   batches and non-spawn workdir rejected with no command run and no task/agent session started,
-  timed-out task log partial output + marker without a blank line, cancel log no marker, `journal`
-  requested workdir, `task all` paths for finished shell/running/cancelled/agent tasks,
-  all-background batch handles+logs, readable log path, background+stop rejection),
+  timed-out task log partial output + marker without a blank line, timeout `timed_out: true` in
+  journal and task ledger, cancel log no marker and no `timed_out`, `journal` requested workdir,
+  `task all` paths for finished shell/running/cancelled/agent tasks, all-background batch
+  handles+logs, readable log path, background+stop rejection),
   `tests/local_sandbox_tests.sh` +9 bwrap assertions (task workdir/session-root/escape plus nested
   `LIMES_HOME` hidden/home-state/transcript/workdir), one Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt
   test (including no-workflow-advice checks); current totals **850** MoonBit (wasm 117 / js 111 /
-  native 622), **266** Rust, **1969** shell checks.
+  native 622), **266** Rust, **1971** shell checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).

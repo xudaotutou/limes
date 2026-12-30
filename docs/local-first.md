@@ -916,9 +916,13 @@ when it is strictly inside the workdir and only `memory/`, `log/tasks/`, `skills
 (plain and batch), `timeout_s` defaults to 120 when unset (clamped to 1–86400; the default is not a fixed command policy), combined
 output is capped at 1 MiB with `[output truncated at N bytes]`
 then `[exit N]`, and a plain or batch timeout keeps the partial output plus `[killed after Ns timeout]` and exit 124; a **local**
-background shell task that reaches its own `timeout_s` stays `Cancelled` but its log ends with `[killed after Ns timeout]`, distinguishing
-a timeout from a cancel or person stop (an explicit cancel leaves no marker); a remote provider's timeout state/log is provider-side
-(OpenSandbox maps exit 124 to `Done` and no host marker is appended). Markers are appended without doubling a trailing newline or adding
+background shell task that reaches its own `timeout_s` stays `Cancelled` on the wire (WIT has no timeout state), but the timeout is a
+durable host fact: its log ends with `[killed after Ns timeout]`, the task ledger `log/tasks/index.jsonl` end event and journal
+`task.finished` carry `"timed_out": true` when its own deadline fired (absent for an explicit cancel or person stop; replayed from the
+ledger on resume), distinguishing a timeout from a cancel or person stop; the model still sees only the log marker and `Cancelled`
+state, while the ledger/journal are host/person facts (the host records `timed_out` and makes no auto-retry/auto-cancel/stop decision;
+Freehand: [architecture — Agent shell contract](architecture.md#agent-shell-contract)); a remote provider's timeout state/log is
+provider-side (OpenSandbox maps exit 124 to `Done` and no host marker/`timed_out` is appended). Markers are appended without doubling a trailing newline or adding
 a leading newline on empty output (`before` → `before\n[marker]`, `before\n` → `before\n[marker]`, empty → `[marker]`), so a timed-out
 task log is `before-task-timeout` then `[killed after 1s timeout]` on the next line with no blank line; the same rule covers
 plain/batch/watch, human and pattern stops. A shell task's log path is shown as
@@ -1281,14 +1285,17 @@ the managed toolhost's `tools/state/idempotency.json`).
   candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
   console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
   change; wave-6 package tests are **db 58, repo 3, durable 42, server 104** with console **560** and native **622**. The **agent bash
-  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap and Freehand-alignment follow-ups)
-  then adds 1 kernel prompt test, 1 Rust host unit test, 29 `tests/host_tests.sh` assertions (232 `ok` lines; the previous 24 plus
+  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment and timeout-fact
+  follow-ups)
+  then adds 1 kernel prompt test, 1 Rust host unit test, 31 `tests/host_tests.sh` assertions (234 `ok` lines; the previous 29 plus the
+  two timeout-fact checks — `timed_out: true` in journal and task ledger on a timeout, absent on an explicit cancel — alongside the
   `task all` paths for a finished agent task, running and cancelled tasks, an all-background batch's two tasks/logs and `task all`
   entries, and a no-blank-line timed-out task log) and 9 `tests/local_sandbox_tests.sh` bwrap assertions (57 `ok` lines with bwrap; the
   previous 3 plus six nested-`LIMES_HOME` assertions; the protocol and prompt tests were updated with the factual wording/error strings
-  and no-workflow-advice checks, the Rust timeout test now asserts the exact output, and the bwrap unit test was extended, so
+  and no-workflow-advice checks, the timeout-fact assertions extend the existing host tests, the Rust timeout test asserts the exact
+  output, and the bwrap unit test was extended, so
   MoonBit 850 and Rust 266 are unchanged), so current totals are **850** MoonBit (wasm 117 / js 111 / native 622; console 560
-  unchanged), **266** Rust and **1969** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
+  unchanged), **266** Rust and **1971** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
   ok/94.
 - **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
   workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use

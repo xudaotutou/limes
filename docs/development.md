@@ -205,7 +205,7 @@ process-local only (one console process per home; no cross-process lock). Tests:
 durable +5 (tools 6→11), server +9 (outbox 7→13, tool_control 6→9); console **560**, native **622**,
 MoonBit **849**; shell **1931**/Node **151**; production files **94**; layer gate 7 `ok`/94/8.
 
-**Agent bash basics closure (2026-12-28; P0/P1 containment + residual-closure + nested-bwrap + Freehand-alignment follow-ups).**
+**Agent bash basics closure (2026-12-28; P0/P1 containment + residual-closure + nested-bwrap + Freehand-alignment + timeout-fact follow-ups).**
 `kernel/src/prompt.mbt` states the contract factually — capabilities, defaults, bounds, paths
 and wire shapes, not workflow advice (Freehand check:
 [architecture — Agent shell contract](architecture.md#agent-shell-contract)): fresh `bash -lc`
@@ -241,9 +241,17 @@ pattern, hang, reader-drop and human-stop markers through `append_marker` (and `
 output (`before` → `before\n[marker]`, `before\n` → `before\n[marker]`, empty → `[marker]`), so a
 timed-out task log is `before-task-timeout` then `[killed after 1s timeout]` with no blank line
 (`wc -l` = 1; the Rust timeout test asserts `outcome.output == "before\n[killed after 1s
-timeout]"`). A timed-out **local** background shell task's log gets the marker while the state
-stays `Cancelled` (an explicit cancel leaves no marker; a remote provider's timeout state/log is
-provider-side: OpenSandbox maps exit 124 to `Done` and the host appends no marker or URL log).
+timeout]"`). A timed-out **local** background shell task's wire state stays `Cancelled` (WIT
+has no timeout state), while the timeout is a durable host fact in three layers: the log marker,
+the task ledger `log/tasks/index.jsonl` end event (`"timed_out": true`, set by `record_end`
+from the runner's `timed_out` flag and replayed from the ledger on resume), and the session
+journal `task.finished` (`"timed_out": true` when `Tasks::timed_out(id)` says the task's own
+deadline fired, with `status` remaining `cancelled` and detail empty; absent on cancel/person
+stop). An explicit cancel or person stop records no `timed_out`; a remote provider's timeout
+state/log is provider-side (OpenSandbox maps exit 124 to `Done`; no host marker, `timed_out` or
+URL log). The model still sees only the marker and `Cancelled` state; the ledger/journal facts
+are host/person facts (no auto-retry/auto-cancel/stop decision; Freehand check:
+[architecture — Agent shell contract](architecture.md#agent-shell-contract)).
 `command_env` sets `LIMES_WORKDIR` to the command's actual absolute workdir
 for local plain exec, shell tasks with a `workdir`, and agent children (matching `$PWD`).
 `crates/host/src/tasks.rs` resolves an agent task's workdir synchronously in `spawn_agent`
@@ -296,14 +304,17 @@ asserting the exact `before\n[killed after 1s timeout]` output), bwrap
 unit tests for the in-session/symlinked workdir or session refusals (the extended
 `a_session_inside_the_workdir_is_bound_after_the_workdir` test pins `hidden_paths`, the work
 bind → home tmpfs → memory bind order and that the session root is never bound; no new test
-function, so Rust stays 266), `tests/host_tests.sh` +29
-host-test assertions (232 `ok` lines: stdin EOF on plain and batch, timeout partial output +
+function, so Rust stays 266; the two timeout-fact assertions extend the existing host tests),
+`tests/host_tests.sh` +31
+host-test assertions (234 `ok` lines: stdin EOF on plain and batch, timeout partial output +
 marker on plain and batch, shell-task workdir + parent untouched, `$LIMES_WORKDIR` parity,
 escaping shell/agent workdirs rejected with no side effects, a rejected workdir starts no task
 and creates no agent session, unsupported fields including mixed
 batches and non-spawn workdir rejected with reasons and no command run, timed-out task log
 partial output + deadline marker with no blank line (`wc -l` = 1), explicit cancel log no
-marker, journal requested `workdir`,
+marker, a timed-out task recording `timed_out: true` in journal and task ledger (`true|true`),
+an explicit cancel recording no `timed_out` in either (`absent|absent`), journal requested
+`workdir`,
 `task all` log path once plus finished agent, running and cancelled task paths, an
 all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both
 logs and both `task all` entries, readable task log path, background+stop rejection; the host
@@ -312,7 +323,7 @@ assertions (57 `ok` lines with bwrap: task workdir in its subdirectory, session 
 escape rejected without touching the session root, and six nested-`LIMES_HOME` assertions —
 nested CLI run/summary, workdir cwd, hidden session records and home state, readable
 `$LIMES_TRANSCRIPT` inside the hidden home, writable workdir). Current totals: **850** MoonBit
-(wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1969** shell checks;
+(wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1971** shell checks;
 Node 151, production files 94,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged. Residual edges (no per-command
 `workdir`/`env` on `work.execute`/batch, now rejected; batch/task stop fields rejected; remote
@@ -320,7 +331,8 @@ layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged. Residual edges (no p
 `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; a nested `LIMES_HOME` is hidden with a fresh
 tmpfs, but when `LIMES_HOME == workdir` only the `sessions/` root can be hidden (the workdir
 itself cannot, so other home content stays visible); local background
-timeout state stays `Cancelled` with only a log marker, remote timeout provider-side; remote
+timeout wire state stays `Cancelled` while its log, task ledger and journal record the timeout
+(a remote timeout is provider-side, with no host marker or `timed_out`); remote
 `Task.at` is a URL; streaming truncates tail only; no PTY/interactive stdin; `&` not a lifecycle)
 are in [limitations](limitations.md#runtime-loop-and-sandbox) and
 [operations](operations.md#what-one-command-is-agent-bash-basics-closed-2026-12-28).
