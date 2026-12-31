@@ -758,7 +758,10 @@ ends `Cancelled` (the lifecycle is pinned; WIT has no timeout state), but the ti
 durable host fact: the log ends with `[killed after Ns timeout]`, the task ledger
 (`log/tasks/index.jsonl`) end event and session journal `task.finished` carry
 `"timed_out": true` when the task's own deadline fired (absent for an explicit cancel/person
-stop; replayed from the ledger on resume), and `Tasks::timed_out(id)` exposes it. A remote
+stop; replayed from the ledger on resume), and `Tasks::timed_out(id)` exposes it. Terminal
+journal facts are written by whichever call observes the terminal state first — `poll`,
+`wait`, `cancel` or `all` — so a model that only lists tasks (`task all`) still leaves the
+journal with the outcome. A remote
 provider's timeout state/log URL is provider-side (OpenSandbox maps exit 124 to Done and no
 host marker or `timed_out` is recorded). `journal` `task.requested`
 carries the requested `workdir` (null or string); the resolved directory is recorded in a local
@@ -809,8 +812,9 @@ output + marker on plain/batch without a blank line, shell-task workdir + `$LIME
 parity, escaping workdirs rejected for shell and agent tasks with no side effects, unsupported
 exec/batch/task fields including mixed batches and non-spawn workdir rejected with no command
 run and no task/agent session started, timed-out task log partial output + marker without a
-blank line, timeout `timed_out: true` in journal and task ledger, cancel log no marker and no
-`timed_out`, `journal` requested workdir, `task all` paths for finished
+blank line, timeout `timed_out: true` in journal and task ledger (observed through `task all`
+alone in the deadline test), cancel log no marker and no `timed_out`, `journal` requested
+workdir, `task all` paths for finished
 shell/running/cancelled/agent tasks, readable log path, all-background batch tasks, background
 +stop rejection), `local_sandbox_tests.sh` +9 bwrap assertions (task workdir/session-root/escape
 plus nested `LIMES_HOME` hidden/home-state/transcript/workdir), one Rust unit test

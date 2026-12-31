@@ -127,7 +127,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   human and pattern stops and task logs); the timeout is also durable host fact: `a timed-out
   task records timed_out in journal and task ledger` (`true|true`, i.e. the task ledger
   `log/tasks/index.jsonl` end event and journal `task.finished` carry `"timed_out": true`) and
-  `an explicit cancel records no timed_out in journal or task ledger` (`absent|absent`); journal
+  `an explicit cancel records no timed_out in journal or task ledger` (`absent|absent`); the
+  host timeout test now uses `task all` alone (`a job deadline cancels it on its own (observed
+  through task all)`), asserts `#1 cancelled at $LIMES_SESSION_DIR/log/tasks/1.out`, and still
+  passes the journal/ledger `timed_out` check through that all-only observation; journal
   `task.requested` carries the requested
   `workdir` (the `jq` path is `.data.workdir`, here `"sub"`); `task all` names a finished shell
   task's log path once (`#1 exited with code 0; log $LIMES_SESSION_DIR/log/tasks/1.out`), shows
@@ -237,7 +240,7 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   `log/tasks/index.jsonl` end event gets `"timed_out": true` when the task's own deadline fired
   (absent for an explicit cancel or person stop; replayed from the ledger on resume); (3) the
   **session journal** `task.finished` gets `"timed_out": true` when the terminal is observed
-  (poll/wait/cancel), with `status` remaining `cancelled` and detail empty (absent otherwise);
+  (poll/wait/cancel/all), with `status` remaining `cancelled` and detail empty (absent otherwise);
   `Tasks::timed_out(id)` feeds it. An explicit cancel leaves **no** timeout marker
   (`an explicit cancel leaves no timeout marker in the task log`) and no `timed_out` in the
   journal or task ledger (`an explicit cancel records no timed_out in journal or task ledger`);
@@ -261,7 +264,11 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   $LIMES_SESSION_DIR/agents/agent-1`, and running/cancelled tasks with their log paths
   (`#1 running at $LIMES_SESSION_DIR/log/tasks/1.out`, `#1 cancelled at
   $LIMES_SESSION_DIR/log/tasks/1.out`); an all-background batch lists both tasks with their
-  log paths.
+  log paths. `task all` also records terminal `task.finished` facts (including
+  `"timed_out": true` for a local timeout) for every terminal local or remote task it observes,
+  through the same `journaled_tasks` seen set as poll/wait/cancel — whichever call observes a
+  terminal first writes it, so a listing-only model still leaves the outcome in the journal; a
+  remote task observed through `task all` records its status but never `timed_out`.
   Journal `task.requested` records the requested `workdir` (null or string; the `jq` path is
   `.data.workdir`, pinned by `journal task.requested carries the requested workdir`). The
   resolved actual directory is recorded in a local shell task's `exec_log` and in an agent

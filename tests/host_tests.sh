@@ -887,19 +887,20 @@ cancel_log="$workcancel/.limes/sessions/cancel/log/tasks/1.out"
 check "an explicit cancel leaves no timeout marker in the task log" "no" \
   "$(grep -q '\[killed after ' "$cancel_log" 2>/dev/null && echo yes || echo no)"
 
-# a job's own deadline kills it without anyone polling
+# a job's own deadline kills it without anyone polling; `task all` alone observes the
+# terminal and records the journal/ledger facts (timeout included)
 workdead=$TMP/workdead && mkdir -p "$workdead"
 cat > "$TMP/mockdead.txt" <<'MOCK'
 {"action":"exec","shell":"echo before-task-timeout; sleep 300","background":true,"timeout_s":1}
 {"action":"exec","shell":"sleep 2","timeout_s":10}
-{"action":"job","op":"poll","id":1}
+{"action":"task","op":"all"}
 {"action":"done","summary":"deadline tested"}
 MOCK
 (cd "$workdead" && LIMES_MOCK="$TMP/mockdead.txt" LIMES_HOME="$workdead/.limes" \
   LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session dead "job deadline" > "$TMP/dead.out" 2> "$TMP/dead.err")
-check "a job deadline cancels it on its own" "yes" \
+check "a job deadline cancels it on its own (observed through task all)" "yes" \
   "$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
-     "$workdead/.limes/sessions/dead/transcript.json" | grep -q 'task 1 cancelled' && echo yes || echo no)"
+     "$workdead/.limes/sessions/dead/transcript.json" | grep -q '#1 cancelled at' && echo yes || echo no)"
 dead_log="$workdead/.limes/sessions/dead/log/tasks/1.out"
 check "a timed-out task log keeps its partial output" "yes" \
   "$(grep -q 'before-task-timeout' "$dead_log" 2>/dev/null && echo yes || echo no)"

@@ -1004,8 +1004,11 @@ defaults, bounds and facts, never workflow advice, and nothing auto-retries, app
   (1) its log keeps the partial output and ends with `[killed after Ns timeout]` on the next line with no
   blank line; (2) the **task ledger** `log/tasks/index.jsonl` end event gets `"timed_out": true` when the task's own deadline fired
   (absent for an explicit cancel or person stop; replayed from the ledger on resume); (3) the **session journal** `task.finished` gets
-  `"timed_out": true` when the terminal is observed (poll/wait/cancel), with `status` remaining `cancelled` and detail empty (absent
-  otherwise); `Tasks::timed_out(id)` feeds it. An explicit cancel leaves **no** timeout marker (pinned by a host test) and no `timed_out`
+  `"timed_out": true` when the terminal is observed (poll/wait/cancel/all), with `status` remaining `cancelled` and detail empty (absent
+  otherwise); `Tasks::timed_out(id)` feeds it. `task all` records terminal `task.finished` facts for every terminal local or remote task
+  it observes, through the same `journaled_tasks` seen set as poll/wait/cancel (whichever call observes a terminal first writes it, so a
+  listing-only model still leaves the outcome in the journal; a remote task observed through `task all` records its status but never
+  `timed_out`). An explicit cancel leaves **no** timeout marker (pinned by a host test) and no `timed_out`
   in the journal or task ledger (pinned by a host test), and the prompt states "A local shell task timing out ends cancelled like a
   cancel; its log ends with `[killed after Ns timeout]`". The model still sees only its log marker and `Cancelled` state; the
   ledger/journal `timed_out` facts are host/person facts — the model acts on the marker/state, the host records the fact and makes no
@@ -1037,7 +1040,10 @@ defaults, bounds and facts, never workflow advice, and nothing auto-retries, app
   $LIMES_SESSION_DIR/log/tasks/1.out` once, a finished agent task as `#1 finished: <summary> at $LIMES_SESSION_DIR/agents/agent-1`, and
   running/cancelled tasks with their log paths (`#1 running at $LIMES_SESSION_DIR/log/tasks/1.out`, `#1 cancelled at
   $LIMES_SESSION_DIR/log/tasks/1.out`); an all-background batch lists both tasks with their log paths, and its start lines show
-  `[task N] at $LIMES_SESSION_DIR/...`. `spawn`/`wait`/`all` render a local task's `at`/log path as
+  `[task N] at $LIMES_SESSION_DIR/...`. `task all` also records terminal `task.finished` facts (with `"timed_out": true` for a local
+  timeout) for every terminal local or remote task it observes, through the same `journaled_tasks` seen set as poll/wait/cancel
+  (whichever call observes a terminal first writes it; a remote task observed through `task all` records status but never
+  `timed_out`). `spawn`/`wait`/`all` render a local task's `at`/log path as
   `$LIMES_SESSION_DIR/log/tasks/<id>.out` so the model's shell can read it with a normal command
   (absolute paths/URLs stay as given; the prompt says a remote provider's path may be a URL). Journal `task.finished` carries
   `"timed_out": true` when a local task's own deadline ended it (absent for a cancel/person stop; `status` stays `cancelled`, detail
@@ -1068,7 +1074,9 @@ background checks, a rejected workdir starting no task and creating no agent ses
 non-spawn task `workdir` rejected with no command run, batch stdin EOF + timeout partial output/marker, timed-out task log partial output
 + deadline marker with no blank line (`wc -l` = 1), an explicit cancel leaving no timeout marker, a timed-out task recording
 `timed_out: true` in journal and task ledger (`true|true`), an explicit cancel recording no `timed_out` in journal or task ledger
-(`absent|absent`), journal `task.requested` carrying the
+(`absent|absent`), the host timeout test observing the deadline through `task all` alone (`a job deadline cancels it on its own
+(observed through task all)`) with `#1 cancelled at ...` and the same journal/ledger `timed_out` facts, journal `task.requested`
+carrying the
 requested `workdir`, `task all` paths for a finished shell task plus a finished agent task (`$LIMES_SESSION_DIR/agents/agent-1`), a
 running task and a cancelled task, an all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both logs
 and both `task all` entries), `tests/local_sandbox_tests.sh` +9 bwrap assertions (57 `ok` lines with bwrap: task workdir runs in its

@@ -247,7 +247,13 @@ the task ledger `log/tasks/index.jsonl` end event (`"timed_out": true`, set by `
 from the runner's `timed_out` flag and replayed from the ledger on resume), and the session
 journal `task.finished` (`"timed_out": true` when `Tasks::timed_out(id)` says the task's own
 deadline fired, with `status` remaining `cancelled` and detail empty; absent on cancel/person
-stop). An explicit cancel or person stop records no `timed_out`; a remote provider's timeout
+stop). The terminal is observed through poll/wait/cancel/all: `work.all` (`task all`) also
+records terminal `task.finished` facts for every terminal local or remote task it observes,
+through the same `journaled_tasks` seen set as poll/wait/cancel (whichever call observes a
+terminal first writes it; `all()` reads the task table's `timed_out` for local tasks and uses
+false for remote tasks, so a listing-only model still leaves the outcome in the journal and a
+remote task records status but never `timed_out`). An explicit cancel or person stop records no
+`timed_out`; a remote provider's timeout
 state/log is provider-side (OpenSandbox maps exit 124 to `Done`; no host marker, `timed_out` or
 URL log). The model still sees only the marker and `Cancelled` state; the ledger/journal facts
 are host/person facts (no auto-retry/auto-cancel/stop decision; Freehand check:
@@ -313,8 +319,9 @@ and creates no agent session, unsupported fields including mixed
 batches and non-spawn workdir rejected with reasons and no command run, timed-out task log
 partial output + deadline marker with no blank line (`wc -l` = 1), explicit cancel log no
 marker, a timed-out task recording `timed_out: true` in journal and task ledger (`true|true`),
-an explicit cancel recording no `timed_out` in either (`absent|absent`), journal requested
-`workdir`,
+an explicit cancel recording no `timed_out` in either (`absent|absent`), the host timeout test
+observing the deadline through `task all` alone (`a job deadline cancels it on its own (observed
+through task all)`) with `#1 cancelled at ...`, journal requested `workdir`,
 `task all` log path once plus finished agent, running and cancelled task paths, an
 all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both
 logs and both `task all` entries, readable task log path, background+stop rejection; the host

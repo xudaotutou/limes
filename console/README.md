@@ -104,7 +104,11 @@ both tasks), a local-only `[killed after Ns timeout]` marker on a timed-out
 background task's log with no marker on an explicit cancel and a provider-side remote timeout
 (OpenSandbox exit 124 → `Done`), the timeout also recorded as `"timed_out": true` in the task
 ledger `log/tasks/index.jsonl` end event and journal `task.finished` when the local task's own
-deadline fired (absent on cancel/person stop; replayed from the ledger on resume; the wire state
+deadline fired (absent on cancel/person stop; replayed from the ledger on resume; observed
+through poll/wait/cancel/all — `task all` records terminal `task.finished` facts for every
+terminal local or remote task it observes through the same `journaled_tasks` seen set, so a
+listing-only model still leaves the outcome in the journal and a remote task records status but
+never `timed_out`; the wire state
 stays `Cancelled`, the model sees only the marker/state, and the ledger/journal are host/person
 facts with no auto-retry/auto-cancel decision), markers appended without blank lines
 (plain/batch/watch, human
@@ -507,7 +511,8 @@ durable +5, server +9); console **560**, native **622**, MoonBit **849**; shell 
 nested-bwrap, Freehand-alignment and timeout-fact follow-ups after it add 1 kernel prompt test,
 1 Rust host unit test, 31
 `tests/host_tests.sh` assertions (the previous 29 plus 2 timeout-fact checks — `timed_out:
-true` in journal and task ledger on a timeout, absent on an explicit cancel — and the earlier
+true` in journal and task ledger on a timeout, absent on an explicit cancel, with the host
+timeout test observing the deadline through `task all` alone — and the earlier
 29 added `task all` paths for a finished agent
 task, running and cancelled tasks, an all-background batch's two tasks/logs and `task all`
 entries, and a no-blank-line timed-out task log) and 9 `tests/local_sandbox_tests.sh` bwrap

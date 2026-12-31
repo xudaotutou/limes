@@ -3382,16 +3382,19 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
     fn all(
         accessor: &Accessor<HostState, Self>,
     ) -> impl std::future::Future<Output = Vec<bindings::limes::agent::work::Task>> + Send {
-        let (tasks, sandbox, remote_tasks) = accessor.with(|mut access| {
-            let state = access.data_mut();
-            (
-                state.tasks.clone(),
-                state.sandbox.clone(),
-                state.remote_tasks.clone(),
-            )
-        });
+        let (tasks, sandbox, remote_tasks, task_journal, terminal_seen) =
+            accessor.with(|mut access| {
+                let state = access.data_mut();
+                (
+                    state.tasks.clone(),
+                    state.sandbox.clone(),
+                    state.remote_tasks.clone(),
+                    state.journal.clone(),
+                    state.journaled_tasks.clone(),
+                )
+            });
         let future: HostFuture<Vec<abi::Task>> = Box::pin(async move {
-            let mut out = match tasks {
+            let mut out = match &tasks {
                 None => Vec::new(),
                 Some(tasks) => tasks.all(),
             };
@@ -3400,6 +3403,29 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
             // a listing the guest may be using to decide what to do next.
             if sandbox.label() != "local" {
                 out.extend(remote_all(sandbox, remote_tasks).await);
+            }
+            // Observing a terminal state through `task all` records the same terminal fact as
+            // poll/wait/cancel: a model that only lists tasks must not leave the journal
+            // without the outcome (and timeout fact). The seen set deduplicates whichever
+            // call observes it first.
+            if let Some(journal) = task_journal.as_ref() {
+                for task in &out {
+                    let timed_out = if is_remote_task_id(task.id) {
+                        false
+                    } else {
+                        tasks
+                            .as_ref()
+                            .map(|tasks| tasks.timed_out(task.id))
+                            .unwrap_or(false)
+                    };
+                    journal_task_terminal(
+                        journal,
+                        &terminal_seen,
+                        task.id,
+                        &task.state,
+                        timed_out,
+                    );
+                }
             }
             out
         });

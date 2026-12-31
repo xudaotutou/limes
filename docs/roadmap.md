@@ -220,8 +220,12 @@ concurrency/real-runtime coverage are still open.
   `[killed after Ns timeout]`; (2) the **task ledger** `log/tasks/index.jsonl` end event gets
   `"timed_out": true` when its own deadline fired (absent for an explicit cancel/person stop;
   replayed from the ledger on resume); (3) the **session journal** `task.finished` gets
-  `"timed_out": true` when the terminal is observed (poll/wait/cancel), with `status` remaining
-  `cancelled` and detail empty (absent otherwise); `Tasks::timed_out(id)` feeds it. An explicit
+  `"timed_out": true` when the terminal is observed (poll/wait/cancel/all), with `status` remaining
+  `cancelled` and detail empty (absent otherwise); `Tasks::timed_out(id)` feeds it. `task all`
+  records terminal `task.finished` facts for every terminal local or remote task it observes,
+  through the same `journaled_tasks` seen set as poll/wait/cancel (whichever call observes a
+  terminal first writes it, so a listing-only model still leaves the outcome in the journal; a
+  remote task observed through `task all` records status but never `timed_out`). An explicit
   cancel leaves no marker and no `timed_out`; a remote provider's timeout state/log is
   provider-side (OpenSandbox maps exit 124 to `Done`, no host marker or `timed_out`). The model
   still sees only its log marker and `Cancelled` state; the ledger/journal `timed_out` facts are
@@ -1701,8 +1705,12 @@ timeout is a durable host fact in three layers: its log ends with `[killed after
 after the partial output, the **task ledger** `log/tasks/index.jsonl` end event gets
 `"timed_out": true` when its own deadline fired (absent for an explicit cancel/person stop;
 replayed from the ledger on resume), and the **session journal** `task.finished` gets
-`"timed_out": true` when the terminal is observed (poll/wait/cancel; `status` stays `cancelled`,
-detail empty; absent otherwise); `Tasks::timed_out(id)` feeds it. An explicit cancel leaves no
+`"timed_out": true` when the terminal is observed (poll/wait/cancel/all; `status` stays
+`cancelled`, detail empty; absent otherwise); `Tasks::timed_out(id)` feeds it. `task all` records
+terminal `task.finished` facts for every terminal local or remote task it observes, through the
+same `journaled_tasks` seen set as poll/wait/cancel (whichever call observes a terminal first
+writes it; a remote task observed through `task all` records status but never `timed_out`). An
+explicit cancel leaves no
 marker and no `timed_out`; a remote provider's timeout state/log is provider-side (OpenSandbox
 maps exit 124 to `Done` and the host appends no marker or `timed_out`; `timeout_s` clamped to
 1–86400; the prompt states the local rule). The model still sees only its log marker and
@@ -1714,7 +1722,11 @@ containment/creation; OpenSandbox passes it as `cwd`). `task all` prints a finis
 line once (`#1 exited with code 0; log $LIMES_SESSION_DIR/log/tasks/1.out`), a finished agent
 task as `#1 finished: <summary> at $LIMES_SESSION_DIR/agents/agent-1`, and running/cancelled
 tasks with `$LIMES_SESSION_DIR/log/tasks/1.out` (`#1 running at ...` / `#1 cancelled at ...`);
-an all-background batch lists both tasks with their log paths. Journal `task.requested` carries the
+an all-background batch lists both tasks with their log paths. `task all` also records terminal
+`task.finished` facts (with `"timed_out": true` for a local timeout) for every terminal local or
+remote task it observes, through the same `journaled_tasks` seen set as poll/wait/cancel — a
+listing-only model still leaves the outcome in the journal, and a remote task observed through
+`task all` records status but never `timed_out`. Journal `task.requested` carries the
 requested `workdir` as null or a string (the `jq` path is `.data.workdir`); the resolved actual
 directory is recorded in a local shell task's `exec_log` and in an agent task's child command
 facts only when the child runs commands; `task.started` has no `workdir`, and a remote shell
@@ -1769,8 +1781,12 @@ now a durable host fact rather than only a log marker: (1) the log ends with
 `log/tasks/index.jsonl` end event gets `"timed_out": true` when the task's own deadline fired
 (absent for an explicit cancel or person stop; replayed from the ledger on resume); (3) the
 **session journal** `task.finished` gets `"timed_out": true` when the terminal is observed
-(poll/wait/cancel), with `status` remaining `cancelled` and detail empty (absent otherwise);
-`Tasks::timed_out(id)` feeds it. Explicit cancel and person stop record no `timed_out`; a remote
+(poll/wait/cancel/all), with `status` remaining `cancelled` and detail empty (absent otherwise);
+`Tasks::timed_out(id)` feeds it. `task all` records terminal `task.finished` facts for every
+terminal local or remote task it observes, through the same `journaled_tasks` seen set as
+poll/wait/cancel (whichever call observes a terminal first writes it, so a listing-only model
+still leaves the outcome in the journal; a remote task observed through `task all` records
+status but never `timed_out`). Explicit cancel and person stop record no `timed_out`; a remote
 provider's timeout stays provider-side (OpenSandbox maps exit 124 to `Done`; no host marker or
 `timed_out`). The model still sees only the log marker and `Cancelled` state; the ledger/journal
 `timed_out` facts are host-owned (person-readable, not model-visible through the shell). Under
@@ -1778,7 +1794,9 @@ the Freehand check the model acts on its log marker/state, the person can read t
 fact, and the host records it without making an auto-retry, auto-cancel or stop decision.
 `tests/host_tests.sh` adds two assertions: `a timed-out task records timed_out in journal and
 task ledger` (`true|true`) and `an explicit cancel records no timed_out in journal or task
-ledger` (`absent|absent`).
+ledger` (`absent|absent`); the host timeout test now observes the deadline through `task all`
+alone (`a job deadline cancels it on its own (observed through task all)`), asserting
+`#1 cancelled at ...` and still passing the journal/ledger `timed_out` check.
 
 **Residuals, stated honestly.** `work.execute` and batch commands still take no per-command
 `workdir` or `env` (sending either is rejected), and batch/task stop fields are not supported
@@ -1814,7 +1832,9 @@ command run; batch stdin EOF; batch timeout partial output + marker/exit 124; ti
 log partial output + deadline marker with no blank line (`wc -l` = 1); an explicit cancel
 leaving no timeout marker; a timed-out task recording `timed_out: true` in journal and task
 ledger (`true|true`); an explicit cancel recording no `timed_out` in either (`absent|absent`);
-journal
+the host timeout test observing the deadline through `task all` alone (`a job deadline cancels
+it on its own (observed through task all)`), asserting `#1 cancelled at ...` and still passing
+the journal/ledger `timed_out` check; journal
 `task.requested` carrying the requested `workdir`; task log path display + model reads it;
 `task all` log path once plus a finished agent task (`$LIMES_SESSION_DIR/agents/agent-1`), a
 running task and a cancelled task; an all-background batch starting both commands as

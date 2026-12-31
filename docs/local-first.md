@@ -919,7 +919,10 @@ then `[exit N]`, and a plain or batch timeout keeps the partial output plus `[ki
 background shell task that reaches its own `timeout_s` stays `Cancelled` on the wire (WIT has no timeout state), but the timeout is a
 durable host fact: its log ends with `[killed after Ns timeout]`, the task ledger `log/tasks/index.jsonl` end event and journal
 `task.finished` carry `"timed_out": true` when its own deadline fired (absent for an explicit cancel or person stop; replayed from the
-ledger on resume), distinguishing a timeout from a cancel or person stop; the model still sees only the log marker and `Cancelled`
+ledger on resume; the terminal is observed through poll/wait/cancel/all — `task all` records terminal `task.finished` facts for every
+terminal local or remote task it observes, through the same `journaled_tasks` seen set, so a listing-only model still leaves the
+outcome in the journal, and a remote task observed through `task all` records status but never `timed_out`), distinguishing a timeout
+from a cancel or person stop; the model still sees only the log marker and `Cancelled`
 state, while the ledger/journal are host/person facts (the host records `timed_out` and makes no auto-retry/auto-cancel/stop decision;
 Freehand: [architecture — Agent shell contract](architecture.md#agent-shell-contract)); a remote provider's timeout state/log is
 provider-side (OpenSandbox maps exit 124 to `Done` and no host marker/`timed_out` is appended). Markers are appended without doubling a trailing newline or adding
@@ -1288,7 +1291,8 @@ the managed toolhost's `tools/state/idempotency.json`).
   basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment and timeout-fact
   follow-ups)
   then adds 1 kernel prompt test, 1 Rust host unit test, 31 `tests/host_tests.sh` assertions (234 `ok` lines; the previous 29 plus the
-  two timeout-fact checks — `timed_out: true` in journal and task ledger on a timeout, absent on an explicit cancel — alongside the
+  two timeout-fact checks — `timed_out: true` in journal and task ledger on a timeout, absent on an explicit cancel; the host timeout
+  test observes the deadline through `task all` alone — alongside the
   `task all` paths for a finished agent task, running and cancelled tasks, an all-background batch's two tasks/logs and `task all`
   entries, and a no-blank-line timed-out task log) and 9 `tests/local_sandbox_tests.sh` bwrap assertions (57 `ok` lines with bwrap; the
   previous 3 plus six nested-`LIMES_HOME` assertions; the protocol and prompt tests were updated with the factual wording/error strings

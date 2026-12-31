@@ -42,7 +42,8 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   still ends `Cancelled` (lifecycle unchanged; WIT has no timeout state), but the timeout is
   a durable host fact: its log ends with `[killed after Ns timeout]`, its task ledger
   (`log/tasks/index.jsonl`) end event and the session journal `task.finished` carry
-  `"timed_out": true` (absent for an explicit cancel/person stop; replayed from the ledger);
+  `"timed_out": true` (absent for an explicit cancel/person stop; replayed from the ledger;
+  `task all` records terminal journal facts just like poll/wait/cancel);
   a remote provider's timeout state/log URL is provider-side (OpenSandbox maps exit 124 to
   Done, no host marker or `timed_out`). `task all` prints a finished shell task's log path
   once, and

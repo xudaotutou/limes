@@ -129,7 +129,8 @@ mock-tested client are not a property.
   wire (same state as an explicit cancel; WIT has no timeout state), but the timeout is now a
   durable host fact: its log ends with `[killed after Ns timeout]`, the task ledger end event and
   session journal `task.finished` carry `"timed_out": true` (absent for an explicit cancel/person
-  stop; replayed from the ledger), and the model still only sees the log marker + `Cancelled`
+  stop; replayed from the ledger; `task all` records terminal facts like poll/wait/cancel), and
+  the model still only sees the log marker + `Cancelled`
   state (journal/ledger are host/person facts); a remote provider reports its own timeout
   state/URL (OpenSandbox maps exit 124 to Done and no host marker/`timed_out` is appended); a remote `Task.at` is the provider's URL, not a readable path (local `at` is
   session-relative and displayed with `$LIMES_SESSION_DIR/`); output truncation keeps head and tail
