@@ -359,6 +359,28 @@ timeout wire state stays `Cancelled` while its log, task ledger and journal reco
 `Task.at` is a URL; streaming truncates tail only; no PTY/interactive stdin; `&` not a lifecycle)
 are in [limitations](limitations.md#runtime-loop-and-sandbox) and
 [operations](operations.md#what-one-command-is-agent-bash-basics-closed-2026-12-28).
+
+**Agent-kernel Freehand alignment (memory/overflow) follow-up.** `kernel/loop/loop.mbt` no
+longer trims or rewrites the transcript on context overflow: on a provider `context-overflow` it
+appends one factual `[harness]` note ("the request was too large for this model; the oldest
+messages were omitted from this request only. Your transcript file is unchanged and is yours to
+edit.") and sets a request-view flag so the NEXT `@llm.complete` payload is
+`@protocol.messages_json(@protocol.trim(msgs, 8))` (system + most recent 8 messages); the
+transcript keeps every message. A second `context-overflow` while the request view is bounded
+returns the typed error instead of deleting memory. `wire.trim` is request view only (its
+comment says so). There is no threshold compaction, automatic summariser or old-message
+deletion; the model edits its own memory. The loop's `[harness]` notes now carry the factual
+wire wording: mixed batch `a batch is either all background or all foreground; mixed batches
+are rejected`, malformed batch `malformed batch: commands must be a list of command objects`,
+shell harness `a shell task has no harness field`. Tests: `tests/llm_tests.sh` (run by `just
+test`/`just check`) stays at **21** (same 3 overflow checks, new labels); its overflow
+scenario runs five exec turns, a 400 overflow and done and asserts run exit 0, summary
+`recovered without deleting memory`, and `context overflow keeps memory and retries with a
+bounded request` = `yes|no|yes|yes|7` (`kept-early` in the transcript, absent from the recovery
+request, note in both, 7 requests); the old "recovered after trimming"/"trimmed its memory and
+said so" labels are gone. No count changes (shell **1977**, MoonBit **850**, Rust **266**). Full
+model/environment split:
+[architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
 `scripts/check-console-layers.sh` gates the SQLite/core/@db rules and core's no-`@fs` rule, and holds the
 server/launcher ceilings at **0/0**. Schema/DB detail:
 [operations](operations.md#console-state-store-sqlite-wal),

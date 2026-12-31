@@ -77,7 +77,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   [architecture](architecture.md#agent-shell-contract)), typed rejections,
   UTF-8 and quotes across the ABI, the full loop against a scripted model (including a
   streaming command's chunks and an early pattern match), budget stops, session resume,
-  `ship`/`adopt` between two nodes.
+  `ship`/`adopt` between two nodes. The loop's `[harness]` notes use the same factual wording:
+  a mixed batch is `a batch is either all background or all foreground; mixed batches are
+  rejected`, a malformed batch is `malformed batch: commands must be a list of command
+  objects`, and a shell task naming a harness gets `a shell task has no harness field`.
 - **The host suite**, including cancellation checks: the guest loop runs commands, output
   reaches the transcript the guest keeps, a prose reply is rejected inside the loop and the
   loop continues, the meter charges reported usage, a turn-budget stop is a typed failure, two
@@ -360,11 +363,19 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   the command ends shows up in text mode while the session is still running, `--json` stays
   parseable line by line, and the final command row is still printed afterwards.
 - **The HTTP surface**, against a local mock endpoint: request shape, usage decoding, errors.
-- **The model layer**: a 429 is retried and `Retry-After` honoured, a 400 is not
-  retried and is classified, a truncated reply becomes a correction instead of a dead run, a
-  context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
-  the top level with `max_tokens` and reads its blocks/usage, and `limes models` reports the
-  endpoint's context windows.
+- **The model layer** (the 21-test LLM suite): a 429 is retried and `Retry-After` honoured, a
+  400 is not retried and is classified, a truncated reply becomes a correction instead of a
+  dead run, and `context overflow keeps memory and retries with a bounded request` =
+  `yes|no|yes|yes|7` (five exec turns then a 400 overflow then done: `kept-early` stays in the
+  transcript, is omitted from the recovery request, the factual `[harness]` note is in both,
+  and 7 requests are made; the run exits 0 with summary `recovered without deleting memory`;
+  the transcript is unchanged and the next request is a bounded view of system + the most
+  recent 8 messages; a second overflow on that bounded view is the typed error); the Anthropic
+  shape sends `system` at the top level with `max_tokens` and reads its blocks/usage, and
+  `limes models` reports the endpoint's context windows. Memory ownership and the
+  bounded-request fallback are the
+  [Freehand check (agent loop)](architecture.md#freehand-check-agent-loop); there is no
+  threshold compaction, automatic summariser or old-message deletion.
 - **Workspace hygiene**: the scanner catches `.env*`, private keys, `.npmrc`,
   `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
   tree, skips `node_modules`, and `deploy/container/run.sh` actually consults it (pinned, because a
@@ -591,7 +602,9 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   test, 1 Rust unit test, 31 `tests/host_tests.sh` assertions and 15
   `tests/local_sandbox_tests.sh` bwrap
   assertions — current totals **850** MoonBit / **266** Rust / **1977** shell, console still
-  **560**, Node **151**.)
+  **560**, Node **151**. The separate **agent-kernel Freehand-alignment (memory/overflow)**
+  follow-up changes no count: the LLM suite stays at **21** (same 3 overflow checks, new
+  labels/behavior), and the loop never trims the transcript.)
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -999,7 +1012,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   extend the existing host tests (no new Rust test function), and the bwrap unit test was
   extended (home==workdir cases, `/dev/null` file bind, `keep.txt` not hidden), so MoonBit
   **850** and Rust **266** are unchanged); Node **151**, production files **94**, layer gate 7 `ok`/94/8 and
-  security gate 6 ok/94 are unchanged. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
+  security gate 6 ok/94 are unchanged. The **agent-kernel Freehand-alignment (memory/overflow)**
+  follow-up also changes no count: the LLM suite stays at **21** (same 3 overflow checks,
+  new labels; the transcript is kept and the next request is a bounded view), and the loop's
+  `[harness]` notes use the factual wire wording. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
   closure on 2026-12-27 adds `console/durable` +13, `console/server` +2

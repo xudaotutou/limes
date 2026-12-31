@@ -115,24 +115,40 @@ case $(jq -r '[.[] | select(.role=="user") | .content] | join("\n")' \
   *) bad "no truncation notice reached the model" ;;
 esac
 
-# ---- a context overflow makes the guest trim and retry once -------------------------
+# ---- a context overflow keeps memory and retries with a bounded request --------------
+# Five exec turns make the transcript longer than the bounded view; the provider then
+# answers context-overflow once. The transcript must keep the early "kept-early" output,
+# while the recovery request must omit it (system + most recent messages + the factual note).
 port=18504
 work=$TMP/overflow && mkdir -p "$work"
 cat > "$TMP/replies-overflow.jsonl" <<'MOCK'
+{"action":"exec","shell":"echo kept-early","timeout_s":5}
+{"action":"exec","shell":"echo step-2","timeout_s":5}
+{"action":"exec","shell":"echo step-3","timeout_s":5}
+{"action":"exec","shell":"echo step-4","timeout_s":5}
+{"action":"exec","shell":"echo step-5","timeout_s":5}
 @status=400 overflow maximum context
-{"action":"done","summary":"recovered after trimming"}
+{"action":"done","summary":"recovered without deleting memory"}
 MOCK
 start_server "$port" "$TMP/replies-overflow.jsonl" "120,30,0"
 rc=0
 run_with "$port" "$work" "overflow me" LIMES_LLM_RETRIES=0 || rc=$?
 stop_server
 check "a context overflow does not kill the run" "0" "$rc"
-check "the run recovered after trimming" "recovered after trimming" "$(cat "$work/out")"
-case $(jq -r '[.[] | select(.role=="user") | .content] | join("\n")' \
-        "$work/.limes/sessions/s/transcript.json" 2>/dev/null) in
-  *'context was too long'*) ok "the guest trimmed its memory and said so" ;;
-  *) bad "the guest did not trim on context overflow" ;;
-esac
+check "the run recovered without deleting memory" "recovered without deleting memory" "$(cat "$work/out")"
+overflow_transcript=$(jq -r '[.[] | .content] | join("\n")' \
+  "$work/.limes/sessions/s/transcript.json" 2>/dev/null || true)
+overflow_request=$(jq -r '[.messages[].content] | join("\n")' \
+  "$TMP/replies-overflow.jsonl.last_request" 2>/dev/null || true)
+kept_memory=no; kept_request=no; note_memory=no; note_request=no
+case $overflow_transcript in *kept-early*) kept_memory=yes ;; esac
+case $overflow_request in *kept-early*) kept_request=yes ;; esac
+case $overflow_transcript in *'omitted from this request only'*) note_memory=yes ;; esac
+case $overflow_request in *'omitted from this request only'*) note_request=yes ;; esac
+overflow_requests=$(wc -l < "$TMP/replies-overflow.jsonl.requests" | tr -d ' ')
+check "context overflow keeps memory and retries with a bounded request" \
+  "yes|no|yes|yes|7" \
+  "$kept_memory|$kept_request|$note_memory|$note_request|$overflow_requests"
 
 # ---- the Anthropic Messages shape ----------------------------------------------------
 port=18505

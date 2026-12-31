@@ -81,7 +81,10 @@ Sessions start through the Docker-compatible **socket launcher** or a Kubernetes
 - **Evidence, not logs.** Every model call is a hash-chained line in the gateway's
   `usage.jsonl`; every command is a chained line in `<session>/exec.jsonl`; `limes-audit verify`
   recomputes both. `meta.json` is a display convenience and the transcript is the model's
-  memory — memory is not evidence ([Audit](docs/audit.md)).
+  memory — memory is not evidence ([Audit](docs/audit.md)). The loop never trims or deletes the
+  transcript; on a provider context overflow it retries with a bounded request view (system +
+  recent messages) and a factual note, leaving the file to the model
+  ([Freehand check (agent loop)](docs/architecture.md#freehand-check-agent-loop)).
 
 What it refuses on purpose: a scheduler, per-command approval or policy, hidden prompt policy,
 automatic capture of model behaviour, a compactor that rewrites the model's memory, a plugin

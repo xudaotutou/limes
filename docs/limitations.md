@@ -1073,6 +1073,12 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
 
 ## Session records, evidence and gateway
 
+- **Provider context-overflow recovery is a bounded request, not a memory rewrite.** On a
+  provider `context-overflow` the loop retries once with system + the most recent 8 messages
+  and a factual note; the transcript file is unchanged. If that bounded request also overflows
+  (for example a single huge recent message), the run fails with the typed error; the model
+  must edit its transcript to shrink it. There is no proactive/threshold compaction and no
+  automatic summariser.
 - **The transcript has two names, and the old one is a symlink.** It lives in `<session>/memory/transcript.json`
   (mounted into the sandbox); `<session>/transcript.json` is a relative symlink written at run start for older
   readers or `cat`. A directory copied *without* preserving symlinks leaves both as regular files; the next

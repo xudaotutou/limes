@@ -304,7 +304,7 @@ case $subhnotes in
   *) bad "an unknown harness was not named with the offered set: $subhnotes" ;;
 esac
 case $subhnotes in
-  *'a shell task has no harness of its own'*) ok "a shell task that names a harness is refused" ;;
+  *'a shell task has no harness field'*) ok "a shell task that names a harness is refused" ;;
   *) bad "a shell task was allowed to name a harness: $subhnotes" ;;
 esac
 check "no child session was created for the refused spawns" "no" \

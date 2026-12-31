@@ -33,8 +33,13 @@ they settled. Current track and next come first, then release history, then refu
   tasks and all-background batches; the timeout-fact follow-up records a local task timeout as
   `"timed_out": true` in the task ledger and journal `task.finished` (absent on cancel/person
   stop) while the WIT state stays `Cancelled` and the model still sees only its log marker —
-  the ledger/journal facts are host/person facts, with no auto-retry/auto-cancel decision; see
-  [architecture — Agent shell contract](architecture.md#agent-shell-contract)).
+  the ledger/journal facts are host/person facts, with no auto-retry/auto-cancel decision; and
+  the agent-kernel Freehand-alignment (memory/overflow) follow-up keeps the transcript untouched
+  on provider `context-overflow` (one bounded request view + factual note; a second overflow is
+  the typed error; no compactor/summariser) and aligns the loop's `[harness]` notes, with the
+  LLM suite still at 21 and new overflow labels; see
+  [architecture — Agent shell contract](architecture.md#agent-shell-contract) and
+  [Freehand check (agent loop)](architecture.md#freehand-check-agent-loop)).
   Next track: security and
   evidence, with K8s toolhost/skills as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
@@ -1840,6 +1845,28 @@ ledger` (`absent|absent`); the host timeout test now observes the deadline throu
 alone (`a job deadline cancels it on its own (observed through task all)`), asserting
 `#1 cancelled at ...` and still passing the journal/ledger `timed_out` check.
 
+**Agent-kernel Freehand alignment (memory/overflow) follow-up.** Context overflow no longer
+trims or rewrites the transcript. On a provider `context-overflow`, the loop appends one factual
+`[harness]` note — "the request was too large for this model; the oldest messages were omitted
+from this request only. Your transcript file is unchanged and is yours to edit." — and sends
+the NEXT request as a bounded view (system + the most recent 8 messages) via
+`@protocol.trim`, used for that request only; the transcript keeps every message. If the
+bounded view also overflows, the run fails with the typed error rather than deleting memory.
+There is no threshold compaction, automatic summariser or old-message deletion; the model edits
+its own memory. `wire.trim`'s comment now says request view only. The loop's stale advisory
+strings are aligned with the factual wire errors: a mixed batch is `a batch is either all
+background or all foreground; mixed batches are rejected`, a malformed batch is `malformed
+batch: commands must be a list of command objects`, and a shell task naming a harness gets `a
+shell task has no harness field`. `tests/llm_tests.sh` now runs five exec turns, a 400 overflow
+and done, checks the run exits 0 with summary `recovered without deleting memory`, and checks
+`context overflow keeps memory and retries with a bounded request` = `yes|no|yes|yes|7`
+(`kept-early` kept in the transcript, absent from the recovery request, the note in both, 7
+requests); the old "recovered after trimming"/"trimmed its memory and said so" labels are gone.
+The LLM suite stays at **21** (same 3 overflow checks, new labels); counts are unchanged.
+Full model/environment split: [Freehand check (agent loop)](architecture.md#freehand-check-agent-loop)
+(the architecture also records the `context-overflow` line in the step-flow diagram and the
+request-view table row).
+
 **Residuals, stated honestly.** `work.execute` and batch commands still take no per-command
 `workdir` or `env` (sending either is rejected), and batch/task stop fields are not supported
 (rejected); a remote shell task's `workdir` is provider-defined and POSIX absolute-only, with no
@@ -1902,7 +1929,11 @@ directory, and the extended `a_session_inside_the_workdir_is_bound_after_the_wor
 `hidden_paths`, the `LIMES_HOME == workdir` private-tree cases, the `--ro-bind /dev/null` file
 bind, `keep.txt` not hidden, the work bind → home tmpfs → memory bind order and that the
 session root is never bound (no new Rust test function, so Rust stays 266; the two timeout-fact
-assertions extend the existing host tests). Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console **560**
+assertions extend the existing host tests). The **agent-kernel Freehand-alignment
+(memory/overflow)** follow-up changes no count: the LLM suite stays at **21** (same 3
+overflow checks, new labels; `context overflow keeps memory and retries with a bounded request`
+= `yes|no|yes|yes|7`, transcript kept, bounded request view), and the loop's `[harness]` notes
+use the factual wire wording. Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console **560**
 unchanged), **266** Rust, **1977** shell checks; Node **151**, UI 111/1,593, golden 43, ADRs 37,
 production files **94**, layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged.
 
@@ -1992,6 +2023,9 @@ the selector is conditional on the same measurement.
 - **A credential issuer in the runtime.** Minting tokens is a platform property; the runtime
   consumes what it is given.
 - **A memory compactor.** The model owns its memory; deleting stale context is its decision.
+  The loop does not trim the transcript on provider `context-overflow`; it retries once with a
+  bounded request view (system + recent messages) and a factual note, leaving the file
+  unchanged (the earlier old-message trim fallback was removed).
 - **A second execution boundary** is a provider decision, not a new runtime subsystem:
   [ADR 0009](adr/0009-execution-sandbox-split.md) (OpenSandbox / optional bwrap), with
   [ADR 0004](adr/0004-execution-boundary.md) as the original trigger analysis.

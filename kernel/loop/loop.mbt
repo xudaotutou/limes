@@ -112,9 +112,12 @@ pub async fn run(
   })
 
   let mut turn = 0
-  // A context overflow is fixable once: drop the oldest turns and try again. Any further
-  // overflow is a real failure, so the loop cannot spin.
-  let mut trimmed_once = false
+  // Provider context-overflow: the memory file stays exactly as the model left it. The next
+  // request is built from a bounded view (system + most recent messages) and carries a
+  // factual note; the model can edit its transcript if it wants future calls smaller. If the
+  // bounded view also overflows, the run fails with the typed error instead of deleting
+  // memory to make the call fit.
+  let mut overflow_view = false
   while turn < max_turns {
     turn = turn + 1
     // The transcript is the source of truth, not this variable: the model may have edited
@@ -135,7 +138,11 @@ pub async fn run(
         Err(e) => return Err("could not persist the transcript: " + e)
       }
     }
-    let payload = @protocol.messages_json(msgs)
+    let payload = if overflow_view {
+      @protocol.messages_json(@protocol.trim(msgs, 8))
+    } else {
+      @protocol.messages_json(msgs)
+    }
     let completed = @llm.complete(payload)
     // The call can take a long time, and a background shell task can edit the transcript
     // while it is in flight. Re-read the file here, before anything the rest of this turn
@@ -147,7 +154,10 @@ pub async fn run(
       cleared_note = "[harness] your transcript was empty, so the runtime description was re-added at the top.\n"
     }
     let reply = match completed {
-      Ok(r) => r
+      Ok(r) => {
+        overflow_view = false
+        r
+      }
       Err(e) =>
         if e.has_prefix("truncated:") || e.has_prefix("tool-call:") {
           // The model's answer was unusable, but that is information it can act on.
@@ -157,14 +167,16 @@ pub async fn run(
             Err(err) => return Err("could not persist the transcript: " + err)
           }
           continue
-        } else if e.has_prefix("context-overflow:") && !trimmed_once {
-          trimmed_once = true
-          msgs = @protocol.trim(msgs, 8)
+        } else if e.has_prefix("context-overflow:") && !overflow_view {
+          // The request was too large. Keep every message in the transcript (the model owns
+          // its memory) and let the next request omit the oldest messages from the request
+          // only; the note is a fact the model can act on.
+          overflow_view = true
           msgs.push(
             @protocol.message(
               "user",
               cleared_note +
-              "[harness] the context was too long for this model; the oldest messages were dropped. Continue from here.",
+              "[harness] the request was too large for this model; the oldest messages were omitted from this request only. Your transcript file is unchanged and is yours to edit.",
             ),
           )
           match persist(msgs) {
@@ -345,7 +357,7 @@ pub async fn run(
             let any_bg = backgrounds.contains(true)
             let any_fg = backgrounds.contains(false)
             if any_bg && any_fg {
-              note = "[harness] a batch is either all background or all foreground; send two replies instead"
+              note = "[harness] a batch is either all background or all foreground; mixed batches are rejected"
             } else if any_bg {
               // Every command becomes its own shell task; the turn ends with the handles.
               for i in 0..<commands.length() {
@@ -378,7 +390,8 @@ pub async fn run(
               }
             }
           }
-          _ => note = "[harness] malformed batch; one command per turn"
+          _ =>
+            note = "[harness] malformed batch: commands must be a list of command objects"
         }
       } else {
         let shell = match @protocol.string_field(action, "shell") {
@@ -626,7 +639,7 @@ async fn spawn_task(action : Json, kind_text : String) -> String {
   // A shell task has no loop of its own; an agent task has to name one this run offers.
   let offered = @state.settings().harnesses
   if kind_text == "shell" && harness is Some(_) {
-    return "[harness] a shell task has no harness of its own; drop the field"
+    return "[harness] a shell task has no harness field"
   }
   if kind_text == "agent" {
     match harness {

@@ -89,8 +89,9 @@ pub fn int_field(j : Json, key : String) -> Int32? {
 }
 
 ///|
-/// Keep the system message and the most recent `keep` messages: the guest's own memory
-/// policy, applied because the kernel read the meter, not because a timer fired.
+/// Keep the system message and the most recent `keep` messages for an outgoing request
+/// view. Never used to rewrite the transcript: on a provider context overflow the loop sends
+/// this bounded view for one request and leaves the model's memory file untouched.
 pub fn trim(msgs : Array[Json], keep : Int32) -> Array[Json] {
   if keep <= 0 || msgs.length() <= keep + 1 {
     return msgs

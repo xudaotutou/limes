@@ -77,7 +77,8 @@ DB-derived rollback), taking
 server to **104**, db **58**, repo **3**, durable **42** and the console total to **560**
 (MoonBit total 849 at wave 6; native 622). The post-wave-6 **agent bash basics closure**
 (2026-12-28), with its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment,
-timeout-fact and home==workdir private-state-hiding follow-ups, changes no console
+timeout-fact, home==workdir private-state-hiding and agent-kernel Freehand-alignment
+(memory/overflow) follow-ups, changes no console
 package test — console stays **560** — and adds **1** kernel prompt test (wasm only: wasm
 116→117, MoonBit total **850**; native stays 622; the protocol test was replaced, count
 unchanged; prompt assertions extended with factual wording and no-workflow-advice checks),
@@ -530,7 +531,10 @@ the timeout-fact assertions extend the existing host tests, so no Rust test func
 the Rust timeout
 test now asserts the exact output) — current totals **850**
 MoonBit / **266** Rust /
-**1977** shell, console **560** unchanged.)
+**1977** shell, console **560** unchanged. The separate agent-kernel Freehand-alignment
+(memory/overflow) follow-up changes no count: the LLM suite stays at 21 (same 3 overflow
+checks, new labels; transcript kept and next request a bounded view), and the loop's
+`[harness]` notes use the factual wire wording.)
 **Still pending:** the **remaining main** file/blob store (`files.mbt`, `human_files.mbt`,
 `artifact_manifest.mbt`, `git.mbt`, `skills.mbt`) and toolhost lifecycle still live in `console/launcher`
 (Phase 2 not complete; wave 5 moved the secret store and tool store); other cross-store projections still have no outbox row (file
@@ -882,6 +886,11 @@ yet.
   dir, never the state root or DB. Legacy-only (imported once, then `.imported`): `launches.jsonl`,
   `console-audit.jsonl`, `files/<session>/{sources,artifacts}.json` — never the live store for new sessions.
   `console.db` is `0600`, WAL verified, and errors that used to name `launches.jsonl` now name `console.db`.
+  The loop never trims or deletes `memory/transcript.json`: on a provider `context-overflow` it adds one
+  factual `[harness]` note and retries the next request with a bounded view (system + most recent 8
+  messages) while the file stays as the model left it; a second overflow on that view fails the run with the
+  typed error. The console's read model only reads the transcript; model/environment split:
+  [Freehand check (agent loop)](../docs/architecture.md#freehand-check-agent-loop).
 - Security: provider/MCP credential values live only in the console secret store (`0600` files in a `0700`
   dir, outside `$LIMES_HOME`, never mounted into a session), are owned solely by `console/durable/secrets.mbt`
   since wave 5 (writes only from the person-authenticated registry API; reads only via core's

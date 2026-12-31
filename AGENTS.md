@@ -578,11 +578,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
 - **The host decides nothing about the task.** No per-command approval, fixed command timeout
   or task policy in the gateway; refusals belong in the environment (no credential, no route, a
   throwaway workspace). The model sets `timeout_s` within the environment's 1–86400 bound; 120
-  is only the default when it omits the field. A host-side compactor that rewrites the model's
-  memory is a bug.
+  is only the default when it omits the field. No host-side or loop compactor rewrites the
+  model's memory: on a provider context overflow the guest retries once with a bounded request
+  view, leaves the transcript unchanged and adds a factual note; the model edits its own memory
+  ([architecture — Freehand check (agent loop)](docs/architecture.md#freehand-check-agent-loop)).
 - **The exec record (`exec.jsonl`) is the host's word, not proof against a hostile model.**
 - **Freehand: the model decides the task; the environment supplies facts and bounds.** No
-  planner, compactor, per-command approval, hidden prompt policy, automatic capture of model
+  planner, memory compactor (loop or host), per-command approval, hidden prompt policy, automatic capture of model
   behaviour (for example "this command worked, make it a tool"), or auto-curated
   source/tool choice. Host records are host-owned facts; model-visible feedback (errors,
   limits, capability denials, validation results) is fact, not task policy. Every new

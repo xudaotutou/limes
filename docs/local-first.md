@@ -962,6 +962,15 @@ project is refused with `400` naming the grant rather than silently doing nothin
 and `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update), so a shell session's grant says it may write; that write
 targets the ephemeral copy, not the seed or a host folder.
 
+### Memory and context overflow
+
+The model owns `memory/transcript.json`; the loop reads it fresh at the top of every turn and writes back what the model left, so the
+model's edits win (the console's read model only reads it). There is no threshold compaction, automatic summariser or old-message
+deletion. On a provider `context-overflow` the loop appends one factual `[harness]` note and sends the next request as a bounded view
+(system + the most recent 8 messages) for that request only; the transcript keeps every message. If the bounded view overflows again,
+the run fails with the typed error rather than deleting memory; the model edits its own memory if it wants future calls smaller.
+Model/environment split: [architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
+
 ### Limits and environment
 
 | variable | default | what it bounds |

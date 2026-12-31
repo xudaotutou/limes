@@ -124,7 +124,7 @@ One WIT call (`llm.complete(messages) -> string`) hides provider differences. Tw
 | usage named `prompt/completion` or `input/output`, cache fields, a gateway-reported `cost` | one usage record; a reported cost is trusted over the price table |
 | `system` inside `messages` vs. a top-level field | moved to the top level for Anthropic, where `max_tokens` is also required |
 | HTTP 429/5xx/connect errors | retried with exponential backoff, honouring `Retry-After` (`LIMES_LLM_RETRIES`, default 3) |
-| HTTP 400 saying the context is too long | a typed `context-overflow`: the guest trims its memory and retries once |
+| HTTP 400 saying the context is too long | a typed `context-overflow`: the guest retries once with a bounded request view (system + recent messages); the transcript is unchanged |
 
 Errors reach the guest with a stable prefix — `rate-limit`, `auth`, `model-not-found`, `context-overflow`, `bad-request`, `upstream`, `network`, `protocol` — so it reacts instead of guessing from status codes. The context window comes from the endpoint, not a compiled table: `limes models` lists what the endpoint offers (id, context, price per 1M), and the budget uses the configured model's `context_length`. A gateway-reported cost beats `LIMES_PRICE_*`.
 
@@ -710,10 +710,10 @@ Every one of those signatures is a deliberate choice, not a convenience:
 - **`work.spawn` gives the model a handle, not a scheduler.** Background work is started, polled, waited on and cancelled by the model. The host owns the process: `cancel` and a task's deadline kill its whole process group, and a session never ends with a live task behind it. A command's output goes to `log/tasks/<id>.out`, not the reply, so polling does not grow the transcript; the model reads it with `$LIMES_SESSION_DIR/log/tasks/<id>.out` (spawn/wait/all show that readable form). Both `kind:"shell"` and `kind:"agent"` accept `workdir`: on the local runtime it must stay inside the task working directory (relative, or absolute within it; created if missing; `..` and symlinks refused; agent tasks resolve it synchronously before the task is recorded), and local shell tasks run there; a remote shell task takes an absolute sandbox path (relative is refused) passed to the provider as `cwd` (OpenSandbox; no host-side creation/containment, provider-defined behavior). A plain `exec` with `"background":true` is shorthand for a shell task; `stop_on`/`hang_s`/`stream` with it are rejected (`bad-background`) rather than silently dropped, because a task has no output watcher. A task that hits its `timeout_s` ends `Cancelled` (like `cancel`); partial output stays in its log and, on the local runtime, the log ends with `[killed after Ns timeout]` (a remote provider reports its own state/URL).
 - **One lifecycle, two kinds.** `kind: "shell"` is a command (spends CPU); `kind: "agent"` is another instance of this agent with its own context and session directory (spends tokens every turn). They share spawn/poll/wait/cancel/all because the lifecycle is identical — two copies would duplicate every cap, cleanup path and bug. `kind` tells the model which cost it is buying.
 - **Agent tasks are opt-in per run (`limes run --allow-subagents`), and off otherwise.** With the flag off the prompt omits sub-agents (374 words instead of 490), the guest refuses an `agent` spawn locally *before* calling the host, and the host refuses it again if anything bypasses that — the refusal says only "not available in this session", never the switch's name. `LIMES_SUBAGENTS` is deliberately **ignored** (an inherited environment must not start a second loop); enabling it is a CLI argument, and `limes doctor` says so when set. Measured: four sub-agents plus the parent ran on **10 threads** before M0; M0 gives each agent job its own worker thread, bounded by `LIMES_MAX_SUBAGENTS`. `spawn` takes an optional `workdir`: sub-agents share the parent's directory by default, and concurrent read-modify-write loses updates silently (measured: 200-increment counter ended at 101; two `git commit`s collided on `.git/index.lock`).
-- **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves as one value, so the interface suggests nothing about when or what to forget. The model also reaches the same file directly: every command runs with `LIMES_TRANSCRIPT` pointing at it, and the transcript is re-read from disk at the top of every turn, so an edit made with `jq`/`sed` is what the model sees next — the harness never overwrites it.
+- **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves as one value, so the interface suggests nothing about when or what to forget. The model also reaches the same file directly: every command runs with `LIMES_TRANSCRIPT` pointing at it, and the transcript is re-read from disk at the top of every turn, so an edit made with `jq`/`sed` is what the model sees next — the harness never overwrites it. Size is never a reason for the loop to delete messages: on a provider `context-overflow` it sends a bounded request view and leaves the transcript untouched with a factual note.
 - **`state.usage()` reports numbers, never advice — and the model can read them.** Every observation ends with one line: turn, message count, context size against the model's own limit, cumulative tokens, cumulative cost, elapsed time. The host never says "you should compact now"; it says what was spent.
 
-There is **no threshold compaction**. An earlier version trimmed to the last 12/24 messages at 75%/90% of the window — exactly the preset Freehand's ablation measured as +19% cost at unchanged accuracy. It is gone: the only automatic trim left is the one-shot fallback when the provider itself answers "context too long".
+There is **no compaction of memory**. An earlier version trimmed to the last 12/24 messages at 75%/90% of the window — exactly the preset Freehand's ablation measured as +19% cost at unchanged accuracy — and a later one-shot fallback rewrote the transcript when the provider answered "context too long". Both are gone. The only size fallback left is a bounded **request** view on provider `context-overflow`: the next call sends the system message + the most recent messages and a factual note, while the transcript file stays exactly as the model left it; the model edits its transcript if it wants future calls smaller. If the bounded request overflows again, the run fails with the typed error rather than deleting memory. Full model/environment split: [Freehand check (agent loop)](#freehand-check-agent-loop).
 
 ### Agent shell contract
 
@@ -914,6 +914,8 @@ limes run "task"                      ← one process, one root session, one Sto
                        the deadline kills the group
                        (SIGTERM, 250 ms grace, SIGKILL), results in input order
               retry → the typed reason goes back as a `[harness]` message
+              context-overflow → retry once with system + recent messages only;
+                                 transcript unchanged + one `[harness]` fact
               re-read the transcript from disk   ← the model's own edits win
               append the observation + one status line, e.g.
                 [turn 4 | 9 msgs | ctx 18.4k/524.2k | 22.1k in / 640 out | $0.0031 | 4m12s]
@@ -923,6 +925,39 @@ limes run "task"                      ← one process, one root session, one Sto
 
 The host has no `for turn in …` loop. It calls `run` once; the loop is
 `kernel/agent/agent.mbt`.
+
+### Freehand check (agent loop)
+
+- **What stays with the model:** the task; every reply/action; whether to exec, batch, watch,
+  spawn, delegate (and which offered harness), wait/poll/cancel, or finish; the timeout; when
+  to read or rewrite its transcript and what memory to keep. The loop does not plan, choose a
+  tool, decide the task is done, compact memory, or retry a task after a refusal.
+- **What the harness profile is:** operator-loaded policy, not hidden host policy. The root
+  loop is the component the run started with; each harness adds only a prompt suffix and an
+  optional "say where you are" cadence line (the `plan` profile). It adds no import, capability,
+  budget rule or protocol change; the model chooses which offered harness runs a delegated
+  agent task, and name + component digest are recorded (not pinned, except the root digest).
+- **What the environment enforces:** the five typed imports and no WASI; the turn, spend,
+  task/sub-agent and output caps; protocol validation before execution; typed error prefixes
+  (`rate-limit`, `auth`, `model-not-found`, `context-overflow`, `bad-request`, `upstream`,
+  `network`, `protocol`, `truncated`, `tool-call`) returned as facts; `state.usage()` numbers.
+  Transport retries for 429/5xx/connect errors are bounded runtime reliability, not a task
+  retry. A `context-overflow` gets one bounded request view; the transcript is never trimmed.
+- **Memory ownership:** `memory.read`/`write` move the whole transcript and the loop re-reads
+  the file before and after every model call, so the model's edits win. There is no threshold
+  compaction and no overflow rewrite: the transcript stays as the model left it; the model gets
+  the status line and the `[harness]` note and edits its own memory. If the bounded request
+  overflows too, the run fails with the typed error.
+- **What the model sees:** its transcript/messages, command observations and status footer,
+  typed errors and `[harness]` notes, human lines, skills/tools/MCP notices, and the offered
+  harness hints. It does not see host journals/ledgers, gateway config, other sessions or the
+  host's own logs; those are host/person facts.
+- **Deliberately not added:** a planner or automatic compactor, automatic task retry/resume,
+  approval, hidden prompt strategy, automatic capture of a successful command as a tool, a hot
+  loop swap, a harness that changes schema/capabilities, or host rewriting of model source.
+  The control plane's durable/outbox Freehand rules are separate
+  ([ADR 0037 §Freehand check](adr/0037-durable-and-sqlite-layers.md#freehand-check)); the shell
+  contract's is [above](#agent-shell-contract).
 
 ### Why the ABI is async, and what it costs
 
