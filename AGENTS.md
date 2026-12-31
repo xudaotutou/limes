@@ -580,8 +580,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   throwaway workspace). The model sets `timeout_s` within the environment's 1–86400 bound; 120
   is only the default when it omits the field. No host-side or loop compactor rewrites the
   model's memory: on a provider context overflow the guest retries once with a bounded request
-  view, leaves the transcript unchanged and adds a factual note; the model edits its own memory
-  ([architecture — Freehand check (agent loop)](docs/architecture.md#freehand-check-agent-loop)).
+  view, leaves the transcript unchanged and adds a factual note; the model edits its own memory.
+  If the bounded request overflows too, the run ends with the typed error (memory kept, no third
+  attempt) ([architecture — Freehand check (agent loop)](docs/architecture.md#freehand-check-agent-loop)).
 - **The exec record (`exec.jsonl`) is the host's word, not proof against a hostile model.**
 - **Freehand: the model decides the task; the environment supplies facts and bounds.** No
   planner, memory compactor (loop or host), per-command approval, hidden prompt policy, automatic capture of model
@@ -815,13 +816,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1977`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1979`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1977** shell checks, **266** Rust tests,
+  and component version lines. Current v0.21.2: **1979** shell checks, **266** Rust tests,
   **850** MoonBit tests (wasm **117** / js **111** / native **622**; console **560** = src 98,
   server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**

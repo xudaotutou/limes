@@ -340,9 +340,12 @@ escape rejected without touching the session root, six nested-`LIMES_HOME` asser
 nested CLI run/summary, workdir cwd, hidden session records and home state, readable
 `$LIMES_TRANSCRIPT` inside the hidden home, writable workdir — and six same-home assertions
 for `LIMES_HOME == workdir`: run/summary/cwd, session records + private home trees +
-`console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable).
+`console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable),
+and `tests/llm_tests.sh` +2 test cases (21→23: the second-overflow scenario; the protocol
+unknown-action test expects `exec, task or done`, with `job`/`subagent` legacy aliases still
+accepted).
 Current totals: **850** MoonBit
-(wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1977** shell checks;
+(wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1979** shell checks;
 Node 151, production files 94,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged. Residual edges (no per-command
 `workdir`/`env` on `work.execute`/batch, now rejected; batch/task stop fields rejected; remote
@@ -367,18 +370,28 @@ messages were omitted from this request only. Your transcript file is unchanged 
 edit.") and sets a request-view flag so the NEXT `@llm.complete` payload is
 `@protocol.messages_json(@protocol.trim(msgs, 8))` (system + most recent 8 messages); the
 transcript keeps every message. A second `context-overflow` while the request view is bounded
-returns the typed error instead of deleting memory. `wire.trim` is request view only (its
+returns the typed error instead of deleting memory: the run exits 1 with `the model call failed:
+context-overflow`, the transcript still keeps every message (including the early output and the
+one `[harness]` note), the recovery request omits the oldest messages, and no third request is
+made. `wire.trim` is request view only (its
 comment says so). There is no threshold compaction, automatic summariser or old-message
 deletion; the model edits its own memory. The loop's `[harness]` notes now carry the factual
 wire wording: mixed batch `a batch is either all background or all foreground; mixed batches
 are rejected`, malformed batch `malformed batch: commands must be a list of command objects`,
-shell harness `a shell task has no harness field`. Tests: `tests/llm_tests.sh` (run by `just
-test`/`just check`) stays at **21** (same 3 overflow checks, new labels); its overflow
+shell harness `a shell task has no harness field`. The protocol unknown-action message is
+corrected to `unknown-action: action must be exec, task or done, got: <x>`; canonical actions
+are `exec`, `task` and `done`, `job` and `subagent` remain accepted legacy aliases, and `retry`
+is the rejection envelope. Tests: `tests/llm_tests.sh` (run by `just
+test`/`just check`) goes **21→23** (same 3 overflow checks plus the second-overflow scenario,
+new labels); its first overflow
 scenario runs five exec turns, a 400 overflow and done and asserts run exit 0, summary
 `recovered without deleting memory`, and `context overflow keeps memory and retries with a
 bounded request` = `yes|no|yes|yes|7` (`kept-early` in the transcript, absent from the recovery
-request, note in both, 7 requests); the old "recovered after trimming"/"trimmed its memory and
-said so" labels are gone. No count changes (shell **1977**, MoonBit **850**, Rust **266**). Full
+request, note in both, 7 requests); the second-overflow scenario asserts `a second context
+overflow fails the run with the typed error` = `1|yes` and `a second overflow keeps memory and
+makes no third request` = `yes|yes|no|7`; the old "recovered after trimming"/"trimmed its memory
+and said so" labels are gone. Shell goes **1977→1979**; MoonBit **850** and Rust **266** are
+unchanged. Full
 model/environment split:
 [architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
 `scripts/check-console-layers.sh` gates the SQLite/core/@db rules and core's no-`@fs` rule, and holds the

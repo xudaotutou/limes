@@ -930,9 +930,7 @@ test "step: an unknown action is rejected" {
   let out = @protocol.step(1, 0, 0, "{\"action\":\"dance\"}")
   assert_eq(
     reason_of(out),
-    Some(
-      "unknown-action: action must be exec, job, subagent or done, got: dance",
-    ),
+    Some("unknown-action: action must be exec, task or done, got: dance"),
   )
 }
 

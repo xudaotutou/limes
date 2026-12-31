@@ -35,9 +35,11 @@ they settled. Current track and next come first, then release history, then refu
   stop) while the WIT state stays `Cancelled` and the model still sees only its log marker —
   the ledger/journal facts are host/person facts, with no auto-retry/auto-cancel decision; and
   the agent-kernel Freehand-alignment (memory/overflow) follow-up keeps the transcript untouched
-  on provider `context-overflow` (one bounded request view + factual note; a second overflow is
-  the typed error; no compactor/summariser) and aligns the loop's `[harness]` notes, with the
-  LLM suite still at 21 and new overflow labels; see
+  on provider `context-overflow` (one bounded request view + factual note; a second overflow
+  fails with the typed error, keeps memory and makes no third request; no compactor/summariser),
+  aligns the loop's `[harness]` notes, and corrects the protocol unknown-action message to
+  `exec, task or done` (legacy `job`/`subagent` aliases still accepted), with the LLM suite
+  **21→23** and new overflow labels; see
   [architecture — Agent shell contract](architecture.md#agent-shell-contract) and
   [Freehand check (agent loop)](architecture.md#freehand-check-agent-loop)).
   Next track: security and
@@ -147,11 +149,11 @@ launcher **148**, session 41, db **58**, repo **3**, durable **42**; native **62
 tests: db +1, repo +1, durable +5, server +9); shell **1931**,
 Node **151**, production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94 unchanged
 (wave-6 figures; the agent bash basics closure and its P0/P1 containment, residual-closure,
-nested-bwrap, Freehand-alignment, timeout-fact and home==workdir private-state-hiding
-follow-ups below add 1 kernel prompt test,
-1 Rust host unit test, 31 `tests/host_tests.sh` assertions and 15
+nested-bwrap, Freehand-alignment, timeout-fact, home==workdir private-state-hiding and
+agent-kernel edge follow-ups below add 1 kernel prompt test,
+1 Rust host unit test, 31 `tests/host_tests.sh` assertions, 15
 `tests/local_sandbox_tests.sh` bwrap
-assertions — current totals **850** MoonBit / **266** Rust / **1977** shell).
+assertions and 2 `tests/llm_tests.sh` checks — current totals **850** MoonBit / **266** Rust / **1979** shell).
 Compatibility: an older wave-5 v7 console treats `sync_tool_active` as an unknown action failed fact
 and does not maintain active dirs (no data loss; keep the pre-upgrade backup). Remaining: the
 **remaining** main file store (`files.mbt`,
@@ -297,9 +299,11 @@ concurrency/real-runtime coverage are still open.
   `console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable;
   the extended bwrap unit test — home==workdir cases, `--ro-bind /dev/null` file bind,
   `keep.txt` not hidden — and the timeout-fact assertions in the existing host tests add no
-  Rust test function, so Rust stays 266).
+  Rust test function, so Rust stays 266); `tests/llm_tests.sh` adds **2** test cases (21→23: the
+  second-overflow typed error and memory-kept/no-third-request checks; the protocol
+  unknown-action test expects `exec, task or done` with `job`/`subagent` legacy aliases).
   Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console 560 unchanged), **266**
-  Rust, **1977** shell checks; Node 151, production 94, layer 7 `ok`/94/8 and security 6 ok/94
+  Rust, **1979** shell checks; Node 151, production 94, layer 7 `ok`/94/8 and security 6 ok/94
   unchanged.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
@@ -1851,19 +1855,32 @@ trims or rewrites the transcript. On a provider `context-overflow`, the loop app
 from this request only. Your transcript file is unchanged and is yours to edit." — and sends
 the NEXT request as a bounded view (system + the most recent 8 messages) via
 `@protocol.trim`, used for that request only; the transcript keeps every message. If the
-bounded view also overflows, the run fails with the typed error rather than deleting memory.
-There is no threshold compaction, automatic summariser or old-message deletion; the model edits
-its own memory. `wire.trim`'s comment now says request view only. The loop's stale advisory
-strings are aligned with the factual wire errors: a mixed batch is `a batch is either all
-background or all foreground; mixed batches are rejected`, a malformed batch is `malformed
-batch: commands must be a list of command objects`, and a shell task naming a harness gets `a
-shell task has no harness field`. `tests/llm_tests.sh` now runs five exec turns, a 400 overflow
-and done, checks the run exits 0 with summary `recovered without deleting memory`, and checks
-`context overflow keeps memory and retries with a bounded request` = `yes|no|yes|yes|7`
-(`kept-early` kept in the transcript, absent from the recovery request, the note in both, 7
-requests); the old "recovered after trimming"/"trimmed its memory and said so" labels are gone.
-The LLM suite stays at **21** (same 3 overflow checks, new labels); counts are unchanged.
-Full model/environment split: [Freehand check (agent loop)](architecture.md#freehand-check-agent-loop)
+bounded view also overflows, the run exits 1 with `the model call failed: context-overflow`
+rather than deleting memory: the transcript still keeps every message (including the early
+output and the one `[harness]` note), the recovery request omits the oldest messages, and no
+third request is made. There is no threshold compaction, automatic summariser or old-message
+deletion; the model edits its own memory. `wire.trim`'s comment now says request view only. The
+loop's stale advisory strings are aligned with the factual wire errors: a mixed batch is `a
+batch is either all background or all foreground; mixed batches are rejected`, a malformed
+batch is `malformed batch: commands must be a list of command objects`, and a shell task
+naming a harness gets `a shell task has no harness field`. The protocol's unknown-action
+message is corrected to `unknown-action: action must be exec, task or done, got: <x>`
+(previously it listed `job` and `subagent` alongside the canonical actions); canonical actions
+are `exec`, `task` and `done`, `job` and `subagent` remain accepted legacy aliases, and
+`retry` is the rejection envelope.
+`tests/llm_tests.sh` now runs five exec turns, a 400 overflow and done, checks the run exits 0
+with summary `recovered without deleting memory`, and checks `context overflow keeps memory
+and retries with a bounded request` = `yes|no|yes|yes|7` (`kept-early` kept in the transcript,
+absent from the recovery request, the note in both, 7 requests); the old "recovered after
+trimming"/"trimmed its memory and said so" labels are gone. A second-overflow scenario answers
+`context-overflow` twice (full request, then bounded recovery request): the run exits 1 with
+stderr `the model call failed: context-overflow`, the transcript keeps every message including
+`kept-early` and one note, the recovery request lacks `kept-early`, and exactly 7 requests are
+made (no third attempt); `a second context overflow fails the run with the typed error` =
+`1|yes` and `a second overflow keeps memory and makes no third request` = `yes|yes|no|7`. The
+LLM suite goes **21→23** (same 3 overflow checks plus the second-overflow scenario, new
+labels) and shell goes **1977→1979**; no other count changes. Full model/environment split:
+[Freehand check (agent loop)](architecture.md#freehand-check-agent-loop)
 (the architecture also records the `context-overflow` line in the step-flow diagram and the
 request-view table row).
 
@@ -1919,22 +1936,27 @@ root; six nested-`LIMES_HOME` assertions covering the nested CLI run/summary, wo
 hidden session records and home state, readable `$LIMES_TRANSCRIPT` inside the hidden home, and
 a writable workdir; six same-home assertions for `LIMES_HOME == workdir` covering the
 run/summary/cwd, hidden session records + private home trees + `console.db`, readable
-`$LIMES_TRANSCRIPT`, and the model's own `keep.txt` writable; 1931→1977). The host stop test waits for `host.pid` before `limes stop` (load-robust).
+`$LIMES_TRANSCRIPT`, and the model's own `keep.txt` writable), and 2 `tests/llm_tests.sh` checks (21→23: the second-overflow
+typed-error and memory-kept/no-third-request checks); 1931→1979). The host stop test waits for `host.pid` before `limes stop` (load-robust).
 The replaced protocol test covers strict rejections (including mixed batches, non-spawn
 `workdir`, `done` extras and watch-field presence) with the factual
 `bad-batch-mix`/`bad-background`/`bad-batch-background` strings, and the accepted forms
 (homogeneous all-background/all-foreground batches, per-command batch `background`, task
-`workdir`, `null`/false); the bwrap unit tests cover refusing an in-session/symlinked workdir or session
+`workdir`, `null`/false); the unknown-action test expects `unknown-action: action must be
+exec, task or done, got: <x>` (with `job`/`subagent` legacy aliases still accepted); the bwrap
+unit tests cover refusing an in-session/symlinked workdir or session
 directory, and the extended `a_session_inside_the_workdir_is_bound_after_the_workdir` test pins
 `hidden_paths`, the `LIMES_HOME == workdir` private-tree cases, the `--ro-bind /dev/null` file
 bind, `keep.txt` not hidden, the work bind → home tmpfs → memory bind order and that the
 session root is never bound (no new Rust test function, so Rust stays 266; the two timeout-fact
 assertions extend the existing host tests). The **agent-kernel Freehand-alignment
-(memory/overflow)** follow-up changes no count: the LLM suite stays at **21** (same 3
-overflow checks, new labels; `context overflow keeps memory and retries with a bounded request`
-= `yes|no|yes|yes|7`, transcript kept, bounded request view), and the loop's `[harness]` notes
-use the factual wire wording. Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console **560**
-unchanged), **266** Rust, **1977** shell checks; Node **151**, UI 111/1,593, golden 43, ADRs 37,
+(memory/overflow)** follow-up moves the LLM suite **21→23** (same 3 overflow checks plus the
+second-overflow typed-error scenario, new labels; `context overflow keeps memory and retries
+with a bounded request` = `yes|no|yes|yes|7`, transcript kept, bounded request view; second
+overflow keeps memory, exits 1 with `the model call failed: context-overflow`, 7 requests and
+no third attempt), and the loop's `[harness]` notes use the factual wire wording. Current
+totals: **850** MoonBit (wasm 117 / js 111 / native 622; console **560**
+unchanged), **266** Rust, **1979** shell checks; Node **151**, UI 111/1,593, golden 43, ADRs 37,
 production files **94**, layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged.
 
 ## v0.21.2 — MCP tool discovery

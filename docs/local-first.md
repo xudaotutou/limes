@@ -968,8 +968,12 @@ The model owns `memory/transcript.json`; the loop reads it fresh at the top of e
 model's edits win (the console's read model only reads it). There is no threshold compaction, automatic summariser or old-message
 deletion. On a provider `context-overflow` the loop appends one factual `[harness]` note and sends the next request as a bounded view
 (system + the most recent 8 messages) for that request only; the transcript keeps every message. If the bounded view overflows again,
-the run fails with the typed error rather than deleting memory; the model edits its own memory if it wants future calls smaller.
-Model/environment split: [architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
+the run exits 1 with `the model call failed: context-overflow` rather than deleting memory; the transcript still keeps every message
+(including the early output and the one `[harness]` note), the recovery request omits the oldest messages, and no third request is made.
+The model edits its own memory if it wants future calls smaller. Wire actions are canonical `exec`, `task` and `done`; `job` and
+`subagent` remain accepted legacy aliases, and an unknown action is refused with `unknown-action: action must be exec, task or done,
+got: <x>` (`retry` is the rejection envelope). Model/environment split:
+[architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
 
 ### Limits and environment
 
@@ -1305,19 +1309,22 @@ the managed toolhost's `tools/state/idempotency.json`).
   candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
   console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
   change; wave-6 package tests are **db 58, repo 3, durable 42, server 104** with console **560** and native **622**. The **agent bash
-  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment, timeout-fact
-  and home==workdir private-state-hiding follow-ups)
+  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment, timeout-fact,
+  home==workdir private-state-hiding and agent-kernel edge follow-ups)
   then adds 1 kernel prompt test, 1 Rust host unit test, 31 `tests/host_tests.sh` assertions (234 `ok` lines; the previous 29 plus the
   two timeout-fact checks — `timed_out: true` in journal and task ledger on a timeout, absent on an explicit cancel; the host timeout
   test observes the deadline through `task all` alone — alongside the
   `task all` paths for a finished agent task, running and cancelled tasks, an all-background batch's two tasks/logs and `task all`
-  entries, and a no-blank-line timed-out task log) and 15 `tests/local_sandbox_tests.sh` bwrap assertions (63 `ok` lines with bwrap;
-  the previous 9 plus six same-home assertions for `LIMES_HOME == workdir`; the protocol and prompt tests were updated with the factual
+  entries, and a no-blank-line timed-out task log), 15 `tests/local_sandbox_tests.sh` bwrap assertions (63 `ok` lines with bwrap;
+  the previous 9 plus six same-home assertions for `LIMES_HOME == workdir`), and 2 `tests/llm_tests.sh` checks (21→23; the
+  second-overflow scenario: `a second context overflow fails the run with the typed error` (`1|yes`) and `a second overflow keeps
+  memory and makes no third request` (`yes|yes|no|7`); the protocol unknown-action test expects `exec, task or done` with `job`/
+  `subagent` still accepted legacy aliases; the protocol and prompt tests were updated with the factual
   wording/error strings
   and no-workflow-advice checks, the timeout-fact assertions extend the existing host tests, the Rust timeout test asserts the exact
   output, and the bwrap unit test was extended, so
   MoonBit 850 and Rust 266 are unchanged), so current totals are **850** MoonBit (wasm 117 / js 111 / native 622; console 560
-  unchanged), **266** Rust and **1977** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
+  unchanged), **266** Rust and **1979** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
   ok/94.
 - **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
   workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use

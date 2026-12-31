@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1977 shell checks + 266 Rust tests + 850 MoonBit tests, all offline
+just check   # 1979 shell checks + 266 Rust tests + 850 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,9 +27,9 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1977** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1979** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the shell total to 1931; waves 4, 5 and 6 add no shell check or gate line; the **agent bash basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment, timeout-fact and home==workdir private-state-hiding follow-ups) adds **31** assertions in `tests/host_tests.sh` (234 `ok` lines in that suite) — stdin EOF on plain exec and on a batch command, partial output + deadline marker on a plain timeout and on a batch timeout, a shell task's `workdir` run + parent untouched, `$LIMES_WORKDIR` parity for plain exec and a shell task, escaping shell/agent workdirs rejected with no side effects, a rejected workdir starts no task and creates no agent session, unsupported exec/batch/task fields (including a mixed background/foreground batch and a non-spawn task `workdir`) rejected with reasons and no command run, a timed-out task log keeping partial output and ending with the deadline marker without a blank line, an explicit cancel's log leaving no timeout marker, a timed-out task recording `"timed_out": true` in the journal and task ledger, an explicit cancel recording no `timed_out` in either, `journal` `task.requested` carrying the requested `workdir` (`.data.workdir`), `task all` naming a finished shell task's log path once plus a finished agent task (`$LIMES_SESSION_DIR/agents/agent-1`), a running task and a cancelled task (`$LIMES_SESSION_DIR/log/tasks/1.out`), an all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both logs and both `task all` entries, the `$LIMES_SESSION_DIR/log/tasks/<id>.out` path displayed/readable, and `background:true` + `stop_on` rejection + command not run — plus **15** bwrap assertions in `tests/local_sandbox_tests.sh` (63 `ok` lines with bwrap; a task workdir runs in its subdirectory, the session root stays hidden, an escaping workdir is rejected without touching the session root, six nested-`LIMES_HOME` assertions: the nested CLI run finishes and prints its summary with the workdir as cwd, session records and home state stay hidden behind the fresh tmpfs, `$LIMES_TRANSCRIPT` stays readable inside the hidden home, and the workdir remains writable; and six same-home assertions for `LIMES_HOME == workdir`: the run/summary/cwd, session records + private home trees + `console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable), taking the total to **1977**),
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 123 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref; ADR 0037 adds 6 `journal_tests.sh` checks — 27 ok lines there — and the layer gate's 7 `ok` lines — the 7th is wave 3's core `@fs`-free rule, taking the shell total to 1931; waves 4, 5 and 6 add no shell check or gate line; the **agent bash basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment, timeout-fact, home==workdir private-state-hiding and agent-kernel edge follow-ups) adds **31** assertions in `tests/host_tests.sh` (234 `ok` lines in that suite) — stdin EOF on plain exec and on a batch command, partial output + deadline marker on a plain timeout and on a batch timeout, a shell task's `workdir` run + parent untouched, `$LIMES_WORKDIR` parity for plain exec and a shell task, escaping shell/agent workdirs rejected with no side effects, a rejected workdir starts no task and creates no agent session, unsupported exec/batch/task fields (including a mixed background/foreground batch and a non-spawn task `workdir`) rejected with reasons and no command run, a timed-out task log keeping partial output and ending with the deadline marker without a blank line, an explicit cancel's log leaving no timeout marker, a timed-out task recording `"timed_out": true` in the journal and task ledger, an explicit cancel recording no `timed_out` in either, `journal` `task.requested` carrying the requested `workdir` (`.data.workdir`), `task all` naming a finished shell task's log path once plus a finished agent task (`$LIMES_SESSION_DIR/agents/agent-1`), a running task and a cancelled task (`$LIMES_SESSION_DIR/log/tasks/1.out`), an all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both logs and both `task all` entries, the `$LIMES_SESSION_DIR/log/tasks/<id>.out` path displayed/readable, and `background:true` + `stop_on` rejection + command not run — plus **15** bwrap assertions in `tests/local_sandbox_tests.sh` (63 `ok` lines with bwrap; a task workdir runs in its subdirectory, the session root stays hidden, an escaping workdir is rejected without touching the session root, six nested-`LIMES_HOME` assertions: the nested CLI run finishes and prints its summary with the workdir as cwd, session records and home state stay hidden behind the fresh tmpfs, `$LIMES_TRANSCRIPT` stays readable inside the hidden home, and the workdir remains writable; and six same-home assertions for `LIMES_HOME == workdir`: the run/summary/cwd, session records + private home trees + `console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable), and **2** LLM-suite checks in `tests/llm_tests.sh` (21→23; the second-overflow scenario: `a second context overflow fails the run with the typed error` (`1|yes`) and `a second overflow keeps memory and makes no third request` (`yes|yes|no|7`)), taking the total to **1979**),
 **266** Rust tests (wave 6's 265 + the host unit test `plain_exec_deadline_timeout_keeps_partial_output`), **850** MoonBit tests on main (wasm **117**, js **111**, native **622**; console **560**
 = src 98, server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; wave 5 moved 10 tests from launcher to durable with no net total change: launcher −6 tools −4 secrets, durable +6 tools +4 secret write/delete; the Windows-safe test port then splits two skill-symlink assertions into their own `#cfg(not(platform="windows"))` tests, adding launcher +2; wave 6 adds **16** tests: db +1, repo +1, durable +5 and server +9, taking the total to 849 and native to 622; the **agent bash basics closure** then adds **1** kernel prompt-contract test `prompt: bash basics are stated honestly` — kernel tests run wasm only, so wasm is 117 and native stays 622 — taking the total to **850**), **111** UI js tests, **1,593**
 wire assertions, **151** Node bridge/launcher tests (`bun test tools/limes-launcher/test`;
@@ -49,7 +49,10 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
 [What is not run locally](#what-is-not-run-locally).
 ## Offline suites
 - **Protocol and loop checks**: the kernel fixture's ABI and zero imports, action
-  validation and clamping, the `exec` stop/hang/stream fields (`stop_on` as a string or a
+  validation and clamping (canonical actions are `exec`, `task` and `done`; `job` and
+  `subagent` remain accepted legacy aliases; an unknown action is refused with
+  `unknown-action: action must be exec, task or done, got: <x>`, and `retry` is the rejection
+  envelope), the `exec` stop/hang/stream fields (`stop_on` as a string or a
   list, the per-pattern and per-list limits, `hang_s` range, `stream` type and typed
   rejections), batch validation (empty, oversized, missing shell, timeout clamping),
   background flags and the `job` action (ops, ids, timeout clamping), the `background:true`
@@ -363,19 +366,26 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   the command ends shows up in text mode while the session is still running, `--json` stays
   parseable line by line, and the final command row is still printed afterwards.
 - **The HTTP surface**, against a local mock endpoint: request shape, usage decoding, errors.
-- **The model layer** (the 21-test LLM suite): a 429 is retried and `Retry-After` honoured, a
+- **The model layer** (the 23-test LLM suite): a 429 is retried and `Retry-After` honoured, a
   400 is not retried and is classified, a truncated reply becomes a correction instead of a
   dead run, and `context overflow keeps memory and retries with a bounded request` =
   `yes|no|yes|yes|7` (five exec turns then a 400 overflow then done: `kept-early` stays in the
   transcript, is omitted from the recovery request, the factual `[harness]` note is in both,
   and 7 requests are made; the run exits 0 with summary `recovered without deleting memory`;
   the transcript is unchanged and the next request is a bounded view of system + the most
-  recent 8 messages; a second overflow on that bounded view is the typed error); the Anthropic
+  recent 8 messages). A **second-overflow** scenario answers `context-overflow` twice (full
+  request, then bounded recovery request): the run exits 1 with stderr `the model call failed:
+  context-overflow`; the transcript still keeps every message including `kept-early` and one
+  `[harness] ... omitted from this request only` note; the recovery request lacks `kept-early`;
+  and exactly 7 requests were made (no third attempt) — `a second context overflow fails the
+  run with the typed error` (`1|yes`) and `a second overflow keeps memory and makes no third
+  request` (`yes|yes|no|7`). The Anthropic
   shape sends `system` at the top level with `max_tokens` and reads its blocks/usage, and
   `limes models` reports the endpoint's context windows. Memory ownership and the
   bounded-request fallback are the
   [Freehand check (agent loop)](architecture.md#freehand-check-agent-loop); there is no
-  threshold compaction, automatic summariser or old-message deletion.
+  threshold compaction, automatic summariser or old-message deletion, and a failed run keeps
+  the model's memory and fails honestly.
 - **Workspace hygiene**: the scanner catches `.env*`, private keys, `.npmrc`,
   `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
   tree, skips `node_modules`, and `deploy/container/run.sh` actually consults it (pinned, because a
@@ -597,14 +607,16 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   (`outbox` 7→13 and `tool_control` 6→9); console **560**, native **622**, MoonBit **849**; shell
   **1931**/Node **151** unchanged; production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94.
   (Wave-6 figures; the agent bash basics closure and its P0/P1 containment, residual-closure,
-  nested-bwrap, Freehand-alignment, timeout-fact and home==workdir private-state-hiding
-  follow-ups after it add 1 kernel prompt
-  test, 1 Rust unit test, 31 `tests/host_tests.sh` assertions and 15
+  nested-bwrap, Freehand-alignment, timeout-fact, home==workdir private-state-hiding and
+  agent-kernel edge follow-ups after it add 1 kernel prompt
+  test, 1 Rust unit test, 31 `tests/host_tests.sh` assertions, 15
   `tests/local_sandbox_tests.sh` bwrap
-  assertions — current totals **850** MoonBit / **266** Rust / **1977** shell, console still
-  **560**, Node **151**. The separate **agent-kernel Freehand-alignment (memory/overflow)**
-  follow-up changes no count: the LLM suite stays at **21** (same 3 overflow checks, new
-  labels/behavior), and the loop never trims the transcript.)
+  assertions and 2 `tests/llm_tests.sh` checks
+  — current totals **850** MoonBit / **266** Rust / **1979** shell, console still
+  **560**, Node **151**. The **agent-kernel Freehand-alignment (memory/overflow)** follow-up
+  moves the LLM suite **21→23** (same 3 overflow checks plus the second-overflow typed-error
+  scenario, new labels), and the loop never trims the transcript; the protocol unknown-action
+  message now names `exec, task or done` (with `job`/`subagent` legacy aliases still accepted).)
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest, translates the
   manifest's deny-by-default permissions into a moonrun policy, and exposes the artifact over
@@ -1004,17 +1016,21 @@ Docker smoke; the offline suites above are the wave-5 evidence and CI `packaging
   and a timed-out task log with output then marker and no blank line) and **15** bwrap assertions
   in
   `tests/local_sandbox_tests.sh` (63 `ok` lines with bwrap; the previous 9 plus six same-home
-  assertions for `LIMES_HOME == workdir`; shell **1931→1977**, from the P0/P1 containment,
-  residual-closure, nested-bwrap, Freehand-alignment, timeout-fact and home==workdir
-  private-state-hiding follow-ups; the protocol
+  assertions for `LIMES_HOME == workdir`; plus **two** checks in `tests/llm_tests.sh` (21→23:
+  the second-overflow scenario) and the protocol unknown-action message correction
+  (`exec, task or done`; `job`/`subagent` legacy aliases still accepted); shell
+  **1931→1979**, from the P0/P1 containment, residual-closure, nested-bwrap,
+  Freehand-alignment, timeout-fact, home==workdir private-state-hiding and agent-kernel edge
+  follow-ups; the protocol
   and prompt tests were updated with the factual wording/error strings and no-workflow-advice
   checks, the Rust timeout test now asserts the exact marker output, the timeout-fact assertions
   extend the existing host tests (no new Rust test function), and the bwrap unit test was
   extended (home==workdir cases, `/dev/null` file bind, `keep.txt` not hidden), so MoonBit
   **850** and Rust **266** are unchanged); Node **151**, production files **94**, layer gate 7 `ok`/94/8 and
   security gate 6 ok/94 are unchanged. The **agent-kernel Freehand-alignment (memory/overflow)**
-  follow-up also changes no count: the LLM suite stays at **21** (same 3 overflow checks,
-  new labels; the transcript is kept and the next request is a bounded view), and the loop's
+  follow-up adds the second-overflow coverage and moves the LLM suite 21→23 (same 3 overflow
+  checks, new labels; the transcript is kept and the next request is a bounded view; a second
+  overflow fails with the typed error, memory kept, no third attempt), and the loop's
   `[harness]` notes use the factual wire wording. ADR 0037 Phase 1 added server +3 (`audit_sink_wbtest.mbt`) and launcher +2
   (resume argv / K8s refusal; toolhost state assertions extend existing tests), Rust host +2
   (`journal.rs`), and shell +12 (6 `journal_tests.sh` + 6 layer-gate `ok` lines). The wave-2
@@ -1316,7 +1332,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1977** shell checks in `just check`).
+  assertions (part of the **1979** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test

@@ -160,7 +160,7 @@ mock-tested client are not a property.
   trees/`console.db` hidden while the model's own file stays writable), one Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt
   test (including no-workflow-advice checks); current totals **850** MoonBit (wasm 117 / js 111 /
-  native 622), **266** Rust, **1977** shell checks.
+  native 622), **266** Rust, **1979** shell checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).
@@ -1075,10 +1075,11 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
 
 - **Provider context-overflow recovery is a bounded request, not a memory rewrite.** On a
   provider `context-overflow` the loop retries once with system + the most recent 8 messages
-  and a factual note; the transcript file is unchanged. If that bounded request also overflows
-  (for example a single huge recent message), the run fails with the typed error; the model
-  must edit its transcript to shrink it. There is no proactive/threshold compaction and no
-  automatic summariser.
+  and a factual note; the transcript file is unchanged (all messages plus the note are kept).
+  If that bounded request also overflows (for example a single huge recent message), the run
+  fails with the typed error after 7 requests; there is no third attempt and no memory
+  deletion, so the model must edit its transcript to shrink it before a later run. There is no
+  proactive/threshold compaction and no automatic summariser.
 - **The transcript has two names, and the old one is a symlink.** It lives in `<session>/memory/transcript.json`
   (mounted into the sandbox); `<session>/transcript.json` is a relative symlink written at run start for older
   readers or `cat`. A directory copied *without* preserving symlinks leaves both as regular files; the next

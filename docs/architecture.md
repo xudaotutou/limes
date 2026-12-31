@@ -124,7 +124,7 @@ One WIT call (`llm.complete(messages) -> string`) hides provider differences. Tw
 | usage named `prompt/completion` or `input/output`, cache fields, a gateway-reported `cost` | one usage record; a reported cost is trusted over the price table |
 | `system` inside `messages` vs. a top-level field | moved to the top level for Anthropic, where `max_tokens` is also required |
 | HTTP 429/5xx/connect errors | retried with exponential backoff, honouring `Retry-After` (`LIMES_LLM_RETRIES`, default 3) |
-| HTTP 400 saying the context is too long | a typed `context-overflow`: the guest retries once with a bounded request view (system + recent messages); the transcript is unchanged |
+| HTTP 400 saying the context is too long | a typed `context-overflow`: the guest retries once with a bounded request view (system + recent messages); the transcript is unchanged; if that view overflows too, the run fails with the typed error |
 
 Errors reach the guest with a stable prefix — `rate-limit`, `auth`, `model-not-found`, `context-overflow`, `bad-request`, `upstream`, `network`, `protocol` — so it reacts instead of guessing from status codes. The context window comes from the endpoint, not a compiled table: `limes models` lists what the endpoint offers (id, context, price per 1M), and the budget uses the configured model's `context_length`. A gateway-reported cost beats `LIMES_PRICE_*`.
 
@@ -713,7 +713,7 @@ Every one of those signatures is a deliberate choice, not a convenience:
 - **`memory.read` / `memory.write` — not `append` / `truncate`.** The whole transcript moves as one value, so the interface suggests nothing about when or what to forget. The model also reaches the same file directly: every command runs with `LIMES_TRANSCRIPT` pointing at it, and the transcript is re-read from disk at the top of every turn, so an edit made with `jq`/`sed` is what the model sees next — the harness never overwrites it. Size is never a reason for the loop to delete messages: on a provider `context-overflow` it sends a bounded request view and leaves the transcript untouched with a factual note.
 - **`state.usage()` reports numbers, never advice — and the model can read them.** Every observation ends with one line: turn, message count, context size against the model's own limit, cumulative tokens, cumulative cost, elapsed time. The host never says "you should compact now"; it says what was spent.
 
-There is **no compaction of memory**. An earlier version trimmed to the last 12/24 messages at 75%/90% of the window — exactly the preset Freehand's ablation measured as +19% cost at unchanged accuracy — and a later one-shot fallback rewrote the transcript when the provider answered "context too long". Both are gone. The only size fallback left is a bounded **request** view on provider `context-overflow`: the next call sends the system message + the most recent messages and a factual note, while the transcript file stays exactly as the model left it; the model edits its transcript if it wants future calls smaller. If the bounded request overflows again, the run fails with the typed error rather than deleting memory. Full model/environment split: [Freehand check (agent loop)](#freehand-check-agent-loop).
+There is **no compaction of memory**. An earlier version trimmed to the last 12/24 messages at 75%/90% of the window — exactly the preset Freehand's ablation measured as +19% cost at unchanged accuracy — and a later one-shot fallback rewrote the transcript when the provider answered "context too long". Both are gone. The only size fallback left is a bounded **request** view on provider `context-overflow`: the next call sends the system message + the most recent messages and a factual note, while the transcript file stays exactly as the model left it; the model edits its transcript if it wants future calls smaller. If the bounded request overflows again, the run fails with the typed error rather than deleting memory or trying a third request. Full model/environment split: [Freehand check (agent loop)](#freehand-check-agent-loop).
 
 ### Agent shell contract
 
@@ -830,10 +830,14 @@ nested `LIMES_HOME` hidden/home-state/transcript/workdir, and `LIMES_HOME == wor
 trees/`console.db` hidden while the model's own file stays writable), one Rust unit test
 (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, one kernel prompt test
 (including no workflow-advice checks), and protocol test updates; MoonBit total **850** (wasm
-**117**, js **111**, native **622**), Rust **266**, shell **1977**; production files 94,
-layer/security gates unchanged; no new route/API/WIT/package/schema. The agent-loop closure
-history is in [development](development.md) and [roadmap](roadmap.md); the shell contract's
-Freehand boundaries are the block above.
+**117**, js **111**, native **622**), Rust **266**, shell **1979**; production files 94,
+layer/security gates unchanged; no new route/API/WIT/package/schema. The LLM suite
+(`tests/llm_tests.sh`, 23 test cases) covers memory-preserving overflow, the bounded recovery
+request, the second-overflow typed error (memory kept, 7 requests, no third attempt),
+truncation/retry and the Anthropic shape; protocol tests cover the corrected `unknown-action`
+message (`exec, task or done`; `job`/`subagent` remain accepted legacy aliases). The agent-loop
+closure history is in [development](development.md) and [roadmap](roadmap.md); the shell
+contract's Freehand boundaries are the block above.
 
 ### Where the types are, and where a string is
 

@@ -150,6 +150,43 @@ check "context overflow keeps memory and retries with a bounded request" \
   "yes|no|yes|yes|7" \
   "$kept_memory|$kept_request|$note_memory|$note_request|$overflow_requests"
 
+# ---- a bounded recovery request that also overflows fails honestly, keeping memory ----
+# The provider answers context-overflow twice: first for the full transcript, then for the
+# bounded request. The run fails with the typed error; the transcript keeps every message (and
+# one note), and no third request is made.
+port=18507
+work=$TMP/overflow2 && mkdir -p "$work"
+cat > "$TMP/replies-overflow2.jsonl" <<'MOCK'
+{"action":"exec","shell":"echo kept-early","timeout_s":5}
+{"action":"exec","shell":"echo step-2","timeout_s":5}
+{"action":"exec","shell":"echo step-3","timeout_s":5}
+{"action":"exec","shell":"echo step-4","timeout_s":5}
+{"action":"exec","shell":"echo step-5","timeout_s":5}
+@status=400 overflow maximum context
+@status=400 overflow maximum context
+MOCK
+start_server "$port" "$TMP/replies-overflow2.jsonl" "120,30,0"
+rc=0
+run_with "$port" "$work" "overflow twice" LIMES_LLM_RETRIES=0 || rc=$?
+stop_server
+overflow2_typed=no
+case $(cat "$work/err" 2>/dev/null || true) in
+  *'the model call failed: context-overflow'*) overflow2_typed=yes ;;
+esac
+check "a second context overflow fails the run with the typed error" "1|yes" "$rc|$overflow2_typed"
+overflow2_transcript=$(jq -r '[.[] | .content] | join("\n")' \
+  "$work/.limes/sessions/s/transcript.json" 2>/dev/null || true)
+overflow2_request=$(jq -r '[.messages[].content] | join("\n")' \
+  "$TMP/replies-overflow2.jsonl.last_request" 2>/dev/null || true)
+kept2_memory=no; note2_memory=no; kept2_request=no
+case $overflow2_transcript in *kept-early*) kept2_memory=yes ;; esac
+case $overflow2_transcript in *'omitted from this request only'*) note2_memory=yes ;; esac
+case $overflow2_request in *kept-early*) kept2_request=yes ;; esac
+overflow2_requests=$(wc -l < "$TMP/replies-overflow2.jsonl.requests" | tr -d ' ')
+check "a second overflow keeps memory and makes no third request" \
+  "yes|yes|no|7" \
+  "$kept2_memory|$note2_memory|$kept2_request|$overflow2_requests"
+
 # ---- the Anthropic Messages shape ----------------------------------------------------
 port=18505
 work=$TMP/anthropic && mkdir -p "$work"

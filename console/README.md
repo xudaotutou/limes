@@ -77,15 +77,17 @@ DB-derived rollback), taking
 server to **104**, db **58**, repo **3**, durable **42** and the console total to **560**
 (MoonBit total 849 at wave 6; native 622). The post-wave-6 **agent bash basics closure**
 (2026-12-28), with its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment,
-timeout-fact, home==workdir private-state-hiding and agent-kernel Freehand-alignment
-(memory/overflow) follow-ups, changes no console
+timeout-fact, home==workdir private-state-hiding, agent-kernel Freehand-alignment
+(memory/overflow) and agent-kernel edge follow-ups, changes no console
 package test — console stays **560** — and adds **1** kernel prompt test (wasm only: wasm
-116→117, MoonBit total **850**; native stays 622; the protocol test was replaced, count
+116→117, MoonBit total **850**; native stays 622; the protocol test was updated, count
 unchanged; prompt assertions extended with factual wording and no-workflow-advice checks),
 **1** Rust host unit test (Rust **266**; the timeout test now asserts the exact marker output),
 **31**
-`tests/host_tests.sh` assertions (234 `ok` lines) and **15** `tests/local_sandbox_tests.sh` bwrap
-assertions (63 `ok` lines with bwrap; shell **1977**); Node **151**, production files **94**,
+`tests/host_tests.sh` assertions (234 `ok` lines), **15** `tests/local_sandbox_tests.sh` bwrap
+assertions (63 `ok` lines with bwrap) and **2** `tests/llm_tests.sh` checks (21→23: the
+second-overflow scenario; protocol unknown-action expects `exec, task or done` with
+`job`/`subagent` legacy aliases) — shell **1979**; Node **151**, production files **94**,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 are unchanged. The bash contract (fresh
 `bash -lc` per exec, `$LIMES_WORKDIR` matching `$PWD` on the local runtime, closed stdin,
 `timeout_s` default 120 when unset clamped to 1–86400 (a default, not a fixed policy), 1 MiB
@@ -529,12 +531,15 @@ assertions (the previous 9
 plus six same-home assertions for `LIMES_HOME == workdir`; the bwrap unit test was extended and
 the timeout-fact assertions extend the existing host tests, so no Rust test function was added;
 the Rust timeout
-test now asserts the exact output) — current totals **850**
+test now asserts the exact output) and 2 `tests/llm_tests.sh` checks (21→23: the
+second-overflow scenario) — current totals **850**
 MoonBit / **266** Rust /
-**1977** shell, console **560** unchanged. The separate agent-kernel Freehand-alignment
-(memory/overflow) follow-up changes no count: the LLM suite stays at 21 (same 3 overflow
-checks, new labels; transcript kept and next request a bounded view), and the loop's
-`[harness]` notes use the factual wire wording.)
+**1979** shell, console **560** unchanged. The agent-kernel Freehand-alignment
+(memory/overflow) follow-up moves the LLM suite **21→23** (same 3 overflow checks plus the
+second-overflow typed-error scenario, new labels; transcript kept and next request a bounded
+view), and the loop's `[harness]` notes use the factual wire wording; the protocol
+unknown-action message now names `exec, task or done` (`job`/`subagent` legacy aliases still
+accepted).)
 **Still pending:** the **remaining main** file/blob store (`files.mbt`, `human_files.mbt`,
 `artifact_manifest.mbt`, `git.mbt`, `skills.mbt`) and toolhost lifecycle still live in `console/launcher`
 (Phase 2 not complete; wave 5 moved the secret store and tool store); other cross-store projections still have no outbox row (file
@@ -888,9 +893,12 @@ yet.
   `console.db` is `0600`, WAL verified, and errors that used to name `launches.jsonl` now name `console.db`.
   The loop never trims or deletes `memory/transcript.json`: on a provider `context-overflow` it adds one
   factual `[harness]` note and retries the next request with a bounded view (system + most recent 8
-  messages) while the file stays as the model left it; a second overflow on that view fails the run with the
-  typed error. The console's read model only reads the transcript; model/environment split:
-  [Freehand check (agent loop)](../docs/architecture.md#freehand-check-agent-loop).
+  messages) while the file stays as the model left it; a second overflow on that view exits 1 with
+  `the model call failed: context-overflow`, keeps every transcript message and makes no third request.
+  The console's read model only reads the transcript; model/environment split:
+  [Freehand check (agent loop)](../docs/architecture.md#freehand-check-agent-loop). Wire actions are
+  canonical `exec`, `task` and `done`; `job` and `subagent` remain accepted legacy aliases, and an unknown
+  action is refused with `unknown-action: action must be exec, task or done, got: <x>`.
 - Security: provider/MCP credential values live only in the console secret store (`0600` files in a `0700`
   dir, outside `$LIMES_HOME`, never mounted into a session), are owned solely by `console/durable/secrets.mbt`
   since wave 5 (writes only from the person-authenticated registry API; reads only via core's

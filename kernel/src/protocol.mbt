@@ -665,7 +665,7 @@ pub fn step(
   if action != "exec" {
     return emit_error(
       "unknown-action",
-      "action must be exec, job, subagent or done, got: " + action,
+      "action must be exec, task or done, got: " + action,
     )
   }
   // exec has no per-command workdir/env: the shell can `cd` or set variables inline, and a

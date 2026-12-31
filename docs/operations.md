@@ -309,7 +309,7 @@ Two writers, one surface each:
 | a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the legacy local console signal it; the socket launcher sends the same signal through the Engine API (`kill?signal=SIGUSR1` to the agent container, where `limes` is PID 1). The host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
 | the host | `<session>/log/live-command.txt` | a transient tail for `limes watch`: created at command start with `$ <shell>`, appended as output arrives, removed when the command ends; best-effort display state, not evidence |
 
-**Memory and context overflow.** The model owns `memory/transcript.json`; the loop reads it fresh at the top of every turn and writes back what the model left, so the model's edits win. There is no threshold compaction, automatic summariser or old-message deletion. On a provider `context-overflow`, the loop appends one factual `[harness]` note ("the request was too large for this model; the oldest messages were omitted from this request only. Your transcript file is unchanged and is yours to edit.") and sends the next request as a bounded view (system + the most recent 8 messages) for that request only; the transcript keeps every message. If the bounded request overflows again, the run fails with the typed error rather than deleting memory. The model edits its own memory if it wants future calls smaller; the loop does not act on its behalf. Full model/environment split: [architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
+**Memory and context overflow.** The model owns `memory/transcript.json`; the loop reads it fresh at the top of every turn and writes back what the model left, so the model's edits win. There is no threshold compaction, automatic summariser or old-message deletion. On a provider `context-overflow`, the loop appends one factual `[harness]` note ("the request was too large for this model; the oldest messages were omitted from this request only. Your transcript file is unchanged and is yours to edit.") and sends the next request as a bounded view (system + the most recent 8 messages) for that request only; the transcript keeps every message. If the bounded request overflows again, the run exits 1 with `the model call failed: context-overflow` rather than deleting memory; the transcript still keeps every message (including the early output and the one `[harness]` note), the recovery request omits the oldest messages, and no third request is made. The model edits its own memory if it wants future calls smaller; the loop does not act on its behalf. Wire actions are canonical `exec`, `task` and `done`; `job` and `subagent` remain accepted legacy aliases, and an unknown action is refused with `unknown-action: action must be exec, task or done, got: <x>` (`retry` is the rejection envelope). Full model/environment split: [architecture — Freehand check (agent loop)](architecture.md#freehand-check-agent-loop).
 
 The console's message endpoint and `limes say` append to the inbox; both accept an optional `request_id` (`limes say <id> <text> --request-id KEY`,
 `POST /api/sessions/{id}/messages {"text": …, "request_id": …}`). The key is recorded in `requests.jsonl` beside the inbox (one `{"request_id":"…"}`
@@ -1099,7 +1099,10 @@ and both `task all` entries), `tests/local_sandbox_tests.sh` +15 bwrap assertion
 subdirectory, session root hidden, escaping workdir rejected without touching the session root, six nested-`LIMES_HOME` assertions: the
 nested CLI run/summary, workdir cwd, hidden session records and home state, readable `$LIMES_TRANSCRIPT` inside the hidden home,
 writable workdir; and six same-home assertions: the workdir=home run/summary/cwd, session records + private home trees + `console.db`
-hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable), the host stop test waiting for `host.pid` before
+hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable), `tests/llm_tests.sh` +2 test cases (21→23: the
+second-overflow scenario — `a second context overflow fails the run with the typed error`, `1|yes`, and `a second overflow keeps
+memory and makes no third request`, `yes|yes|no|7`; the protocol unknown-action test now expects `exec, task or done` while
+`job`/`subagent` stay accepted legacy aliases), the host stop test waiting for `host.pid` before
 `limes stop` (load-robust), Rust unit test
 `plain_exec_deadline_timeout_keeps_partial_output` (asserting the exact `before\n[killed after 1s timeout]` output), bwrap unit tests
 (including the extended `a_session_inside_the_workdir_is_bound_after_the_workdir`, which pins the `LIMES_HOME == workdir` private-tree
@@ -1107,7 +1110,7 @@ cases, the `--ro-bind /dev/null` file bind, and that `keep.txt` is not hidden), 
 (`prompt: bash basics are stated honestly`, assertions extended with the factual wording and no-workflow-advice checks) and the replaced
 protocol rejection/acceptance test (with the factual `bad-batch-mix`/`bad-background`/`bad-batch-background` strings); the
 timeout-fact assertions extend the existing host tests and the bwrap unit test adds no new test function, so Rust stays 266; current suite
-totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1977** shell checks.
+totals **850** MoonBit (wasm 117 / js 111 / native 622), **266** Rust, **1979** shell checks.
 
 ### A workspace the session may destroy
 
