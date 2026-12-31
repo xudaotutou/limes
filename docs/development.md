@@ -268,12 +268,21 @@ guarantee assumes the session directory is outside the bound workdir (deployment
 `/work`). The CLI's nested `LIMES_HOME=$work/.limes` layout is now hidden with a fresh tmpfs
 instead of exposed: `hidden_paths(workdir, session)` returns the home when it is strictly inside
 the workdir (`--tmpfs <home>` after the workdir bind, then only `memory/`, `log/tasks/`,
-`skills/` and read-only catalogs are bound back inside), the `sessions/` root when `LIMES_HOME`
-*is* the workdir (the workdir itself cannot be hidden; other home content — `human/`,
-`console.db`, `audit` — is workdir content and stays visible), and nothing when the home is
-outside the workdir or the workdir is inside the home; `BwrapOptions.hide_paths` carries the
-paths, and `Layout` tracks hidden roots so binds/`--dir` inside the tmpfs are emitted correctly
-and the session root itself is never bound. `kernel/src/protocol.mbt` rejects
+`skills/` and read-only catalogs are bound back inside); when `LIMES_HOME` *is* the workdir, it
+returns every existing private home tree — `sessions/`, `human/`, `audit/`, `files/`,
+`uploads/`, `workspaces/`, `ephemeral/`, `mcp/`, `tools/` — which `Layout::hide` mounts with a
+fresh tmpfs, while `hidden_files` returns existing `console.db`, `console.db-wal`,
+`console.db-shm` and `host-bridge.json`, which `BwrapOptions.hide_files`/`Layout::hide_file`
+replace with a read-only `/dev/null` bind (`--ro-bind /dev/null <path>`); the model's own files
+in the workdir (e.g. `keep.txt`) stay visible and writable. A home outside the workdir or a
+workdir inside the home needs no hiding. `BwrapOptions.hide_paths` carries the paths, and
+`Layout` tracks hidden roots (and `hide_file`'s `/dev/null` ro-bind) so binds/`--dir` inside
+the tmpfs are emitted correctly and the session root itself is never bound. Residuals: hidden
+dirs appear as empty mountpoints (contents hidden), root files outside the known private list
+remain workdir content, and an entry named like one of those private trees/files is treated as
+host state and hidden, so a model file with one of those names is hidden too — keep
+`LIMES_WORKDIR` separate from `LIMES_HOME` for a clean model tree (Freehand: the model's own
+workdir files remain and host state is hidden regardless). `kernel/src/protocol.mbt` rejects
 unsupported fields instead of dropping them: `has_value` treats `null` as absent,
 `parse_background` rejects a non-boolean `background`, `task_extra_error` refuses task
 `background`/stop fields/`env` (`bad-background`/`bad-task-watch`/`bad-env`), a non-spawn task
@@ -325,19 +334,26 @@ through task all)`) with `#1 cancelled at ...`, journal requested `workdir`,
 `task all` log path once plus finished agent, running and cancelled task paths, an
 all-background batch starting both commands as `[task N] at $LIMES_SESSION_DIR/...` with both
 logs and both `task all` entries, readable task log path, background+stop rejection; the host
-stop test waits for `host.pid` before `limes stop`) and `tests/local_sandbox_tests.sh` +9 bwrap
-assertions (57 `ok` lines with bwrap: task workdir in its subdirectory, session root hidden,
-escape rejected without touching the session root, and six nested-`LIMES_HOME` assertions —
+stop test waits for `host.pid` before `limes stop`) and `tests/local_sandbox_tests.sh` +15 bwrap
+assertions (63 `ok` lines with bwrap: task workdir in its subdirectory, session root hidden,
+escape rejected without touching the session root, six nested-`LIMES_HOME` assertions —
 nested CLI run/summary, workdir cwd, hidden session records and home state, readable
-`$LIMES_TRANSCRIPT` inside the hidden home, writable workdir). Current totals: **850** MoonBit
-(wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1971** shell checks;
+`$LIMES_TRANSCRIPT` inside the hidden home, writable workdir — and six same-home assertions
+for `LIMES_HOME == workdir`: run/summary/cwd, session records + private home trees +
+`console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable).
+Current totals: **850** MoonBit
+(wasm 117 / js 111 / native 622; console 560 unchanged), **266** Rust, **1977** shell checks;
 Node 151, production files 94,
 layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged. Residual edges (no per-command
 `workdir`/`env` on `work.execute`/batch, now rejected; batch/task stop fields rejected; remote
 `workdir` is provider-defined, POSIX absolute-only, with no local containment/creation; remote
 `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ; a nested `LIMES_HOME` is hidden with a fresh
-tmpfs, but when `LIMES_HOME == workdir` only the `sessions/` root can be hidden (the workdir
-itself cannot, so other home content stays visible); local background
+tmpfs, and when `LIMES_HOME == workdir` existing private home trees and
+`console.db`/`console.db-wal`/`console.db-shm`/`host-bridge.json` are hidden while the model's
+own workdir files stay visible; hidden dirs appear as empty mountpoints, root files outside
+the known private list remain workdir content, and a model entry named like one of those
+private trees/files is treated as host state and hidden too — keep `LIMES_WORKDIR` separate
+from `LIMES_HOME` for a clean model tree; local background
 timeout wire state stays `Cancelled` while its log, task ledger and journal record the timeout
 (a remote timeout is provider-side, with no host marker or `timed_out`); remote
 `Task.at` is a URL; streaming truncates tail only; no PTY/interactive stdin; `&` not a lifecycle)

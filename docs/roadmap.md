@@ -20,9 +20,13 @@ they settled. Current track and next come first, then release history, then refu
   marker on an explicit cancel, a POSIX absolute-only remote workdir, a single finished `task
   all` log line, and the requested `workdir` in the journal with the resolved directory
   qualified to local `exec_log`/agent child command facts; the nested-bwrap follow-up hides a
-  nested `LIMES_HOME` with a fresh tmpfs — whole home when strictly inside the workdir, only
-  `sessions/` when `LIMES_HOME` is the workdir — and adds the rejected-workdir agent-session
-  and nested-layout assertions; the Freehand-alignment follow-up makes the prompt and wire
+  nested `LIMES_HOME` with a fresh tmpfs — whole home when strictly inside the workdir — and
+  adds the rejected-workdir agent-session and nested-layout assertions; the home==workdir
+  private-state-hiding follow-up hides the private home trees with tmpfs and existing
+  `console.db*`/`host-bridge.json` with a read-only `/dev/null` bind, while the model's own
+  workdir files stay visible (residual: a model entry named like a private tree/file is treated
+  as host state and hidden; keep `LIMES_WORKDIR` separate from `LIMES_HOME`); the
+  Freehand-alignment follow-up makes the prompt and wire
   errors factual — capabilities/bounds/facts, no workflow advice such as "send two replies",
   "combine them in one line" or "set timeout_s to the time it deserves" — appends markers
   without blank lines, and adds `task all` paths for finished agent, running and cancelled
@@ -138,10 +142,11 @@ launcher **148**, session 41, db **58**, repo **3**, durable **42**; native **62
 tests: db +1, repo +1, durable +5, server +9); shell **1931**,
 Node **151**, production files **94**, layer gate 7 `ok`/94/8, security gate 6 ok/94 unchanged
 (wave-6 figures; the agent bash basics closure and its P0/P1 containment, residual-closure,
-nested-bwrap, Freehand-alignment and timeout-fact follow-ups below add 1 kernel prompt test,
-1 Rust host unit test, 31 `tests/host_tests.sh` assertions and 9
+nested-bwrap, Freehand-alignment, timeout-fact and home==workdir private-state-hiding
+follow-ups below add 1 kernel prompt test,
+1 Rust host unit test, 31 `tests/host_tests.sh` assertions and 15
 `tests/local_sandbox_tests.sh` bwrap
-assertions — current totals **850** MoonBit / **266** Rust / **1971** shell).
+assertions — current totals **850** MoonBit / **266** Rust / **1977** shell).
 Compatibility: an older wave-5 v7 console treats `sync_tool_active` as an unknown action failed fact
 and does not maintain active dirs (no data loss; keep the pre-upgrade backup). Remaining: the
 **remaining** main file store (`files.mbt`,
@@ -185,10 +190,19 @@ concurrency/real-runtime coverage are still open.
   `LIMES_HOME=$work/.limes` layout is hidden with a fresh tmpfs instead of exposed: when the
   home is strictly inside the workdir the whole home is hidden (`--tmpfs <home>` after the
   workdir bind) and only `memory/`, `log/tasks/`, `skills/` and read-only catalogs are bound
-  back inside; when `LIMES_HOME` is the workdir itself, the workdir cannot be hidden, so only
-  the `sessions/` root hides (other home content — `human/`, `console.db`, `audit` — is
-  workdir content and stays visible); a home outside the workdir or a workdir inside the home
-  needs no hiding. `command_env` sets
+  back inside. When `LIMES_HOME` is the workdir itself (the workdir cannot be hidden), every
+  existing private host home tree — `sessions/`, `human/`, `audit/`, `files/`, `uploads/`,
+  `workspaces/`, `ephemeral/`, `mcp/`, `tools/` — is hidden with a fresh tmpfs and existing
+  host home files `console.db`, `console.db-wal`, `console.db-shm` and `host-bridge.json` are
+  replaced with a read-only `/dev/null` bind (`--ro-bind /dev/null <path>`), while the model's
+  own files in the workdir (e.g. `keep.txt`) stay visible and writable; the session's
+  `memory/`, `log/tasks/` and `skills/` are bound back inside the hidden `sessions/` tmpfs, and
+  MCP catalog/skills read-only binds under hidden trees still rebind. A home outside the
+  workdir or a workdir inside the home needs no hiding. Residuals: hidden dirs appear as empty
+  mountpoints, root files outside the known private list remain workdir content, and a model
+  entry named like one of those private trees/files is treated as host state and hidden too —
+  keep `LIMES_WORKDIR` separate from `LIMES_HOME` for a clean model tree (Freehand: the model's
+  own workdir files remain and host state is hidden regardless). `command_env` sets
   `$LIMES_WORKDIR` to the command's actual absolute workdir on the local runtime. A remote shell
   task's `workdir` is POSIX: trimmed, blank means absent, and anything not starting with `/` — a
   relative path or Windows-style `C:\work` — is refused (`a remote shell task's workdir must be
@@ -244,7 +258,13 @@ concurrency/real-runtime coverage are still open.
   provider-defined, POSIX absolute-only, with no local containment/creation; remote
   `$LIMES_WORKDIR`/`$LIMES_SESSION_DIR` may differ (only `$LIMES_TRANSCRIPT` is injected); a
   nested `LIMES_HOME` is hidden with a fresh tmpfs (whole home when strictly inside the workdir;
-  only `sessions/` when `LIMES_HOME == workdir`, other home content staying visible); a local
+  when `LIMES_HOME == workdir`, existing private home trees get tmpfs and existing
+  `console.db`/`console.db-wal`/`console.db-shm`/`host-bridge.json` get a read-only `/dev/null`
+  bind, while the model's own workdir files stay visible; hidden dirs appear as empty
+  mountpoints, root files outside the known private list remain workdir content, and a model
+  entry named like one of those private trees/files is treated as host state and hidden too —
+  keep `LIMES_WORKDIR` separate from `LIMES_HOME` for a clean model tree; the model's own
+  workdir files remain and host state is hidden regardless); a local
   background task's wire state stays `Cancelled` on timeout while its log marker, task-ledger
   end event and journal `task.finished` carry the timeout fact (a remote timeout is provider-side,
   with no host marker or `timed_out`); a remote `Task.at` is the
@@ -264,14 +284,17 @@ concurrency/real-runtime coverage are still open.
   (`absent|absent`), journal requested `workdir`, readable log path,
   `task all` log once plus finished agent, running and cancelled task paths, an all-background
   batch's two `[task N]` handles/logs and `task all` entries, background+stop rejection) and
-  **+9** bwrap assertions in `tests/local_sandbox_tests.sh` (57
-  `ok` lines with bwrap: task workdir subdirectory, session root hidden, escape rejected, and
-  six nested-`LIMES_HOME` assertions: nested run/summary, workdir cwd, hidden session records
-  and home state, readable `$LIMES_TRANSCRIPT`, writable workdir; the extended bwrap unit test
-  and the timeout-fact assertions in the existing host tests add no Rust test function, so Rust
-  stays 266).
+  **+15** bwrap assertions in `tests/local_sandbox_tests.sh` (63
+  `ok` lines with bwrap: task workdir subdirectory, session root hidden, escape rejected, six
+  nested-`LIMES_HOME` assertions: nested run/summary, workdir cwd, hidden session records
+  and home state, readable `$LIMES_TRANSCRIPT`, writable workdir; and six same-home assertions
+  for `LIMES_HOME == workdir`: run/summary/cwd, session records + private home trees +
+  `console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable;
+  the extended bwrap unit test — home==workdir cases, `--ro-bind /dev/null` file bind,
+  `keep.txt` not hidden — and the timeout-fact assertions in the existing host tests add no
+  Rust test function, so Rust stays 266).
   Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console 560 unchanged), **266**
-  Rust, **1971** shell checks; Node 151, production 94, layer 7 `ok`/94/8 and security 6 ok/94
+  Rust, **1977** shell checks; Node 151, production 94, layer 7 `ok`/94/8 and security 6 ok/94
   unchanged.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
@@ -1736,19 +1759,38 @@ task's provider `cwd` is not recorded.
 session root through the workdir bind; `hidden_paths(workdir, session)` in `bwrap.rs` now hides
 a nested home with a fresh tmpfs. When the home is strictly inside the workdir, the whole home
 is hidden (`--tmpfs <home>` after the workdir bind) and only `memory/`, `log/tasks/`, `skills/`
-and read-only catalogs are bound back inside; when `LIMES_HOME` *is* the workdir, the workdir
-itself cannot be hidden, so only the `sessions/` root is hidden (other home content — `human/`,
-`console.db`, `audit` — is workdir content and stays visible); when the home is outside the
-workdir (deployment `/state` vs `/work`) or the workdir is inside the home, nothing is hidden.
-`BwrapOptions.hide_paths` carries the paths; `Layout` tracks hidden roots so binds/`--dir`
-inside the tmpfs are emitted correctly and the session root itself is never bound. The bwrap
-unit test `a_session_inside_the_workdir_is_bound_after_the_workdir` was extended (no new test
-function, so Rust stays 266) to pin the `hidden_paths` cases, the work bind → home tmpfs →
-memory bind order and the absence of a session-root bind; `tests/local_sandbox_tests.sh` adds
-six nested-`LIMES_HOME` assertions (nested CLI run and summary, workdir cwd, hidden session
-records and home state, readable `$LIMES_TRANSCRIPT` inside the hidden home, writable workdir),
-and `tests/host_tests.sh` adds one assertion that a rejected task workdir starts no task and
-creates no agent session (`agents/` absent and no `task.started`).
+and read-only catalogs are bound back inside; when the home is outside the workdir (deployment
+`/state` vs `/work`) or the workdir is inside the home, nothing is hidden (the same-home case
+is the follow-up below). `BwrapOptions.hide_paths` carries the paths; `Layout` tracks hidden
+roots so binds/`--dir` inside the tmpfs are emitted correctly and the session root itself is
+never bound. The bwrap unit test `a_session_inside_the_workdir_is_bound_after_the_workdir` was
+extended (no new test function, so Rust stays 266) to pin the `hidden_paths` cases, the work
+bind → home tmpfs → memory bind order and the absence of a session-root bind;
+`tests/local_sandbox_tests.sh` adds six nested-`LIMES_HOME` assertions (nested CLI run and
+summary, workdir cwd, hidden session records and home state, readable `$LIMES_TRANSCRIPT`
+inside the hidden home, writable workdir), and `tests/host_tests.sh` adds one assertion that a
+rejected task workdir starts no task and creates no agent session (`agents/` absent and no
+`task.started`).
+
+**Home==workdir private-state-hiding follow-up.** When `LIMES_HOME` *is* the workdir the
+workdir itself cannot be hidden, so bwrap now hides every existing private host home tree with
+a fresh tmpfs — `sessions/`, `human/`, `audit/`, `files/`, `uploads/`, `workspaces/`,
+`ephemeral/`, `mcp/`, `tools/` — and replaces existing host home files `console.db`,
+`console.db-wal`, `console.db-shm` and `host-bridge.json` with a read-only `/dev/null` bind
+(`--ro-bind /dev/null <path>`); the model's own files in the workdir (e.g. `keep.txt`) stay
+visible and writable. The current session's `memory/`, `log/tasks/` and `skills/` are bound
+back inside the hidden `sessions/` tmpfs, and MCP catalog/skills read-only binds under hidden
+trees still rebind. `hidden_paths` now returns multiple private dirs when `home == workdir`;
+new `hidden_files`, `BwrapOptions.hide_files` and `Layout::hide_file` carry the file binds.
+**Residuals:** hidden directories appear as empty mountpoints (contents hidden); root files not
+in the known private list remain workdir content; and entries in the workdir named like those
+private home trees or host home files are treated as host state and hidden, so a model file
+with one of those names is hidden too — keep `LIMES_WORKDIR` separate from `LIMES_HOME` for a
+clean model tree. Under the Freehand check the model's own workdir files remain, and host state
+is hidden regardless. The bwrap unit test was extended with the `home == workdir` cases, the
+`--ro-bind /dev/null` file bind and `keep.txt` not hidden; `tests/local_sandbox_tests.sh` adds
+six same-home assertions (workdir=home run/summary/cwd, session records + private home trees +
+`console.db` hidden, `$LIMES_TRANSCRIPT` readable, and the model's own `keep.txt` writable).
 
 **Freehand alignment follow-up.** The prompt and wire errors were made factual — capabilities,
 defaults, bounds, paths and wire shapes, not workflow advice — and the boundary is recorded as
@@ -1804,8 +1846,12 @@ alone (`a job deadline cancels it on its own (observed through task all)`), asse
 local containment/creation, and the local containment check does not apply to the provider's
 sandbox path (real OpenSandbox integration is deferred); remote `$LIMES_WORKDIR`/
 `$LIMES_SESSION_DIR` may differ from the host's values; a nested `LIMES_HOME` is hidden with a
-fresh tmpfs, but when `LIMES_HOME == workdir` only the `sessions/` root can be hidden (the
-workdir itself cannot, so other home content stays visible); a **local** background shell task that reaches its
+fresh tmpfs, and when `LIMES_HOME == workdir` the existing private home trees and
+`console.db`/`console.db-wal`/`console.db-shm`/`host-bridge.json` are hidden while the model's
+own workdir files stay visible; hidden dirs appear as empty mountpoints, root files outside
+the known private list remain workdir content, and a model entry named like one of those
+private trees/files is treated as host state and hidden too — keep `LIMES_WORKDIR` separate
+from `LIMES_HOME` for a clean model tree; a **local** background shell task that reaches its
 own `timeout_s` stays `Cancelled` on the wire while its log marker, task-ledger end event and
 journal `task.finished` record the timeout (`timed_out: true`; absent for a cancel/person stop),
 while a remote provider's
@@ -1839,22 +1885,25 @@ the journal/ledger `timed_out` check; journal
 `task all` log path once plus a finished agent task (`$LIMES_SESSION_DIR/agents/agent-1`), a
 running task and a cancelled task; an all-background batch starting both commands as
 `[task N] at $LIMES_SESSION_DIR/...` with both logs and both `task all` entries;
-background+stop rejection + command not run) and **9** bwrap
-assertions in `tests/local_sandbox_tests.sh` (57 `ok` lines with bwrap: task workdir runs in its
+background+stop rejection + command not run) and **15** bwrap
+assertions in `tests/local_sandbox_tests.sh` (63 `ok` lines with bwrap: task workdir runs in its
 subdirectory; session root stays hidden; escaping workdir rejected without touching the session
 root; six nested-`LIMES_HOME` assertions covering the nested CLI run/summary, workdir cwd,
 hidden session records and home state, readable `$LIMES_TRANSCRIPT` inside the hidden home, and
-a writable workdir; 1931→1971). The host stop test waits for `host.pid` before `limes stop` (load-robust).
+a writable workdir; six same-home assertions for `LIMES_HOME == workdir` covering the
+run/summary/cwd, hidden session records + private home trees + `console.db`, readable
+`$LIMES_TRANSCRIPT`, and the model's own `keep.txt` writable; 1931→1977). The host stop test waits for `host.pid` before `limes stop` (load-robust).
 The replaced protocol test covers strict rejections (including mixed batches, non-spawn
 `workdir`, `done` extras and watch-field presence) with the factual
 `bad-batch-mix`/`bad-background`/`bad-batch-background` strings, and the accepted forms
 (homogeneous all-background/all-foreground batches, per-command batch `background`, task
 `workdir`, `null`/false); the bwrap unit tests cover refusing an in-session/symlinked workdir or session
 directory, and the extended `a_session_inside_the_workdir_is_bound_after_the_workdir` test pins
-`hidden_paths`, the work bind → home tmpfs → memory bind order and that the session root is
-never bound (no new Rust test function, so Rust stays 266; the two timeout-fact assertions
-extend the existing host tests). Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console **560**
-unchanged), **266** Rust, **1971** shell checks; Node **151**, UI 111/1,593, golden 43, ADRs 37,
+`hidden_paths`, the `LIMES_HOME == workdir` private-tree cases, the `--ro-bind /dev/null` file
+bind, `keep.txt` not hidden, the work bind → home tmpfs → memory bind order and that the
+session root is never bound (no new Rust test function, so Rust stays 266; the two timeout-fact
+assertions extend the existing host tests). Current totals: **850** MoonBit (wasm 117 / js 111 / native 622; console **560**
+unchanged), **266** Rust, **1977** shell checks; Node **151**, UI 111/1,593, golden 43, ADRs 37,
 production files **94**, layer gate 7 `ok`/94/8 and security gate 6 ok/94 unchanged.
 
 ## v0.21.2 — MCP tool discovery

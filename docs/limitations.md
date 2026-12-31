@@ -79,8 +79,14 @@ mock-tested client are not a property.
   directory unmounted — so the record and metadata cannot be read or rewritten. A nested CLI
   `LIMES_HOME=$work/.limes` is hidden with a fresh tmpfs after the workdir bind and only `memory/`,
   `log/tasks/`, `skills/` and catalogs are bound back inside; when `LIMES_HOME` *is* the workdir, the
-  workdir itself cannot be hidden, so only the `sessions/` root is hidden and other home content
-  (`human/`, `console.db`, audit) remains workdir content. Model-chosen task `workdir` is constrained inside the session workdir (no `..`, absolute
+  workdir itself cannot be hidden, so every existing private home tree (`sessions/`, `human/`,
+  `audit/`, `files/`, `uploads/`, `workspaces/`, `ephemeral/`, `mcp/`, `tools/`) is hidden with a
+  fresh tmpfs and existing `console.db`, `console.db-wal`, `console.db-shm` and `host-bridge.json`
+  are replaced with a read-only `/dev/null` bind; the model's own files in the workdir stay
+  visible. Hidden directories still appear as empty mountpoints, and home root files outside the
+  known private list remain workdir content (the workdir is the model's own tree); a workdir
+  entry whose name matches one of the private trees/files is hidden as host state even if the
+  model created it, so a workdir separate from `LIMES_HOME` is the clean layout. Model-chosen task `workdir` is constrained inside the session workdir (no `..`, absolute
   outside, or symlinks) and bwrap also refuses a workdir inside/equal to the session or symlinked, so the
   workdir cannot be used to bind the session root or another host directory. Still not separated: same
   kernel (shared kernel bug; no seccomp, no cgroup CPU/memory/PID limit — `bwrap` has none, `nsjail` is not
@@ -149,11 +155,12 @@ mock-tested client are not a property.
   journal and task ledger, cancel log no marker and no `timed_out`, `journal` requested workdir,
   `task all` paths for finished shell/running/cancelled/agent tasks, all-background batch
   handles+logs, readable log path, background+stop rejection),
-  `tests/local_sandbox_tests.sh` +9 bwrap assertions (task workdir/session-root/escape plus nested
-  `LIMES_HOME` hidden/home-state/transcript/workdir), one Rust unit test
+  `tests/local_sandbox_tests.sh` +15 bwrap assertions (task workdir/session-root/escape, nested
+  `LIMES_HOME` hidden/home-state/transcript/workdir, and `LIMES_HOME == workdir` private
+  trees/`console.db` hidden while the model's own file stays writable), one Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and one kernel prompt
   test (including no-workflow-advice checks); current totals **850** MoonBit (wasm 117 / js 111 /
-  native 622), **266** Rust, **1971** shell checks.
+  native 622), **266** Rust, **1977** shell checks.
 - **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
   the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).

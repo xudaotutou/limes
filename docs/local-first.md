@@ -910,9 +910,17 @@ task workdir (relative, or absolute within it; created if missing; `..`, root/pr
 the task is recorded), and `bwrap` also refuses a workdir equal to/inside the session or a symlinked workdir/session directory. The
 "session root unmounted" guarantee assumes the session directory is outside the bound workdir (the deployment's separate `/state` and
 `/work`). The CLI's nested `LIMES_HOME=$work/.limes` layout is hidden with a fresh tmpfs instead of exposed: the whole home is hidden
-when it is strictly inside the workdir and only `memory/`, `log/tasks/`, `skills/` and read-only catalogs are bound back in; when
-`LIMES_HOME` is the workdir itself, only the `sessions/` root hides (the workdir cannot be hidden, so other home content — `human/`,
-`console.db`, `audit` — stays visible); a home outside the workdir or a workdir inside the home needs no hiding. `stdin` is `/dev/null`
+when it is strictly inside the workdir and only `memory/`, `log/tasks/`, `skills/` and read-only catalogs are bound back in. When
+`LIMES_HOME` is the workdir itself (the workdir cannot be hidden), every existing private host home tree — `sessions/`, `human/`,
+`audit/`, `files/`, `uploads/`, `workspaces/`, `ephemeral/`, `mcp/`, `tools/` — is hidden with a fresh tmpfs, and existing host home
+files `console.db`, `console.db-wal`, `console.db-shm` and `host-bridge.json` are replaced with a read-only `/dev/null` bind
+(`--ro-bind /dev/null <path>`); the model's own files in the workdir (e.g. `keep.txt`) stay visible and writable. The current session's
+`memory/`, `log/tasks/` and `skills/` are bound back inside the hidden `sessions/` tmpfs, and MCP catalog/skills read-only binds under
+hidden trees still rebind; a home outside the workdir or a workdir inside the home needs no hiding. Residuals: hidden dirs appear as
+empty mountpoints (contents hidden), root files outside the known private list remain workdir content, and entries in the workdir named
+like those private trees/files are treated as host state and hidden, so a model file with one of those names is hidden too — keep
+`LIMES_WORKDIR` separate from `LIMES_HOME` for a clean model tree; under the Freehand check the model's own workdir files remain and
+host state is hidden regardless. `stdin` is `/dev/null`
 (plain and batch), `timeout_s` defaults to 120 when unset (clamped to 1–86400; the default is not a fixed command policy), combined
 output is capped at 1 MiB with `[output truncated at N bytes]`
 then `[exit N]`, and a plain or batch timeout keeps the partial output plus `[killed after Ns timeout]` and exit 124; a **local**
@@ -1288,18 +1296,19 @@ the managed toolhost's `tools/state/idempotency.json`).
   candidate read is lstat-then-read (TOCTOU); the toolhost scans hidden/symlinked entries (pre-existing); the lock is process-local only (one
   console process per home; no cross-process lock); the pre-existing toolhost start/stop-before-row gap remains. No schema/API/route/audit/WIT/interface/package
   change; wave-6 package tests are **db 58, repo 3, durable 42, server 104** with console **560** and native **622**. The **agent bash
-  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment and timeout-fact
-  follow-ups)
+  basics closure** (2026-12-28, including its P0/P1 containment, residual-closure, nested-bwrap, Freehand-alignment, timeout-fact
+  and home==workdir private-state-hiding follow-ups)
   then adds 1 kernel prompt test, 1 Rust host unit test, 31 `tests/host_tests.sh` assertions (234 `ok` lines; the previous 29 plus the
   two timeout-fact checks — `timed_out: true` in journal and task ledger on a timeout, absent on an explicit cancel; the host timeout
   test observes the deadline through `task all` alone — alongside the
   `task all` paths for a finished agent task, running and cancelled tasks, an all-background batch's two tasks/logs and `task all`
-  entries, and a no-blank-line timed-out task log) and 9 `tests/local_sandbox_tests.sh` bwrap assertions (57 `ok` lines with bwrap; the
-  previous 3 plus six nested-`LIMES_HOME` assertions; the protocol and prompt tests were updated with the factual wording/error strings
+  entries, and a no-blank-line timed-out task log) and 15 `tests/local_sandbox_tests.sh` bwrap assertions (63 `ok` lines with bwrap;
+  the previous 9 plus six same-home assertions for `LIMES_HOME == workdir`; the protocol and prompt tests were updated with the factual
+  wording/error strings
   and no-workflow-advice checks, the timeout-fact assertions extend the existing host tests, the Rust timeout test asserts the exact
   output, and the bwrap unit test was extended, so
   MoonBit 850 and Rust 266 are unchanged), so current totals are **850** MoonBit (wasm 117 / js 111 / native 622; console 560
-  unchanged), **266** Rust and **1971** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
+  unchanged), **266** Rust and **1977** shell checks; Node 151 unchanged; production files 94; layer gate 7 `ok`/94/8; security gate 6
   ok/94.
 - **Still debt (Phase 4 remainder and beyond):** two projections are outbox-backed — MCP catalogs and tool active dirs; other cross-store writes (file seeds/uploads/
   workspaces/snapshot blobs, human files, Git seeds, skills bytes/enable state) still use

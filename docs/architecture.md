@@ -73,7 +73,7 @@ The optional local sandbox narrows those two without a container, a daemon or a 
 | value | behaviour |
 |---|---|
 | `none` (default) | the wrapper above and nothing more |
-| `bwrap` | each command runs under `bwrap` with a minimal read-only root (the toolchain, `/etc`), the workdir and `<session>/memory` writable, and the session root not mounted at all; a nested CLI `LIMES_HOME` inside the workdir is hidden with a fresh tmpfs (when `LIMES_HOME` *is* the workdir only the `sessions/` root can be hidden), and task workdirs are constrained inside the session workdir so they cannot bind the session root or another host directory |
+| `bwrap` | each command runs under `bwrap` with a minimal read-only root (the toolchain, `/etc`), the workdir and `<session>/memory` writable, and the session root not mounted at all; a nested CLI `LIMES_HOME` inside the workdir is hidden with a fresh tmpfs, and when `LIMES_HOME` *is* the workdir the private home trees are hidden with tmpfs and host home files replaced with `/dev/null` (the model's own files stay); task workdirs are constrained inside the session workdir so they cannot bind the session root or another host directory |
 | `auto` (recommended) | `bwrap` when the probes pass, `none` otherwise; `limes doctor` says which and why |
 
 The session root stays out of view: `meta.json`, `exec.jsonl` and the human directory are unbound; `<session>/memory` is bound, so `$LIMES_TRANSCRIPT` keeps its absolute path and commands can still edit the transcript with `jq`/`sed`. A nested CLI `LIMES_HOME=$work/.limes` is hidden with a fresh tmpfs right after the workdir bind, then `memory/`, `log/tasks/`, `skills/` and catalogs are bound back inside; when `LIMES_HOME` *is* the workdir, the workdir itself cannot be hidden and only the `sessions/` root is hidden (other home content is workdir content). Task workdirs are constrained inside the session workdir (bwrap also refuses a workdir inside/equal to the session or symlinked). Network is separate: `LIMES_LOCAL_SANDBOX_NET=share` (default) keeps the host namespace (egress + loopback gateway); `isolate` gives loopback only, cutting egress *and* gateway — no mode keeps one without an egress proxy, and none ships. `LIMES_BWRAP` names the binary (Alpine `bubblewrap`, ~72 KB); `nsjail` is not implemented.
@@ -751,8 +751,14 @@ session root or an arbitrary host directory read-write under `bwrap`); `BwrapPla
 refuses a workdir equal to/inside the session directory or a symlinked workdir. A nested CLI
 `LIMES_HOME` inside the workdir is hidden with a fresh tmpfs after the workdir bind, with
 `memory/`, `log/tasks/`, `skills/` and catalogs bound back inside; when `LIMES_HOME` *is* the
-workdir only the `sessions/` root can be hidden (the workdir itself cannot be); a home outside
-the workdir or a workdir inside the home needs no hiding. `task all` names a finished shell
+workdir (the workdir itself cannot be hidden), every existing private home tree
+(`sessions/`, `human/`, `audit/`, `files/`, `uploads/`, `workspaces/`, `ephemeral/`, `mcp/`,
+`tools/`) is hidden with a fresh tmpfs and existing `console.db`, `console.db-wal`,
+`console.db-shm` and `host-bridge.json` are replaced with a read-only `/dev/null` bind, while
+the model's own files in the workdir stay visible. Because the names are indistinguishable
+when home *is* the workdir, a model file named like one of those private trees/files is
+treated as host state and hidden; keeping `LIMES_WORKDIR` separate from `LIMES_HOME` gives a
+clean model tree. A home outside the workdir or a workdir inside the home needs no hiding. `task all` names a finished shell
 task's log path once; a **local** background shell task that hits its own `timeout_s` still
 ends `Cancelled` (the lifecycle is pinned; WIT has no timeout state), but the timeout is a
 durable host fact: the log ends with `[killed after Ns timeout]`, the task ledger
@@ -795,7 +801,10 @@ a remote shell task's provider `cwd` is not recorded and `task.started` has no w
   model still sees its log marker; the host records the fact and makes no retry/cancel/stop
   decision. Nothing auto-retries, auto-resumes, compacts, approves a command, or captures a
   successful command as a tool.
-- **What the model can see:** the command's combined output with exit/status markers; task
+- **What the model can see:** the command's combined output with exit/status markers; its own
+  workdir files (bwrap hides host home state — session records, `human/`, audit, `files/`,
+  `uploads/`, `workspaces/`, `ephemeral/`, MCP catalogs/tools, `console.db*` — even when
+  `LIMES_HOME` *is* the workdir); task
   handles, poll/wait/all lines and the log path its own shell can read; its environment
   variables; typed rejection reasons. It does not see host `exec.jsonl`, the journal/ledger
   (`timed_out` is a host/person fact), bwrap
@@ -816,11 +825,12 @@ blank line, timeout `timed_out: true` in journal and task ledger (observed throu
 alone in the deadline test), cancel log no marker and no `timed_out`, `journal` requested
 workdir, `task all` paths for finished
 shell/running/cancelled/agent tasks, readable log path, all-background batch tasks, background
-+stop rejection), `local_sandbox_tests.sh` +9 bwrap assertions (task workdir/session-root/escape
-plus nested `LIMES_HOME` hidden/home-state/transcript/workdir), one Rust unit test
++stop rejection), `local_sandbox_tests.sh` +15 bwrap assertions (task workdir/session-root/escape,
+nested `LIMES_HOME` hidden/home-state/transcript/workdir, and `LIMES_HOME == workdir` private
+trees/`console.db` hidden while the model's own file stays writable), one Rust unit test
 (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, one kernel prompt test
 (including no workflow-advice checks), and protocol test updates; MoonBit total **850** (wasm
-**117**, js **111**, native **622**), Rust **266**, shell **1971**; production files 94,
+**117**, js **111**, native **622**), Rust **266**, shell **1977**; production files 94,
 layer/security gates unchanged; no new route/API/WIT/package/schema. The agent-loop closure
 history is in [development](development.md) and [roadmap](roadmap.md); the shell contract's
 Freehand boundaries are the block above.

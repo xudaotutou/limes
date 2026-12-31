@@ -254,6 +254,34 @@ check_line "nested: session records and home state stay hidden" "$nested_work/ne
 check_line "nested: \$LIMES_TRANSCRIPT is readable inside the hidden home" "$nested_work/nested-results.txt" "NESTED-TRANSCRIPT=OK"
 check_line "nested: the workdir is still writable" "$nested_work/nested-results.txt" "NESTED-WRITE=OK"
 
+# ---- bwrap: LIMES_HOME == workdir hides private home trees and host files ---------------
+# The workdir itself cannot be hidden, so the known private home trees (sessions/, human/,
+# audit/, files/, ...) get a tmpfs and console.db/host-bridge.json are replaced with
+# /dev/null; the model's own files in the workdir stay visible.
+samework=$TMP/samework
+mkdir -p "$samework/sessions/same" "$samework/human" "$samework/audit" "$samework/files" "$samework/tools"
+printf 'same session marker\n' > "$samework/sessions/same/same-marker"
+printf 'human secret\n' > "$samework/human/inbox.jsonl"
+printf 'audit row\n' > "$samework/audit/usage.jsonl"
+printf 'file fact\n' > "$samework/files/marker"
+printf 'tool artifact\n' > "$samework/tools/marker"
+printf 'db secret\n' > "$samework/console.db"
+printf 'work file\n' > "$samework/keep.txt"
+EXTRA_ENV="LIMES_LOCAL_SANDBOX=bwrap LIMES_BWRAP=$BWRAP_PATH"
+cat > "$TMP/same.mock" <<'MOCK'
+{"action":"exec","shell":"{ echo \"SAME-PWD=$(pwd)\"; hidden=yes; for p in \"$LIMES_SESSION_DIR/same-marker\" \"$LIMES_SESSION_DIR/meta.json\" human/inbox.jsonl audit/usage.jsonl files/marker tools/marker; do if test -e \"$p\"; then hidden=no; fi; done; if cat console.db >/dev/null 2>&1; then hidden=no; fi; echo SAME-HIDDEN=$hidden; test -r \"$LIMES_TRANSCRIPT\" && echo SAME-TRANSCRIPT=OK || echo SAME-TRANSCRIPT=FAIL; printf SAME-WRITE > keep.txt && echo SAME-KEEP=OK || echo SAME-KEEP=FAIL; } > same-results.txt; cat same-results.txt","timeout_s":15}
+{"action":"done","summary":"same bwrap done"}
+MOCK
+rc=0
+limes_run "$samework" "$samework" same "$TMP/same.mock" "$TMP/same.out" "$TMP/same.err" \
+  "show the same-home sandbox" || rc=$?
+check "same: the run finishes" "0" "$rc"
+check "same: the summary is printed" "same bwrap done" "$(cat "$TMP/same.out" 2>/dev/null || true)"
+check_line "same: the workdir is the command's cwd" "$samework/same-results.txt" "SAME-PWD=$samework"
+check_line "same: session records, private home trees and console.db stay hidden" "$samework/same-results.txt" "SAME-HIDDEN=yes"
+check_line "same: \$LIMES_TRANSCRIPT is readable" "$samework/same-results.txt" "SAME-TRANSCRIPT=OK"
+check_line "same: the model's own workdir file stays writable" "$samework/same-results.txt" "SAME-KEEP=OK"
+
 # ---- network namespace: share keeps the gateway reachable, isolate takes it away ------
 # A fresh netns has its own loopback, so a listener bound on this process's loopback is the
 # cheapest offline way to tell the two modes apart — and it is the property that matters:

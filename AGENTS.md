@@ -55,8 +55,13 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   the session root or another host directory; `bwrap` also refuses a workdir equal to/inside
   the session or a symlink. A nested CLI `LIMES_HOME` inside the workdir is hidden with a
   fresh tmpfs after the workdir bind (`memory/`, `log/tasks/`, `skills/` and catalogs are
-  bound back inside; when `LIMES_HOME` *is* the workdir only the `sessions/` root is hidden,
-  since the workdir itself cannot be; a home outside the workdir needs no hiding). `work.execute` and
+  bound back inside); when `LIMES_HOME` *is* the workdir the private home trees (`sessions/`,
+  `human/`, `audit/`, `files/`, `uploads/`, `workspaces/`, `ephemeral/`, `mcp/`, `tools/`)
+  are hidden with tmpfs and existing `console.db`, `console.db-wal`, `console.db-shm` and
+  `host-bridge.json` are replaced with a read-only `/dev/null` bind, while the model's own
+  files in the workdir stay visible (an entry named like one of those private trees/files is
+  treated as host state and hidden, so keep `LIMES_WORKDIR` separate from `LIMES_HOME` for a
+  clean model tree); a home outside the workdir needs no hiding. `work.execute` and
   batch still take no per-command workdir/env (sending either is rejected; use `cd`/inline
   env or a task's `workdir`); remote shell tasks take an absolute POSIX sandbox `workdir`
   (trimmed; must start `/`; relative/Windows paths refused) and pass it as provider `cwd`
@@ -74,8 +79,9 @@ point at a file you can open. Limes v0.21.2, Apache-2.0 ([LICENSE](LICENSE), [NO
   no `timed_out`, `journal` requested `workdir`, readable log path, `task all` paths for
   finished shell/running/cancelled/agent tasks, all-background batch handles+logs,
   background+stop rejection), `local_sandbox_tests.sh` (bwrap task
-  workdir/session-root/escape
-  plus nested `LIMES_HOME` hidden/home-state/tmpfs-session), a Rust unit test
+  workdir/session-root/escape, nested `LIMES_HOME` hidden/home-state/tmpfs-session, and
+  `LIMES_HOME == workdir` private trees/`console.db` hidden while the model's own file stays
+  writable), a Rust unit test
   (`plain_exec_deadline_timeout_keeps_partial_output`), bwrap unit tests, and
   `kernel/src/prompt_test.mbt` (contract).
 - **The console** is a MoonBit control plane on MoonBack 0.9.0 (`console/`): it serves the
@@ -807,13 +813,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1971`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1977`, `EXPECTED_MOON_TESTS=850`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.2: **1971** shell checks, **266** Rust tests,
+  and component version lines. Current v0.21.2: **1977** shell checks, **266** Rust tests,
   **850** MoonBit tests (wasm **117** / js **111** / native **622**; console **560** = src 98,
   server **104**, core 66, launcher **148**, session 41, db **58**, repo **3**, durable **42**; gateway 54; forge 8), **111** UI js
   tests, **1,593** wire assertions, **151** Node bridge/launcher tests (151 pass on POSIX; 138 pass + 13 POSIX-only skips on Windows under Bun; CI runs `node --test`), golden **43/43**
